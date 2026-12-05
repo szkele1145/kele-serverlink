@@ -52,9 +52,17 @@ public final class ConfigChecker {
         }
 
         boolean isOneBot = !type.equals("ws") && !type.equals("official");
-
-        // ---- onebot 参数 ----
+        // 内置官方转接器（type=onebot + onebot.mode=embedded）走官方栈，
+        // 需要的是 appid/secret 而不是 host/port
+        boolean embedded = false;
         if (isOneBot) {
+            String sub = config.getString("connector.QQ.connection.onebot.mode", "external")
+                    .trim().toLowerCase(Locale.ROOT);
+            embedded = sub.equals("embedded") || sub.equals("builtin") || sub.equals("built-in");
+        }
+
+        // ---- onebot 参数（外部服务端才需要 host/port）----
+        if (isOneBot && !embedded) {
             String host = config.getString("connector.QQ.connection.host", "");
             if (host.isEmpty()) {
                 issues.add(new Issue(true, "onebot 模式：connector.QQ.connection.host 为空"));
@@ -69,8 +77,8 @@ public final class ConfigChecker {
             }
         }
 
-        // ---- ws 凭证 ----
-        if (!isOneBot) {
+        // ---- ws / 内置官方转接器的凭证 ----
+        if (!isOneBot || embedded) {
             String appid = config.getString("connector.QQ.connection.official.appid", "");
             String secret = config.getString("connector.QQ.connection.official.secret", "");
             if (appid.isEmpty() || secret.isEmpty()) {

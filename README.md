@@ -49,7 +49,24 @@ connector:
       token: ""            # OneBot 设了 token 就填一致，没设留空
 ```
 
-#### 情况 B：用 QQ 官方机器人
+#### 情况 B：内置官方转接器（不装 gensokyo 也能用 onebot 模式）
+
+```yaml
+connector:
+  QQ:
+    connection:
+      type: onebot
+      onebot:
+        mode: embedded       # 内置官方转接器（重写版 gensokyo，进程内转换）
+      official:
+        appid: "你的AppID"
+        secret: "你的AppSecret"
+```
+
+上层仍然是 OneBot v11 语义，所以绑定/投票/关键词等行为与「外面真跑一个
+gensokyo」完全一致，而且不需要额外程序。
+
+#### 情况 C：直连官方（官方语义）
 
 ```yaml
 connector:
@@ -61,8 +78,18 @@ connector:
         secret: "你的AppSecret"
 ```
 
-> 官方模式只给 openid，本 mod 用虚拟号自动对应你填的群号；
-> 也可以用 `#绑群 <群号>` 手动指定。
+### 三种方式对比
+
+| | 真实 QQ 号 | 需要外部程序 | 绑定功能 |
+|---|---|---|---|
+| `onebot` + `mode: external` | ✅ 有（OneBot 侧提供） | 需要（NapCat/Lagrange/gensokyo） | ✅ |
+| `onebot` + `mode: embedded` | ❌ 只有虚拟号 | **不需要** | ✅（虚拟号） |
+| `type: ws` | ❌ 只有虚拟号 | 不需要 | ✅（虚拟号） |
+
+> **关于虚拟号**：官方协议只给 openid，本 mod 把它映射成 **9 位虚拟号**
+> （用户 `300xxxxxx`、群 `400xxxxxx`），**同一个人在群里和私聊是同一个号**，
+> 重启也不变（持久化在 `qq_official_ids.json`）。
+> 群里发 `#我是谁` 能看到自己的虚拟号 —— 官方模式下 `admin_ids` 就要填这个号。
 
 ### 然后重启服务器（或群里发 `#重载配置`）
 
@@ -139,4 +166,11 @@ connector:
 
 ## 📜 许可证
 
-MIT，见 [mod/LICENSE](mod/LICENSE)。
+**CC BY-NC-ND 4.0**（署名 - 非商业性使用 - 禁止演绎），见 [mod/LICENSE](mod/LICENSE)。
+
+- ✅ 可以原样分享（整合包、服务器包都可以放）
+- ❌ 不可以二次创作 / 修改后再发布
+- ❌ 不可以商用
+- 必须保留作者署名与原仓库链接
+
+完整条款：<https://creativecommons.org/licenses/by-nc-nd/4.0/>

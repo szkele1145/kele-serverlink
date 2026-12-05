@@ -41,8 +41,18 @@ public final class IdMapper {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/IdMap");
 
-    private static final long BASE_USER = 100_000_000_000L;
-    private static final long BASE_GROUP = 200_000_000_000L;
+    /**
+     * 虚拟号起始值（9 位）。
+     *
+     * <p>为什么是 9 位：真实 QQ 号/群号是 5-11 位，早期用 12 位
+     * （100000000000）一眼就假 —— 用户会把它当「不是 QQ 号」而不予采信，
+     * 绑定、管理员配置、投票资格全都对不上。9 位既能与 10-11 位的真实号
+     * 区分开（不会撞号），又落在「看起来像真实号」的区间内。
+     *
+     * <p>用户段与群段分开，避免同一个数字既是群又是人。
+     */
+    private static final long BASE_USER = 300_000_000L;
+    private static final long BASE_GROUP = 400_000_000L;
 
     private final Path file;
     private final Object lock = new Object();

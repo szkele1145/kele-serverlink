@@ -16,13 +16,13 @@ import java.util.List;
  */
 public final class OneBotGateway implements QQGateway {
 
-    private final OneBotClient client;
+    private final OneBotTransport client;
 
-    public OneBotGateway(OneBotClient client) {
+    public OneBotGateway(OneBotTransport client) {
         this.client = client;
     }
 
-    public OneBotClient getClient() {
+    public OneBotTransport getClient() {
         return client;
     }
 

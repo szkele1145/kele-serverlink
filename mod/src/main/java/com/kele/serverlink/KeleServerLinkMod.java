@@ -9,6 +9,7 @@ import com.kele.serverlink.mc.CommandExecutor;
 import com.kele.serverlink.mc.GameEventBroadcaster;
 import com.kele.serverlink.onebot.OneBotClient;
 import com.kele.serverlink.onebot.Segment;
+import com.kele.serverlink.qq.EmbeddedGensokyo;
 import com.kele.serverlink.qq.OneBotGateway;
 import com.kele.serverlink.qq.QQGateway;
 import com.kele.serverlink.qq.WsGateway;
@@ -116,6 +117,16 @@ public class KeleServerLinkMod {
 
     /** 当前模式（onebot / ws）。 */
     private String mode = "onebot";
+    /**
+     * 是否使用**内置官方转接器**（type=onebot + onebot.mode=embedded）。
+     *
+     * <p>它复用 ws 的官方协议栈，但把官方事件**转成 OneBot v11 格式**再交给
+     * {@link #onOneBotEvent} —— 这样绑定/投票/关键词/命令等 onebot 逻辑
+     * 零改动复用，与「连外部 OneBot 服务端」的行为天然一致。
+     */
+    private boolean embeddedOneBot;
+    /** 内置官方转接器实例（embeddedOneBot 时非空）。 */
+    private EmbeddedGensokyo embeddedGensokyo;
 
     /** 投票系统（关键词驱动 + 命令查看；结算由调度任务每秒推进）。 */
     private VoteSystem voteSystem;
@@ -280,7 +291,18 @@ public class KeleServerLinkMod {
             LOGGER.error("[Kele] 读取配置失败: {}", e.toString());
         }
         mode = normalizeMode(config.getString("connector.QQ.connection.type", "onebot"));
-        LOGGER.info("[Kele] 配置已加载：{}（连接方式={}）", configFile, mode);
+        embeddedOneBot = false;
+        if ("onebot".equals(mode)) {
+            String sub = config.getString("connector.QQ.connection.onebot.mode", "external")
+                    .trim().toLowerCase(Locale.ROOT);
+            if (sub.equals("embedded") || sub.equals("builtin") || sub.equals("built-in")) {
+                // 内置官方转接器：复用 ws 的官方协议栈
+                embeddedOneBot = true;
+                mode = "ws";
+            }
+        }
+        LOGGER.info("[Kele] 配置已加载：{}（连接方式={}{}）", configFile, mode,
+                embeddedOneBot ? "，内置官方转接器" : "");
     }
 
     /**
@@ -463,6 +485,20 @@ public class KeleServerLinkMod {
         }
         String previousMode = mode;
         mode = normalizeMode(config.getString("connector.QQ.connection.type", "onebot"));
+        boolean previousEmbedded = embeddedOneBot;
+        embeddedOneBot = false;
+        if ("onebot".equals(mode)) {
+            String sub = config.getString("connector.QQ.connection.onebot.mode", "external")
+                    .trim().toLowerCase(Locale.ROOT);
+            if (sub.equals("embedded") || sub.equals("builtin") || sub.equals("built-in")) {
+                embeddedOneBot = true;
+                mode = "ws";
+            }
+        }
+        if (embeddedOneBot != previousEmbedded) {
+            // 子模式变化：必须重建官方栈（事件路由不同）
+            previousMode = null;
+        }
         startConnector(previousMode);
         // 投票：重读关键词与类型；**进行中的投票保留**（改配置不该让
         // 正在表决的票消失）
@@ -529,6 +565,15 @@ public class KeleServerLinkMod {
         int intents = buildIntents();
         wsClient = new QQOfficialWSClient(wsApi, wsTokenManager, intents, wsReplyPool,
                 this::onWsDispatch, this::onWsReady);
+        if (embeddedOneBot) {
+            // 内置转接器：复用官方协议栈，但对外表现为 OneBot 传输层。
+            // 上层走 OneBotGateway（onebot 语义）→ EmbeddedGensokyo → 官方 API。
+            embeddedGensokyo = new EmbeddedGensokyo(wsApi, idMapper, config, appid);
+            gateway = new OneBotGateway(embeddedGensokyo);
+            LOGGER.info("[Kele] 内置官方转接器已启用（OneBot v11 → QQ 官方协议，进程内转换）");
+            wsClient.connect();
+            return;
+        }
         WsGateway wsGateway = new WsGateway(wsClient, wsApi);
         // 发送方向的反查：配置形态群号 → openid（官方 API 只认 openid）
         wsGateway.setIdResolver(idMapper::toOpenid);
@@ -712,6 +757,15 @@ public class KeleServerLinkMod {
         if (gateway == null) {
             return "";
         }
+        // 内置官方转接器：openid 形态的 bot 标识取不到真实 QQ 号，
+        // 用配置里的 appid 作为 self_id（用于过滤自身消息）
+        if (embeddedOneBot) {
+            String appid = config.getString("connector.QQ.connection.official.appid", "");
+            if (!appid.isEmpty()) {
+                cachedSelfId = appid;
+                return appid;
+            }
+        }
         try {
             String id = gateway.getSelfId();
             if (id != null && !id.isEmpty()) {
@@ -824,9 +878,26 @@ public class KeleServerLinkMod {
                 groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
             }
         }
+        // 用户 ID 统一映射成虚拟号（**群和私聊都要**）：
+        // 旧实现只映射私聊，群里直接用 openid → 同一个人在群里和私聊是两个
+        // 不同的 id，群里 #绑定 存的 openid、私聊 #我是谁 查的虚拟号，两边
+        // 永远对不上（用户现象：「绑定功能不认」）。gensokyo 转接过来的
+        // onebot 号之所以「很真」，正是因为它对所有场景给了同一个稳定号。
         String userId = userOpenid;
-        if (idMapper != null && !isGroup) {
+        if (idMapper != null) {
             userId = idMapper.toVirtualUser(userOpenid);
+        }
+
+        // ---- 内置官方转接器：官方事件 → OneBot v11 事件 → 上层 onebot 逻辑 ----
+        // 转换在 EmbeddedGensokyo 内完成（真正的协议边界），这里只做转发 ——
+        // 于是「内置转接器」与「外部 onebot 服务端」走同一条 onOneBotEvent 路径。
+        if (embeddedOneBot && embeddedGensokyo != null) {
+            JsonObject oneBotEvent = embeddedGensokyo.toOneBotEvent(eventType, payload, eventId);
+            if (oneBotEvent != null) {
+                onOneBotEvent("message",
+                        str(oneBotEvent, "message_type", "group"), oneBotEvent);
+            }
+            return;
         }
 
         // 群消息按监听列表过滤（groupId 已是配置形态：槽位号或虚拟号）
