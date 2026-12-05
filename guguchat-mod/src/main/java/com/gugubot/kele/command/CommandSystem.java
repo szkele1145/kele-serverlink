@@ -413,30 +413,75 @@ public final class CommandSystem {
             sb.append("（账号 ").append(targetUser).append("）");
         }
         if (!whitelistOk && config.getBoolean("system.bound.whitelist_add_with_bound", false)) {
-            sb.append("\n注意：自动加入白名单失败（未安装 whitelist_api 插件？）");
+            sb.append("\n注意：自动加入白名单失败（见服务器日志）。");
         }
         reply.accept(sb.toString());
         return true;
     }
 
-    /** 解绑：{@code #解绑 [游戏ID]}。 */
+    /**
+     * 解绑：{@code #解绑 [游戏ID]}。
+     *
+     * <p>不带参数 = 解绑自己的全部绑定；管理员可代解绑：
+     * {@code #解绑 @QQ号}（解绑该账号的全部绑定）。
+     *
+     * <p><b>白名单清理必须覆盖两条路径</b>：按游戏 ID 解绑与按账号解绑
+     * （不带参数）都要移白 —— 旧实现只在 playerName 非空时移白，导致
+     * 「#解绑」不带参数时白名单残留，已解绑的玩家还能进服。
+     */
     private boolean handleUnbind(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (!config.getBoolean("system.bound.enable", true)) {
             reply.accept("绑定系统未启用。");
             return true;
         }
-        String playerName = args.isEmpty() ? null : args.split("\\s+")[0];
-        boolean ok = boundSystem.unbind(PLATFORM_QQ, ctx.userId, playerName);
+        String rest = args.trim();
+        String targetAccount = ctx.userId;
+        String playerName = null;
+
+        // 管理员代解绑：#解绑 @QQ号 / #解绑 123456
+        if (!rest.isEmpty()) {
+            String token = rest.startsWith("@") ? rest.substring(1).trim() : rest;
+            if (token.matches("\\d{5,}") && ctx.isAdmin) {
+                targetAccount = token;
+                rest = "";
+            } else {
+                playerName = rest.split("\\s+")[0];
+            }
+        }
+
+        boolean ok = boundSystem.unbind(PLATFORM_QQ, targetAccount, playerName);
         if (!ok) {
             reply.accept("未找到绑定关系。");
             return true;
         }
-        // 解绑后移除白名单
-        if (playerName != null
-                && config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
-            removeFromWhitelist(playerName);
+
+        // 移白：解绑的是哪个游戏 ID 就移哪个。按账号解绑时先查出
+        // 解绑前的全部游戏名（unbind 会清掉关系，必须先取）。
+        if (config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
+            java.util.List<String> namesToRemove = new java.util.ArrayList<>();
+            if (playerName != null) {
+                namesToRemove.add(playerName);
+            } else {
+                // 按账号解绑：解绑前查该账号绑定的所有名字
+                BoundSystem.Player before = boundSystem.findByAccount(PLATFORM_QQ, targetAccount);
+                if (before != null) {
+                    namesToRemove.addAll(before.javaName);
+                    namesToRemove.addAll(before.bedrockName);
+                    if (namesToRemove.isEmpty() && !before.name.isEmpty()) {
+                        namesToRemove.add(before.name);
+                    }
+                }
+            }
+            for (String n : namesToRemove) {
+                removeFromWhitelist(n);
+            }
         }
-        reply.accept("解绑成功。");
+
+        if (!targetAccount.equals(ctx.userId)) {
+            reply.accept("已解绑账号 " + targetAccount + " 的全部绑定。");
+        } else {
+            reply.accept("解绑成功。");
+        }
         return true;
     }
 
