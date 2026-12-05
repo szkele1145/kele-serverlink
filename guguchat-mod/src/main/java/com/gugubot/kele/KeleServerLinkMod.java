@@ -606,6 +606,13 @@ public class KeleServerLinkMod {
         if (text.startsWith("/")) {
             return;
         }
+        // **必须剥 MC 颜色码**：modded 服务器（Forge/NeoForge 生态）的聊天
+        // 常带 § 格式码（其他插件注入的彩色聊天），原样转发到 QQ 会显示成
+        // 乱码符号「§a」—— 旧插件同样在此方向做了剥离。
+        text = ColorCodes.strip(text);
+        if (text.isEmpty()) {
+            return;
+        }
         String displayName = player.getGameProfile().getName();
         String message = "[" + displayName + "]: " + text;
 
@@ -678,7 +685,11 @@ public class KeleServerLinkMod {
         if (!config.getBoolean("connector.minecraft.player_join_notice", true)) {
             return;
         }
-        String msg = "[" + player.getGameProfile().getName() + " 加入了游戏]";
+        String name = player.getGameProfile().getName();
+        if (isBotPlayer(name)) {
+            return; // 假人（Carpet /bot 等）不播报，避免刷群
+        }
+        String msg = "[" + name + " 加入了游戏]";
         for (String groupId : noticeGroupIds()) {
             sendToGroup(groupId, msg);
         }
@@ -690,7 +701,11 @@ public class KeleServerLinkMod {
         if (!config.getBoolean("connector.minecraft.player_left_notice", true)) {
             return;
         }
-        String msg = "[" + player.getGameProfile().getName() + " 离开了游戏]";
+        String name = player.getGameProfile().getName();
+        if (isBotPlayer(name)) {
+            return;
+        }
+        String msg = "[" + name + " 离开了游戏]";
         for (String groupId : noticeGroupIds()) {
             sendToGroup(groupId, msg);
         }
@@ -703,6 +718,27 @@ public class KeleServerLinkMod {
             ids = forwardGroupIds();
         }
         return ids;
+    }
+
+    /**
+     * 玩家名是否命中假人模式（{@code bot_names_pattern}）。
+     *
+     * <p>Carpet 的 {@code /bot}、fakeplayer 等产生的假人进出会触发
+     * PlayerLoggedInEvent / PlayerLoggedOutEvent —— 不过滤的话每次开关
+     * 假人都往 QQ 群刷一条消息。配置缺省含 {@code .*bot.*}，与旧插件一致。
+     */
+    private boolean isBotPlayer(String name) {
+        List<String> patterns = config.getStringList("connector.minecraft.bot_names_pattern");
+        for (String pattern : patterns) {
+            try {
+                if (name.matches(pattern)) {
+                    return true;
+                }
+            } catch (Exception e) {
+                // 正则写坏只跳过该条，不中断
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ //
