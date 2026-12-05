@@ -73,14 +73,24 @@ public final class CommandExecutor {
             LOGGER.warn("[执行] 已拒绝高危命令: {}", command);
             return false;
         }
-        try {
-            server.getCommands().performPrefixedCommand(
-                    server.createCommandSourceStack(), command.trim());
-            return true;
-        } catch (Exception e) {
-            LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
-            return false;
+        // 与 executeAndCapture 同样的线程约束：brigadier 执行必须在主线程
+        java.util.concurrent.atomic.AtomicBoolean ok =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        Runnable task = () -> {
+            try {
+                server.getCommands().performPrefixedCommand(
+                        server.createCommandSourceStack(), command.trim());
+                ok.set(true);
+            } catch (Exception e) {
+                LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
+            }
+        };
+        if (server.isSameThread()) {
+            task.run();
+        } else {
+            server.executeBlocking(task);
         }
+        return ok.get();
     }
 
     /**
@@ -103,24 +113,41 @@ public final class CommandExecutor {
             return "已拒绝：命令「" + blocked + "」不允许从 QQ 执行"
                     + "（不可逆/高危操作请到服务器控制台操作）。";
         }
-        try {
-            // 自建一个 RconConsoleSource 当"输出水槽"：
-            // DedicatedServer 里那个是 private 的，但本类有公开构造器；
-            // 它只是个带 StringBuffer 的 CommandSource，不涉及任何网络。
-            net.minecraft.server.rcon.RconConsoleSource rconSource =
-                    new net.minecraft.server.rcon.RconConsoleSource(server);
-            rconSource.prepareForCommand();
-            // 执行（RconConsoleSource 的 sendSystemMessage 会把文本写进缓冲）
-            server.getCommands().performPrefixedCommand(
-                    rconSource.createCommandSourceStack(), command.trim());
-            String text = rconSource.getCommandResponse();
-            if (text != null && text.length() > limit) {
-                text = text.substring(0, limit) + "…";
+
+        // brigadier 命令执行**必须在服务器主线程**：命令可能直接改世界
+        // 状态（tp/give/summon...），而 QQ 命令从 WS 接收线程进来 ——
+        // 跨线程执行会和 tick 循环并发改世界 → 随机崩溃/存档损坏。
+        // 这里用 executeBlocking 把命令钉到主线程跑完再取输出：
+        // WS 线程等一个命令的耗时是可接受的（命令都在毫秒级），换来的
+        // 是「QQ 里拿到的一定是执行完的真实输出」。
+        java.util.concurrent.atomic.AtomicReference<String> result =
+                new java.util.concurrent.atomic.AtomicReference<>("");
+        Runnable task = () -> {
+            try {
+                // 自建一个 RconConsoleSource 当"输出水槽"：
+                // DedicatedServer 里那个是 private 的，但本类有公开构造器；
+                // 它只是个带 StringBuffer 的 CommandSource，不涉及任何网络。
+                net.minecraft.server.rcon.RconConsoleSource rconSource =
+                        new net.minecraft.server.rcon.RconConsoleSource(server);
+                rconSource.prepareForCommand();
+                server.getCommands().performPrefixedCommand(
+                        rconSource.createCommandSourceStack(), command.trim());
+                String text = rconSource.getCommandResponse();
+                if (text != null && text.length() > limit) {
+                    text = text.substring(0, limit) + "…";
+                }
+                result.set(text == null ? "" : text.trim());
+            } catch (Exception e) {
+                LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
+                result.set("执行失败：" + e.getMessage());
             }
-            return text == null ? "" : text.trim();
-        } catch (Exception e) {
-            LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
-            return "执行失败：" + e.getMessage();
+        };
+
+        if (server.isSameThread()) {
+            task.run();
+        } else {
+            server.executeBlocking(task);
         }
+        return result.get();
     }
 }
