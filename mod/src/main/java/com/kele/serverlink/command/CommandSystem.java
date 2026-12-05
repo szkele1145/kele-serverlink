@@ -1269,9 +1269,9 @@ public final class CommandSystem {
      * <p>{@code #klsl} 命令（klele's serverlink 缩写）展示这些信息 + 免责声明。
      * 改仓库地址或发布新平台时只改这里。
      */
-    private static final String REPO_URL = "https://github.com/szkele1145/kele-serverlink";
-    private static final String MODRINTH_URL = "https://modrinth.com/mod/keleserverlink";
-    private static final String ISSUES_URL = "https://github.com/szkele1145/kele-serverlink/issues";
+    private static final String REPO_URL = "github.com/szkele1145/kele-serverlink";
+    private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
+    private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     private static final String MOD_VERSION = "1.0.0";
 
     /**
@@ -1288,8 +1288,13 @@ public final class CommandSystem {
                 "· Modrinth：" + MODRINTH_URL,
                 "· 问题反馈：" + ISSUES_URL,
                 "",
+                "· 许可证：CC BY-NC-ND 4.0（源码公开，禁止二创与商用）",
+                "",
                 "「免责声明」",
-                "本模组为开源软件，按 MIT 许可证「按现状」提供，不附带任何担保。",
+                "本模组源码公开，按「现状」提供，不附带任何担保。",
+                "· 允许原样分享（整合包、服务器包）",
+                "· 禁止二次创作 / 修改后再发布",
+                "· 禁止商业使用",
                 "使用本模组即表示你理解并自行承担以下风险：",
                 "· QQ 与游戏聊天互通意味着 QQ 侧内容会出现在服务器内，",
                 "  请自行管理群成员与权限；",
