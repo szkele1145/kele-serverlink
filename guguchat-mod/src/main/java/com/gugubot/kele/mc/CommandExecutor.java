@@ -1,0 +1,91 @@
+package com.gugubot.kele.mc;
+
+import net.minecraft.server.MinecraftServer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 远程命令执行（**不需要 RCON 端口**）。
+ *
+ * <p>旧 MCDR 插件用 {@code rcon_query(cmd)} —— 那需要服务器开启 RCON
+ * 端口（对外暴露的管理端口，单端口面板服开不了，也有安全风险）。
+ *
+ * <p>在 mod 里直接调服务端的命令系统，并**借用 {@code RconConsoleSource}
+ * 的输出缓冲**捕获文本：
+ * <ul>
+ *   <li>{@code server.rconConsoleSource.prepareForCommand()} 清空缓冲；</li>
+ *   <li>用它 {@code createCommandSourceStack()} 产生的执行源会把所有
+ *       成功/失败消息写进缓冲；</li>
+ *   <li>{@code getCommandResponse()} 取回文本。</li>
+ * </ul>
+ *
+ * <p><b>不启动 RCON 线程</b>（{@code rconThread}）—— 我们只用这个类当
+ * "输出水槽"，网络端口完全不涉及。这是"单端口面板服也能远程执行命令"
+ * 的实现基础。
+ */
+public final class CommandExecutor {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Exec");
+
+    private final MinecraftServer server;
+
+    public CommandExecutor(MinecraftServer server) {
+        this.server = server;
+    }
+
+    /**
+     * 执行一条命令（以控制台身份），输出进服务器日志。
+     *
+     * @param command 命令（不含前导 /）
+     * @return 是否执行成功
+     */
+    public boolean execute(String command) {
+        if (server == null || command == null || command.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            server.getCommands().performPrefixedCommand(
+                    server.createCommandSourceStack(), command.trim());
+            return true;
+        } catch (Exception e) {
+            LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * 执行一条命令并捕获其输出。
+     *
+     * <p>借用 {@code RconConsoleSource} 的 StringBuffer 捕获文本 ——
+     * 服务端命令的成功/失败消息都会进缓冲。管理员在 QQ 里执行
+     * {@code #执行 say hello} 能直接看到结果，无需 RCON 端口。
+     *
+     * @param command 命令（不含前导 /）
+     * @param limit   最多收集多少字符
+     * @return 捕获到的输出；无输出返回空串
+     */
+    public String executeAndCapture(String command, int limit) {
+        if (server == null || command == null || command.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            // 自建一个 RconConsoleSource 当"输出水槽"：
+            // DedicatedServer 里那个是 private 的，但本类有公开构造器；
+            // 它只是个带 StringBuffer 的 CommandSource，不涉及任何网络。
+            net.minecraft.server.rcon.RconConsoleSource rconSource =
+                    new net.minecraft.server.rcon.RconConsoleSource(server);
+            rconSource.prepareForCommand();
+            // 执行（RconConsoleSource 的 sendSystemMessage 会把文本写进缓冲）
+            server.getCommands().performPrefixedCommand(
+                    rconSource.createCommandSourceStack(), command.trim());
+            String text = rconSource.getCommandResponse();
+            if (text != null && text.length() > limit) {
+                text = text.substring(0, limit) + "…";
+            }
+            return text == null ? "" : text.trim();
+        } catch (Exception e) {
+            LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
+            return "执行失败：" + e.getMessage();
+        }
+    }
+}

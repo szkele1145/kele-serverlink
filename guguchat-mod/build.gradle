@@ -65,8 +65,19 @@ neoForge {
     accessTransformers = []
 
     runs {
-        configureEach {
+        // 显式创建 **服务端** 运行配置（用于本地真机验证：起服 → 把 jar
+        // 丢进 run/mods → 看日志）。
+        //
+        // 注意：moddev 的 runs 块一旦被声明，默认会同时创建 client 与
+        // server 两个配置；客户端配置会额外要求下载资源（assets），
+        // 而本项目是纯服务端逻辑（side = "SERVER"），不需要客户端。
+        create('server') {
+            // 必须显式声明运行类型 —— 否则
+            // ":writeServerLegacyClasspath" 会报
+            // "The run 'server' did not specify a type property"
+            server()
             gameDirectory = file('run')
+            programArgument '--nogui'
         }
     }
 

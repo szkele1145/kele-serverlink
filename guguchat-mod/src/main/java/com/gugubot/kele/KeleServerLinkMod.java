@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.gugubot.kele.config.YamlConfig;
 import com.gugubot.kele.command.CommandSystem;
 import com.gugubot.kele.mc.ChatInjector;
+import com.gugubot.kele.mc.CommandExecutor;
 import com.gugubot.kele.onebot.OneBotClient;
 import com.gugubot.kele.onebot.Segment;
 import com.gugubot.kele.qq.OneBotGateway;
@@ -73,6 +74,10 @@ public class KeleServerLinkMod {
     private KeyWordSystem keyWordSystem;
     /** 待办系统。 */
     private TodoSystem todoSystem;
+    /** MC 命令执行器（不需要 RCON）。 */
+    private CommandExecutor commandExecutor;
+    /** 服务器实例（ServerStarted 后有效）。 */
+    private MinecraftServer serverInstance;
 
     /** onebot 模式客户端。 */
     private OneBotClient oneBotClient;
@@ -111,6 +116,7 @@ public class KeleServerLinkMod {
 
     private void onServerStarted(ServerStartedEvent event) {
         MinecraftServer server = event.getServer();
+        serverInstance = server;
         ChatInjector.setServer(server);
         try {
             initConfig(server);
@@ -155,6 +161,8 @@ public class KeleServerLinkMod {
 
         todoSystem = new TodoSystem(dataDir.resolve("todos.json"));
         todoSystem.load();
+
+        commandExecutor = new CommandExecutor(server);
     }
 
     /** 按配置启动连接器。 */
@@ -178,6 +186,10 @@ public class KeleServerLinkMod {
         }
         if (todoSystem != null) {
             commandSystem.setTodoSystem(todoSystem);
+        }
+        commandSystem.setServer(serverInstance);
+        if (commandExecutor != null) {
+            commandSystem.setCommandExecutor(commandExecutor);
         }
     }
 
