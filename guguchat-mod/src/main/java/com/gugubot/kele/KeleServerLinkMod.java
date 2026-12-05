@@ -870,25 +870,98 @@ public class KeleServerLinkMod {
         }
     }
 
-    /** 消息段 → 纯文本（去掉 @ 标记，保留正文）。 */
-    private static String toPlainText(List<Segment> segments) {
+    /**
+     * 消息段 → 纯文本。
+     *
+     * <p>图片段处理（与旧插件 segments_to_plain_text 的 cicode 模式一致）：
+     * <ul>
+     *   <li>{@code chat_image: true} → {@code [[CICode,url=...,name=...]]}，
+     *       装了 ChatImage / AtomChat 的客户端**直接渲染成图片**；</li>
+     *   <li>否则 → {@code [图片:说明]} 占位文本。</li>
+     * </ul>
+     *
+     * <p><b>公网 URL 优先</b>：CICode 由**客户端** mod 解析，必须用客户端
+     * 能访问的地址；本地 {@code file:///} 路径只有同机客户端能读，无 url
+     * 时才兜底（与旧插件 _image_source 同语义）。
+     */
+    private String toPlainText(List<Segment> segments) {
+        boolean chatImage = config.getBoolean("connector.minecraft.chat_image", false);
         StringBuilder sb = new StringBuilder();
         for (Segment s : segments) {
-            if ("text".equals(s.type)) {
-                sb.append(s.getText());
-            } else if ("image".equals(s.type)) {
-                sb.append("[图片]");
-            } else if ("face".equals(s.type)) {
-                sb.append("[表情]");
-            } else if ("record".equals(s.type)) {
-                sb.append("[语音]");
-            } else if ("video".equals(s.type)) {
-                sb.append("[视频]");
-            } else if ("at".equals(s.type)) {
-                String target = s.getTarget();
-                sb.append("@").append(target.isEmpty() ? "全体成员" : target);
+            switch (s.type) {
+                case "text":
+                    sb.append(s.getText());
+                    break;
+                case "image": {
+                    if (chatImage) {
+                        String url = imageSource(s);
+                        String name = sanitizeImageName(s, "图片");
+                        sb.append("[[CICode,url=").append(url).append(",name=").append(name).append("]]");
+                    } else {
+                        sb.append("[图片:").append(sanitizeImageName(s, "")).append(']');
+                    }
+                    break;
+                }
+                case "face":
+                    sb.append("[表情]");
+                    break;
+                case "record":
+                    sb.append("[语音]");
+                    break;
+                case "video":
+                    sb.append("[视频]");
+                    break;
+                case "at": {
+                    // at 目标：绑定的玩家显示**游戏名**（未绑定显示原 id），
+                    // 与旧插件 array_to_rtext 的 _get_player_name 语义一致
+                    String target = s.getTarget();
+                    String display = target;
+                    BoundSystem.Player player =
+                            boundSystem.findByAccount("QQ", target);
+                    if (player != null) {
+                        display = player.displayName();
+                    }
+                    sb.append("@").append(display == null || display.isEmpty()
+                            ? "全体成员" : display);
+                    break;
+                }
+                default:
+                    break;
             }
         }
         return ColorCodes.strip(sb.toString()).trim();
+    }
+
+    /** 图片段取显示源：公网 url 优先，file 路径兜底转 file URI。 */
+    private static String imageSource(Segment s) {
+        com.google.gson.JsonElement urlEl = s.data.get("url");
+        String url = urlEl == null || urlEl.isJsonNull() ? "" : urlEl.getAsString();
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            return url;
+        }
+        com.google.gson.JsonElement fileEl = s.data.get("file");
+        String file = fileEl == null || fileEl.isJsonNull() ? "" : fileEl.getAsString();
+        if (file.startsWith("http://") || file.startsWith("https://")) {
+            return file;
+        }
+        if (!file.isEmpty()) {
+            String norm = file.replace('\\', '/');
+            while (norm.startsWith("/")) {
+                norm = norm.substring(1);
+            }
+            if (!norm.startsWith("file:")) {
+                norm = "file:///" + norm;
+            }
+            return norm;
+        }
+        return url;
+    }
+
+    /** 图片说明（summary 优先，剥掉 CICode 的方括号保留字）。 */
+    private static String sanitizeImageName(Segment s, String def) {
+        com.google.gson.JsonElement sumEl = s.data.get("summary");
+        String summary = sumEl == null || sumEl.isJsonNull() ? "" : sumEl.getAsString();
+        summary = summary == null ? "" : summary.replace("[", "").replace("]", "").trim();
+        return summary.isEmpty() ? def : summary;
     }
 }
