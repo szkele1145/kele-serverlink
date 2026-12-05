@@ -127,6 +127,10 @@ public class KeleServerLinkMod {
     private boolean embeddedOneBot;
     /** 内置官方转接器实例（embeddedOneBot 时非空）。 */
     private EmbeddedGensokyo embeddedGensokyo;
+    /** 上次实际生效的官方凭证（热重载时判断是否要重建连接器）。 */
+    private String lastOfficialAppid = "";
+    private String lastOfficialSecret = "";
+    private boolean lastOfficialSandbox;
 
     /** 投票系统（关键词驱动 + 命令查看；结算由调度任务每秒推进）。 */
     private VoteSystem voteSystem;
@@ -134,7 +138,12 @@ public class KeleServerLinkMod {
     private Announcer announcer;
     /** 启动指令（开服执行 / 手动执行）。 */
     private StartupCommands startupCommands;
-    /** 绑定提醒的限频记录（userId → 上次提示时间）。 */
+    /**
+     * 绑定提醒的限频记录（userId → 上次提示时间）。
+     *
+     * <p>只在冷却期内有意义（10 分钟）。旧实现只写不删 —— 活跃群里每个人
+     * 都留一条，长期运行会缓慢增长。超过阈值时清理过期项。
+     */
     private final java.util.Map<String, Long> boundNoticeAt =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** 活跃白名单。 */
@@ -392,6 +401,27 @@ public class KeleServerLinkMod {
         return false;
     }
 
+    /**
+     * 官方凭证（appid / secret / 沙箱开关）相对上次生效值是否变化。
+     *
+     * <p>热重载必须能感知这个：用户首次启动常常还没填 appid，之后补填再
+     * 重载 —— 若只比 OneBot 参数就会判定「没变」而复用旧连接器，永远连不上。
+     */
+    private boolean officialParamsChanged() {
+        String appid = config.getString("connector.QQ.connection.official.appid", "");
+        String secret = config.getString("connector.QQ.connection.official.secret", "");
+        boolean sandbox = config.getBoolean("connector.QQ.connection.official.use_sandbox", false);
+        boolean changed = !appid.equals(lastOfficialAppid)
+                || !secret.equals(lastOfficialSecret)
+                || sandbox != lastOfficialSandbox;
+        if (changed) {
+            LOGGER.info("[Kele] 官方凭证变化：appid {} -> {}",
+                    lastOfficialAppid.isEmpty() ? "(空)" : "(已填)",
+                    appid.isEmpty() ? "(空)" : "(已填)");
+        }
+        return changed;
+    }
+
     /** 按配置启动连接器。 */
     private void startConnector() {
         startConnector(null);
@@ -422,7 +452,16 @@ public class KeleServerLinkMod {
         boolean modeChanged = previousMode == null || !previousMode.equals(mode);
         if (!modeChanged && gateway != null) {
             if (oneBotConnectionParamsChanged()) {
-                LOGGER.info("[Kele] 连接参数已变化，重建连接器");
+                LOGGER.info("[Kele] OneBot 连接参数已变化，重建连接器");
+                modeChanged = true;
+            } else if (officialParamsChanged()) {
+                // 用户补填 appid/secret 后热重载：必须重建，否则一直用旧的
+                // 「未配置」状态（真机验证：reload 后 status 仍显示未连接）
+                LOGGER.info("[Kele] 官方凭证已变化，重建连接器");
+                modeChanged = true;
+            } else if (gateway != null && !gateway.isConnected()) {
+                // 连接器存在但没连上（凭证曾缺失/网络故障）：重载时给一次重连机会
+                LOGGER.info("[Kele] 当前连接器未连接，重载后重建");
                 modeChanged = true;
             } else {
                 LOGGER.info("[Kele] 连接模式与参数均未变（{}），复用现有连接器", mode);
@@ -509,6 +548,12 @@ public class KeleServerLinkMod {
             announcer.reload();
         }
         LOGGER.info("[Kele] 配置已热重载（连接方式={}）", mode);
+        if (gateway == null) {
+            LOGGER.warn("[Kele] 重载后连接器未建立 —— 请检查配置：{}",
+                    "ws".equals(mode) ? "appid/secret 是否填写" : "host/port 是否正确");
+        } else if (!gateway.isConnected()) {
+            LOGGER.warn("[Kele] 重载后连接器尚未连上（会自行重试）；持续失败请看 keleserverlink.log");
+        }
     }
 
     /** 启动 onebot 模式。 */
@@ -565,6 +610,9 @@ public class KeleServerLinkMod {
             LOGGER.info("[Kele] 使用沙箱环境（未发布机器人必须开这个）");
         }
         wsApi = new QQOfficialClient(wsTokenManager, wsReplyPool, apiBase);
+        lastOfficialAppid = appid;
+        lastOfficialSecret = secret;
+        lastOfficialSandbox = useSandbox;
         // 虚拟号映射：openid ↔ 虚拟号/配置槽位（持久化到数据目录）
         idMapper = new IdMapper(serverInstance.getServerDirectory()
                 .resolve("config").resolve("keleserverlink").resolve("qq_official_ids.json"));
@@ -1054,6 +1102,10 @@ public class KeleServerLinkMod {
             Long last = boundNoticeAt.get(userId);
             long cooldownMs = 10 * 60 * 1000L;
             if (last == null || now - last > cooldownMs) {
+                // 超过 2048 条时清掉过期项（只是限频记录，清掉最多多发一次提示）
+                if (boundNoticeAt.size() > 2048) {
+                    boundNoticeAt.entrySet().removeIf(e -> now - e.getValue() > cooldownMs);
+                }
                 boundNoticeAt.put(userId, now);
                 sendToGroup(groupId, "你还没有绑定游戏账号。\n"
                         + "发送「" + commandPrefix + "绑定 <游戏ID>」完成绑定"

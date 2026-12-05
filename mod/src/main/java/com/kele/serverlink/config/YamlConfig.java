@@ -64,9 +64,21 @@ public final class YamlConfig {
         lastModified = Files.getLastModifiedTime(file).toMillis();
     }
 
-    /** 重新读盘（热重载）。 */
-    public void reload() throws IOException {
-        load();
+    /**
+     * 重新读盘（热重载）。
+     *
+     * <p><b>必须强制读盘</b>：{@link #load()} 带 mtime 短路（文件修改时间没变
+     * 就跳过重读），而热重载场景下用户刚改完文件 —— 某些编辑器/文件系统会
+     * 保留或同秒时间戳，导致 reload 读到旧值（真机验证：用户填了
+     * appid/secret 后 reload，日志仍报「未配置」）。所以这里直接读。
+     */
+    public synchronized void reload() throws IOException {
+        if (file == null || !Files.exists(file)) {
+            return;
+        }
+        String text = Files.readString(file, StandardCharsets.UTF_8);
+        root = MiniYaml.parse(text);
+        lastModified = Files.getLastModifiedTime(file).toMillis();
     }
 
     /** 原子写盘。 */

@@ -80,12 +80,23 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
      * 同步处理事件，就是「自己等自己」死锁。与接收解耦后，接收线程只做
      * 解析与投递，回调链随便阻塞都不影响收消息。
      */
+    /**
+     * 事件处理执行器（单线程、**有界队列**）。
+     *
+     * <p>为什么有界：单线程 + 无界队列时，如果处理速度长期低于消息到达速度
+     * （例如每条命令都要等 15s 的 callAction 超时），任务会无限堆积把堆吃满。
+     * 队列满时直接拒绝并记告警 —— 丢新消息总比 OOM 强。
+     */
     private volatile java.util.concurrent.ExecutorService eventExecutor =
-            Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "KeleServerLink-OneBot-Events");
-                t.setDaemon(true);
-                return t;
-            });
+            new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(4096),
+                    r -> {
+                        Thread t = new Thread(r, "KeleServerLink-OneBot-Events");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
     private final HttpClient http;
     private final AtomicBoolean stopping = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
