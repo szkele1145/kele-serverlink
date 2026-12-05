@@ -67,6 +67,8 @@ public final class CommandSystem {
     private com.gugubot.kele.system.TodoSystem todoSystem;
     /** MC 命令执行（**不需要 RCON**）。 */
     private com.gugubot.kele.mc.CommandExecutor commandExecutor;
+    /** ws 模式虚拟号映射（可为 null —— onebot 模式不需要）。 */
+    private com.gugubot.kele.ws.IdMapper idMapper;
     /** 服务器实例（供查询用）。 */
     private net.minecraft.server.MinecraftServer server;
 
@@ -104,6 +106,11 @@ public final class CommandSystem {
     /** 设置服务器实例（供 #玩家列表 / #TPS 直接读内存，不需要 RCON）。 */
     public void setServer(net.minecraft.server.MinecraftServer server) {
         this.server = server;
+    }
+
+    /** 设置 ws 模式虚拟号映射。 */
+    public void setIdMapper(com.gugubot.kele.ws.IdMapper mapper) {
+        this.idMapper = mapper;
     }
 
     /** 命令前缀。 */
@@ -164,6 +171,11 @@ public final class CommandSystem {
                 return handleKeyWord(args, ctx, reply);
             case "待办":
                 return handleTodo(args, ctx, reply);
+            case "绑群":
+            case "群绑定":
+                return handleBindGroup(args, ctx, reply);
+            case "解绑群":
+                return handleUnbindGroup(args, ctx, reply);
             case "玩家列表":
             case "在线玩家":
                 return handlePlayerList(ctx, reply);
@@ -176,6 +188,72 @@ public final class CommandSystem {
             default:
                 return false;
         }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 群槽位绑定（ws 模式：#绑群 / #解绑群，旧插件等价实现）
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 手动绑定当前群到指定号槽位：{@code #绑群 <群号>}。
+     *
+     * <p>仅管理员、仅群内可用（把「当前群」绑到指定槽位）。自动绑定
+     * 按「第一个空槽位」分配，多群迁移时绑错一个后面全错位 —— 手动
+     * 指定是刚需。onebot 模式不需要（真实群号天然对应），提示不支持。
+     */
+    private boolean handleBindGroup(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (idMapper == null) {
+            reply.accept("当前连接模式不需要群绑定（真实群号天然对应）。");
+            return true;
+        }
+        if (!ctx.isAdmin) {
+            reply.accept("仅管理员可绑定群。");
+            return true;
+        }
+        if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isEmpty()) {
+            reply.accept("请在需要绑定的群里发送该命令（绑定对象是当前群）。");
+            return true;
+        }
+        if (args.isEmpty()) {
+            java.util.Map<String, String> bindings = idMapper.slotBindings();
+            StringBuilder sb = new StringBuilder("用法：#绑群 <配置里的群号>\n当前绑定：\n");
+            if (bindings.isEmpty()) {
+                sb.append("（无）");
+            } else {
+                for (java.util.Map.Entry<String, String> e : bindings.entrySet()) {
+                    sb.append("· ").append(e.getKey()).append(" ← ").append(e.getValue()).append('\n');
+                }
+            }
+            reply.accept(sb.toString().trim());
+            return true;
+        }
+        String slot = args.split("\\s+")[0];
+        String bound = idMapper.bindSlotManually(ctx.groupId, slot);
+        if (bound == null) {
+            reply.accept("绑定失败：槽位 " + slot + " 已被其它群占用（用 #解绑群 先解除，或换一个空槽位）。");
+            return true;
+        }
+        reply.accept("绑定成功：当前群 ← 配置槽位 " + bound);
+        return true;
+    }
+
+    /** 解除当前群的槽位绑定：{@code #解绑群}。 */
+    private boolean handleUnbindGroup(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (idMapper == null) {
+            reply.accept("当前连接模式不需要群绑定（真实群号天然对应）。");
+            return true;
+        }
+        if (!ctx.isAdmin) {
+            reply.accept("仅管理员可解除群绑定。");
+            return true;
+        }
+        if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isEmpty()) {
+            reply.accept("请在需要解绑的群里发送该命令（解绑对象是当前群）。");
+            return true;
+        }
+        boolean ok = idMapper.unbindSlot(ctx.groupId);
+        reply.accept(ok ? "已解除当前群的槽位绑定。" : "当前群没有槽位绑定。");
+        return true;
     }
 
     // ------------------------------------------------------------------ //
@@ -787,6 +865,8 @@ public final class CommandSystem {
                 p + "TPS                      查看服务器性能",
                 "",
                 "「群管理」（管理员）",
+                p + "绑群 <群号>            官方模式：把当前群绑到配置槽位",
+                p + "解绑群                 官方模式：解除当前群的槽位绑定",
                 p + "违禁词 添加|删除|列表    管理违禁词",
                 p + "关键词 添加|删除|列表    管理自动回复",
                 p + "待办 添加|完成|删除|列表 群内协作待办",

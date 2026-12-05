@@ -232,6 +232,9 @@ public class KeleServerLinkMod {
         if (commandExecutor != null) {
             commandSystem.setCommandExecutor(commandExecutor);
         }
+        if (idMapper != null) {
+            commandSystem.setIdMapper(idMapper);
+        }
         // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
         // 等系统对象保持 —— 数据都在同一个实例里）
         commandSystem.setReloadRunnable(this::reloadAll);
