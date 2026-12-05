@@ -220,10 +220,20 @@ public final class IdMapper {
         }
     }
 
-    /** 虚拟群号 → openid（查不到返回原文）。 */
+    /**
+     * 虚拟号 → openid（查不到返回原文）。
+     *
+     * <p>同时查群映射与用户映射：WsGateway 的发送方向（群消息/私聊消息）
+     * 都走这里 —— 私聊传的是虚拟用户号（100000xxx），只查群映射会漏，
+     * 返回原文虚拟号会让官方 API 直接报错（ws 模式私聊回复全挂）。
+     */
     public String toOpenid(String virtual) {
         synchronized (lock) {
             String openid = groupRev.get(virtual);
+            if (openid != null) {
+                return openid;
+            }
+            openid = userVirtual.get(virtual);
             return openid == null ? virtual : openid;
         }
     }
