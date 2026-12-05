@@ -14,7 +14,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 REPO = r"F:\vibe coding工程\gugubot-qq-ws"
 
 # 1) 从 YamlConfig.defaultConfigYaml() 的字符串里提取所有键路径
-src = io.open(f"{REPO}/guguchat-mod/src/main/java/com/gugubot/kele/config/YamlConfig.java",
+src = io.open(f"{REPO}/mod/src/main/java/com/gugubot/kele/config/YamlConfig.java",
               encoding="utf-8").read()
 m = re.search(r'return String\.join\("\\n",(.*?)\);', src, re.S)
 body = m.group(1) if m else ""
@@ -39,7 +39,7 @@ for raw in lines:
 
 # 2) 收集代码里所有读取的路径
 used = set()
-for f in glob.glob(f"{REPO}/guguchat-mod/src/main/java/**/*.java", recursive=True):
+for f in glob.glob(f"{REPO}/mod/src/main/java/**/*.java", recursive=True):
     t = io.open(f, encoding="utf-8", errors="replace").read()
     # getString("a.b.c", ...) / getBoolean("...") / getIdList("...") / getMap("...")
     for mm in re.finditer(r'get(?:String|Int|Long|Double|Boolean|IdList|StringList|Map|Raw)\(\s*"([^"]+)"', t):

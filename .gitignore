@@ -1,15 +1,17 @@
-# Python
+# Python（tests/ 下的辅助脚本）
 __pycache__/
 *.py[cod]
 *.egg-info/
 
-# 构建产物（jar 交付物保留在根目录，不忽略）
-guguchat-mod/build/
-guguchat-mod/run/
-guguchat-mod/.gradle/
-
-# Gradle
+# Gradle 构建产物（jar 交付物保留在根目录，不忽略）
+mod/build/
+mod/run/
+mod/.gradle/
 .gradle/
+
+# 本地测试日志
+*.log
+mock_cmds.txt
 
 # IDE
 .idea/
@@ -20,8 +22,5 @@ guguchat-mod/.gradle/
 Thumbs.db
 .DS_Store
 
-# 附件下载目录（运行期生成）
+# 运行期生成的附件目录
 attachments/
-
-# 第三方参考程序（非本工程产物）
-gensokyo-windows-amd64-noWebui.exe

@@ -10,7 +10,7 @@ import glob
 import sys
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-ROOT = r"F:\vibe coding工程\gugubot-qq-ws\guguchat-mod\src\main\java\com\kele\serverlink"
+ROOT = r"F:\vibe coding工程\gugubot-qq-ws\mod\src\main\java\com\kele\serverlink"
 
 # (文件, 原文, 替换文本)
 RULES = [
