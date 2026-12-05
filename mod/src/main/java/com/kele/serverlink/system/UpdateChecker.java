@@ -26,8 +26,8 @@ public final class UpdateChecker {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
-    /** 当前版本（与 build.gradle / mods.toml 保持一致）。 */
-    public static final String CURRENT_VERSION = "1.0.0";
+    /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
+    public static final String CURRENT_VERSION = "1.0.2";
 
     private static final String API = "https://api.github.com/repos/szkele1145/kele-serverlink/releases/latest";
     private static final Pattern TAG = Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");

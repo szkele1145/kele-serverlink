@@ -34,7 +34,10 @@ DEFAULT_CONFIG = {
 
 
 def _config_path(server: PluginServerInterface):
-    return server.get_data_folder().joinpath("config.json")
+    # 注意：MCDR 2.x 的 get_data_folder() 返回的是 str（不是 pathlib.Path），
+    # 直接 .joinpath() 会 AttributeError（真机验证抓到）。
+    from pathlib import Path
+    return Path(server.get_data_folder()) / "config.json"
 
 
 def load_config(server: PluginServerInterface) -> dict:
@@ -113,6 +116,19 @@ def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
 # --------------------------------------------------------------------------- #
 # 安装
 # --------------------------------------------------------------------------- #
+def _server_dir(server: PluginServerInterface) -> str:
+    """MCDR 的服务端工作目录（兼容 str / Path 与缺键）。"""
+    try:
+        wd = server.get_mcdr_config().get("working_directory", ".")
+    except Exception:
+        wd = "."
+    return str(wd)
+
+
+def _mods_dir(server: PluginServerInterface, mods_dir: str) -> str:
+    return os.path.join(_server_dir(server), mods_dir)
+
+
 def installed_jars(mods_dir: str, pattern: str):
     if not os.path.isdir(mods_dir):
         return []
@@ -162,12 +178,7 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
 
 def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> None:
     """检查并（可选）安装更新。所有异常都在这里兜住，绝不影响开服。"""
-    mods_dir = os.path.join(server.get_mcdr_config().get("working_directory", "."),
-                            cfg["mods_dir"])
-    # working_directory 通常是服务端目录；退化处理
-    if not os.path.isdir(mods_dir):
-        mods_dir = os.path.join(str(server.get_mcdr_config().get("working_directory", ".")),
-                                cfg["mods_dir"])
+    mods_dir = _mods_dir(server, cfg["mods_dir"])
     try:
         release = fetch_release(cfg)
         tag = release.get("tag_name", "?")
@@ -212,8 +223,7 @@ def on_load(server: PluginServerInterface, prev_module):
 
     def do_status(src):
         cfg2 = load_config(server)
-        mods_dir = os.path.join(str(server.get_mcdr_config().get("working_directory", ".")),
-                                cfg2["mods_dir"])
+        mods_dir = _mods_dir(server, cfg2["mods_dir"])
         jars = installed_jars(mods_dir, cfg2["asset_pattern"])
         lines = [f"§7仓库：§f{cfg2['repo']}",
                  f"§7mods 目录：§f{mods_dir}",
