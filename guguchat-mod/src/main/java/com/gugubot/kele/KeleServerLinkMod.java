@@ -338,7 +338,8 @@ public class KeleServerLinkMod {
         if (plain.isEmpty()) {
             return;
         }
-        if (isGroup && !shouldAcceptGroupMessage(raw, segments)) {
+        // 群消息按监听列表过滤（group_ids / admin_group_ids）
+        if (isGroup && !shouldAcceptGroupMessage(groupId)) {
             return;
         }
 
@@ -346,14 +347,22 @@ public class KeleServerLinkMod {
     }
 
     /**
-     * 群消息是否应当处理。
+     * 群消息是否应当处理：检查监听群列表。
      *
-     * <p>onebot 模式下，多数实现只上报 @机器人 的消息；但开了「接收所有
-     * 消息」的实现会全量上报。两种都要能处理，所以这里不做过滤 ——
-     * 真正的过滤交给「监听群列表」（{@code group_ids}）。
+     * <p>语义与旧插件一致：{@code group_ids} 是监听列表，{@code admin_group_ids}
+     * 里的群同样监听（管理群也是群）。列表为空 = 不过滤（收到的群消息都处理）。
+     *
+     * <p>为什么不能「列表为空就全收」地放心不管：OneBot 实现开了「接收所有
+     * 消息」后，**所有**群的消息都会上报 —— 不过滤会把别的群的聊天也打进
+     * MC，等于把整个 QQ 都转进服务器。
      */
-    private boolean shouldAcceptGroupMessage(JsonObject raw, List<Segment> segments) {
-        return true;
+    private boolean shouldAcceptGroupMessage(String groupId) {
+        List<String> listen = config.getIdList("connector.QQ.permissions.group_ids");
+        List<String> admin = config.getIdList("connector.QQ.permissions.admin_group_ids");
+        if (listen.isEmpty() && admin.isEmpty()) {
+            return true; // 未配置 → 不做过滤
+        }
+        return listen.contains(groupId) || admin.contains(groupId);
     }
 
     /** ws 模式事件。 */
@@ -402,6 +411,12 @@ public class KeleServerLinkMod {
             if (!nick.isEmpty()) {
                 displayName = nick;
             }
+        }
+
+        // 群消息按监听列表过滤（ws 模式下配置里填的可能是真实群号槽位，
+        // 这里先按原文过滤 openid —— 虚拟号映射是后续任务）
+        if (isGroup && !shouldAcceptGroupMessage(groupOpenid)) {
+            return;
         }
 
         handleQQMessage(isGroup, groupOpenid, userOpenid, displayName, plain, payload);
