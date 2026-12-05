@@ -54,6 +54,12 @@ public final class CommandSystem {
     private final QQGateway gateway;
     /** 白名单管理（可为 null —— 服务器尚未就绪时）。 */
     private com.gugubot.kele.whitelist.WhitelistManager whitelistManager;
+    /** 违禁词系统。 */
+    private com.gugubot.kele.system.BanWordSystem banWordSystem;
+    /** 关键词系统。 */
+    private com.gugubot.kele.system.KeyWordSystem keyWordSystem;
+    /** 待办系统。 */
+    private com.gugubot.kele.system.TodoSystem todoSystem;
 
     public CommandSystem(YamlConfig config, BoundSystem boundSystem, QQGateway gateway) {
         this.config = config;
@@ -64,6 +70,21 @@ public final class CommandSystem {
     /** 设置白名单管理器。 */
     public void setWhitelistManager(com.gugubot.kele.whitelist.WhitelistManager manager) {
         this.whitelistManager = manager;
+    }
+
+    /** 设置违禁词系统。 */
+    public void setBanWordSystem(com.gugubot.kele.system.BanWordSystem system) {
+        this.banWordSystem = system;
+    }
+
+    /** 设置关键词系统。 */
+    public void setKeyWordSystem(com.gugubot.kele.system.KeyWordSystem system) {
+        this.keyWordSystem = system;
+    }
+
+    /** 设置待办系统。 */
+    public void setTodoSystem(com.gugubot.kele.system.TodoSystem system) {
+        this.todoSystem = system;
     }
 
     /** 命令前缀。 */
@@ -115,6 +136,12 @@ public final class CommandSystem {
             case "状态":
             case "status":
                 return handleStatus(ctx, reply);
+            case "违禁词":
+                return handleBanWord(args, ctx, reply);
+            case "关键词":
+                return handleKeyWord(args, ctx, reply);
+            case "待办":
+                return handleTodo(args, ctx, reply);
             default:
                 return false;
         }
@@ -286,6 +313,199 @@ public final class CommandSystem {
         sb.append("\n· 绑定玩家数：").append(boundSystem.size());
         reply.accept(sb.toString());
         return true;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 违禁词 / 关键词 / 待办
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 违禁词命令。
+     *
+     * <p>{@code #违禁词 添加 <词> [理由]} / {@code #违禁词 删除 <词>} /
+     * {@code #违禁词 列表}
+     */
+    private boolean handleBanWord(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (banWordSystem == null) {
+            reply.accept("违禁词系统未初始化。");
+            return true;
+        }
+        String[] parts = args.split("\\s+", 2);
+        String action = parts.length == 0 ? "列表" : parts[0];
+        String rest = parts.length > 1 ? parts[1].trim() : "";
+        switch (action) {
+            case "添加":
+            case "add": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#违禁词 添加 <违禁词> [理由]");
+                    return true;
+                }
+                String[] w = rest.split("\\s+", 2);
+                banWordSystem.add(w[0], w.length > 1 ? w[1] : "");
+                reply.accept("已添加违禁词「" + w[0] + "」");
+                return true;
+            }
+            case "删除":
+            case "remove": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#违禁词 删除 <违禁词>");
+                    return true;
+                }
+                boolean ok = banWordSystem.remove(rest.split("\\s+")[0]);
+                reply.accept(ok ? "已删除违禁词「" + rest + "」" : "未找到该违禁词。");
+                return true;
+            }
+            case "列表":
+            case "list": {
+                java.util.Map<String, String> all = banWordSystem.all();
+                if (all.isEmpty()) {
+                    reply.accept("暂无违禁词。");
+                    return true;
+                }
+                StringBuilder sb = new StringBuilder("违禁词列表：\n");
+                for (java.util.Map.Entry<String, String> e : all.entrySet()) {
+                    sb.append("· ").append(e.getKey());
+                    if (e.getValue() != null && !e.getValue().isEmpty()) {
+                        sb.append("（").append(e.getValue()).append("）");
+                    }
+                    sb.append('\n');
+                }
+                reply.accept(sb.toString().trim());
+                return true;
+            }
+            default:
+                reply.accept("用法：#违禁词 添加|删除|列表 ...");
+                return true;
+        }
+    }
+
+    /**
+     * 关键词命令。
+     *
+     * <p>{@code #关键词 添加 <词> <回复>} / {@code #关键词 删除 <词>} /
+     * {@code #关键词 列表}
+     */
+    private boolean handleKeyWord(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (keyWordSystem == null) {
+            reply.accept("关键词系统未初始化。");
+            return true;
+        }
+        String[] parts = args.split("\\s+", 2);
+        String action = parts.length == 0 ? "列表" : parts[0];
+        String rest = parts.length > 1 ? parts[1].trim() : "";
+        switch (action) {
+            case "添加":
+            case "add": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#关键词 添加 <关键词> <回复内容>");
+                    return true;
+                }
+                String[] w = rest.split("\\s+", 2);
+                if (w.length < 2) {
+                    reply.accept("用法：#关键词 添加 <关键词> <回复内容>");
+                    return true;
+                }
+                keyWordSystem.add(w[0], w[1]);
+                reply.accept("已添加关键词「" + w[0] + "」");
+                return true;
+            }
+            case "删除":
+            case "remove": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#关键词 删除 <关键词>");
+                    return true;
+                }
+                boolean ok = keyWordSystem.remove(rest.split("\\s+")[0]);
+                reply.accept(ok ? "已删除关键词「" + rest + "」" : "未找到该关键词。");
+                return true;
+            }
+            case "列表":
+            case "list": {
+                java.util.Map<String, String> all = keyWordSystem.all();
+                if (all.isEmpty()) {
+                    reply.accept("暂无关键词。");
+                    return true;
+                }
+                StringBuilder sb = new StringBuilder("关键词列表：\n");
+                for (java.util.Map.Entry<String, String> e : all.entrySet()) {
+                    sb.append("· ").append(e.getKey()).append('\n');
+                }
+                reply.accept(sb.toString().trim());
+                return true;
+            }
+            default:
+                reply.accept("用法：#关键词 添加|删除|列表 ...");
+                return true;
+        }
+    }
+
+    /**
+     * 待办命令。
+     *
+     * <p>{@code #待办 添加 <内容>} / {@code #待办 完成 <id>} /
+     * {@code #待办 删除 <id>} / {@code #待办 列表}
+     */
+    private boolean handleTodo(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (todoSystem == null) {
+            reply.accept("待办系统未初始化。");
+            return true;
+        }
+        String[] parts = args.split("\\s+", 2);
+        String action = parts.length == 0 ? "列表" : parts[0];
+        String rest = parts.length > 1 ? parts[1].trim() : "";
+        switch (action) {
+            case "添加":
+            case "add": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#待办 添加 <待办内容>");
+                    return true;
+                }
+                String id = todoSystem.add(ctx.userId, rest);
+                reply.accept("已添加待办 #" + id + "：" + rest);
+                return true;
+            }
+            case "完成":
+            case "done": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#待办 完成 <id>");
+                    return true;
+                }
+                boolean ok = todoSystem.setDone(rest.split("\\s+")[0], true);
+                reply.accept(ok ? "待办 #" + rest + " 已完成。" : "未找到该待办。");
+                return true;
+            }
+            case "删除":
+            case "remove": {
+                if (rest.isEmpty()) {
+                    reply.accept("用法：#待办 删除 <id>");
+                    return true;
+                }
+                boolean ok = todoSystem.remove(rest.split("\\s+")[0]);
+                reply.accept(ok ? "已删除待办 #" + rest + "。" : "未找到该待办。");
+                return true;
+            }
+            case "列表":
+            case "list": {
+                java.util.List<com.gugubot.kele.system.TodoSystem.Todo> list = todoSystem.list();
+                if (list.isEmpty()) {
+                    reply.accept("暂无待办。");
+                    return true;
+                }
+                StringBuilder sb = new StringBuilder("待办列表：\n");
+                for (java.util.Map.Entry<String, com.gugubot.kele.system.TodoSystem.Todo> e
+                        : todoSystem.entrySet().entrySet()) {
+                    com.gugubot.kele.system.TodoSystem.Todo t = e.getValue();
+                    sb.append("#").append(e.getKey());
+                    sb.append(t.done ? " [已完成] " : " [进行中] ");
+                    sb.append(t.text).append('\n');
+                }
+                reply.accept(sb.toString().trim());
+                return true;
+            }
+            default:
+                reply.accept("用法：#待办 添加|完成|删除|列表 ...");
+                return true;
+        }
     }
 
     // ------------------------------------------------------------------ //

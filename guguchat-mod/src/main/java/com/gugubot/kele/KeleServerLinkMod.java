@@ -10,7 +10,10 @@ import com.gugubot.kele.onebot.Segment;
 import com.gugubot.kele.qq.OneBotGateway;
 import com.gugubot.kele.qq.QQGateway;
 import com.gugubot.kele.qq.WsGateway;
+import com.gugubot.kele.system.BanWordSystem;
 import com.gugubot.kele.system.BoundSystem;
+import com.gugubot.kele.system.KeyWordSystem;
+import com.gugubot.kele.system.TodoSystem;
 import com.gugubot.kele.util.ColorCodes;
 import com.gugubot.kele.whitelist.WhitelistManager;
 import com.gugubot.kele.ws.QQOfficialClient;
@@ -64,6 +67,12 @@ public class KeleServerLinkMod {
     private CommandSystem commandSystem;
     /** 白名单管理。 */
     private WhitelistManager whitelistManager;
+    /** 违禁词系统。 */
+    private BanWordSystem banWordSystem;
+    /** 关键词系统。 */
+    private KeyWordSystem keyWordSystem;
+    /** 待办系统。 */
+    private TodoSystem todoSystem;
 
     /** onebot 模式客户端。 */
     private OneBotClient oneBotClient;
@@ -137,6 +146,15 @@ public class KeleServerLinkMod {
         boundSystem = new BoundSystem(dataDir.resolve("players.json"));
         boundSystem.load();
         whitelistManager = new WhitelistManager(server);
+
+        banWordSystem = new BanWordSystem(dataDir.resolve("ban_words.json"));
+        banWordSystem.load();
+
+        keyWordSystem = new KeyWordSystem(dataDir.resolve("key_words.json"));
+        keyWordSystem.load();
+
+        todoSystem = new TodoSystem(dataDir.resolve("todos.json"));
+        todoSystem.load();
     }
 
     /** 按配置启动连接器。 */
@@ -151,6 +169,15 @@ public class KeleServerLinkMod {
         commandSystem = new CommandSystem(config, boundSystem, gateway);
         if (whitelistManager != null) {
             commandSystem.setWhitelistManager(whitelistManager);
+        }
+        if (banWordSystem != null) {
+            commandSystem.setBanWordSystem(banWordSystem);
+        }
+        if (keyWordSystem != null) {
+            commandSystem.setKeyWordSystem(keyWordSystem);
+        }
+        if (todoSystem != null) {
+            commandSystem.setTodoSystem(todoSystem);
         }
     }
 
@@ -371,6 +398,31 @@ public class KeleServerLinkMod {
     /** 处理一条 QQ 消息（两种模式共用）。 */
     private void handleQQMessage(boolean isGroup, String groupId, String userId,
                                  String senderName, String plain, JsonObject raw) {
+        String commandPrefix = config.getString("GUGUBot.command_prefix", "#");
+        boolean isCommand = plain.startsWith(commandPrefix);
+
+        // ---- 违禁词拦截（在注入**之前**）----
+        // 系统消息无法撤回（原版撤回协议只支持带签名的玩家聊天），
+        // 所以策略是「先检查、后注入」：命中就不发。
+        if (!isCommand && banWordSystem != null
+                && config.getBoolean("system.ban_words.enable", false)) {
+            String notice = banWordSystem.handle(plain);
+            if (notice != null) {
+                LOGGER.info("[违禁词] 拦截群 {} 的消息: {}", groupId, notice);
+                sendToGroup(groupId, notice);
+                return;
+            }
+        }
+
+        // ---- 关键词自动回复 ----
+        if (!isCommand && keyWordSystem != null
+                && config.getBoolean("system.key_words.enable", true)) {
+            String[] hit = keyWordSystem.match(plain);
+            if (hit != null && !hit[1].isEmpty()) {
+                sendToGroup(groupId, hit[1]);
+            }
+        }
+
         // 绑定关系：QQ 号 → 游戏 ID（用绑定后的游戏名做显示名）
         BoundSystem.Player player = boundSystem.findByAccount("QQ", userId);
         String displayName = senderName;
@@ -399,8 +451,7 @@ public class KeleServerLinkMod {
         ChatInjector.inject(component);
 
         // 群内命令 → 交给命令系统
-        String commandPrefix = config.getString("GUGUBot.command_prefix", "#");
-        if (plain.startsWith(commandPrefix)) {
+        if (isCommand) {
             handleCommand(isGroup, groupId, userId, displayName,
                     plain.substring(commandPrefix.length()).trim());
         }
