@@ -834,10 +834,31 @@ public final class CommandSystem {
         return true;
     }
 
+    /**
+     * 连接方式的展示文案（配置视角，而不是网关视角）。
+     *
+     * <p>embedded 内部走的是官方 ws 栈，但用户配置里写的是 onebot ——
+     * 直接显示 gateway.type() 会让人以为「我配的 onebot 怎么变成 ws 了」。
+     */
+    private String connectionLabel() {
+        if (gateway == null) {
+            return "未启动";
+        }
+        String type = config.getString("connector.QQ.connection.type", "onebot");
+        if ("ws".equalsIgnoreCase(type)) {
+            return "ws 直连（官方语义）";
+        }
+        String sub = config.getString("connector.QQ.connection.onebot.mode", "external");
+        if ("embedded".equalsIgnoreCase(sub) || "builtin".equalsIgnoreCase(sub)) {
+            return "onebot（内置官方转接器）";
+        }
+        return "onebot（外部服务端）";
+    }
+
     /** 状态。 */
     private boolean handleStatus(Context ctx, java.util.function.Consumer<String> reply) {
         StringBuilder sb = new StringBuilder("kele's ServerLink 状态\n");
-        sb.append("· 连接模式：").append(gateway == null ? "未启动" : gateway.type());
+        sb.append("· 连接方式：").append(connectionLabel());
         sb.append("\n· 连接状态：")
                 .append(gateway != null && gateway.isConnected() ? "已连接 ✅" : "未连接 ❌");
         if (gateway != null) {

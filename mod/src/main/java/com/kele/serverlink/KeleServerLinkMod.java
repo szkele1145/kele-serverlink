@@ -583,7 +583,13 @@ public class KeleServerLinkMod {
         }
         WsGateway wsGateway = new WsGateway(wsClient, wsApi);
         // 发送方向的反查：配置形态群号 → openid（官方 API 只认 openid）
-        wsGateway.setIdResolver(idMapper::toOpenid);
+        // 先查槽位号（配置里填的真实群号）→ openid，再回退虚拟号映射：
+        // 只调 toOpenid 会把真实群号原样当 openid 发给官方，报 40011028
+        // （与 embedded 模式同源的缺陷，自查时发现 ws 这条路径漏了）
+        wsGateway.setIdResolver(id -> {
+            String bySlot = idMapper.openidOfSlot(id);
+            return bySlot != null && !bySlot.isEmpty() ? bySlot : idMapper.toOpenid(id);
+        });
         gateway = wsGateway;
         wsClient.connect();
     }

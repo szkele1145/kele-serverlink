@@ -342,7 +342,9 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException e) {
-                // stop() 已关执行器，丢弃（连接都在关闭了）
+                // 执行器已关闭 —— 以前静默丢弃，导致「连接正常但消息全部
+                // 消失」完全无迹可查（真机冒烟时踩到）。必须告警。
+                LOGGER.warn("[OneBot] 事件被丢弃：事件执行器已关闭（连接仍在使用?）");
             }
             return;
         }
