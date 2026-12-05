@@ -358,6 +358,37 @@ public final class BoundSystem {
         }
     }
 
+    /**
+     * 游戏名是否已被**其他**账号绑定（旧插件 is_name_bound_by_other_user
+     * 等价实现）。
+     *
+     * <p>为什么必须查：不查的话两个 QQ 可以绑同一个游戏 ID —— 白名单
+     * 加白/显示名解析会出现歧义（谁的绑定算数？），且解绑一个时无法判断
+     * 另一个的绑定关系是否还成立。同一账号重复绑同名是允许的（幂等）。
+     *
+     * @param playerName 游戏 ID
+     * @param platform   平台
+     * @param accountId  发起绑定的账号
+     * @return 被其他账号占用返回 {@code true}
+     */
+    public boolean isNameBoundByOther(String playerName, String platform, String accountId) {
+        if (playerName == null || playerName.isEmpty()) {
+            return false;
+        }
+        synchronized (lock) {
+            Player existing = players.get(playerName);
+            if (existing == null) {
+                return false;
+            }
+            List<String> accounts = existing.accounts.get(platform);
+            if (accounts == null || accounts.isEmpty()) {
+                return false;
+            }
+            // 同一账号重复绑 → 允许（幂等）；其他账号 → 占用
+            return !accounts.contains(accountId);
+        }
+    }
+
     /** 全部玩家。 */
     public List<Player> allPlayers() {
         synchronized (lock) {
