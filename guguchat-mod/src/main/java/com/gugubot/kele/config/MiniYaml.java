@@ -61,11 +61,14 @@ public final class MiniYaml {
         for (String raw : (text == null ? "" : text).split("\n", -1)) {
             lineNo++;
             String noTab = raw.replace("\t", "    ");
-            String trimmed = stripComment(noTab).stripTrailing();
-            if (trimmed.isBlank() || trimmed.strip().equals("---")) {
+            // 剥注释的结果必须真正用上 —— 之前这里把 stripComment 的返回值
+            // 丢掉、仍然存原行，导致「type: onebot # 注释」解析成
+            // 「official        # onebot | official」，所有行内注释全残留。
+            String stripped = stripComment(noTab).stripTrailing();
+            if (stripped.isBlank() || stripped.strip().equals("---")) {
                 continue;
             }
-            lines.add(noTab);
+            lines.add(stripped);
         }
         Cursor cursor = new Cursor(lines);
         Object value = parseBlock(cursor, 0);
@@ -161,8 +164,22 @@ public final class MiniYaml {
             cursor.next();
             String rest = body.equals("-") ? "" : body.substring(1).strip();
             if (rest.isEmpty()) {
-                // 嵌套块
-                list.add(parseBlock(cursor, indent + 1));
+                // 空占位项（"- " 后无内容）：配置里常见于「预留空位」。
+                // 不能塞一个空 Map 进列表 —— 上层 String.valueOf 会把它变成
+                // 字面量 "{}"，凭空造出一个名为 "{}" 的目标群/目标用户
+                // （真机日志：消息未送达群 {}）。跳过。
+                Object nested = parseBlock(cursor, indent + 1);
+                boolean hasContent = false;
+                if (nested instanceof Map) {
+                    hasContent = !((Map<?, ?>) nested).isEmpty();
+                } else if (nested instanceof List) {
+                    hasContent = !((List<?>) nested).isEmpty();
+                } else if (nested != null) {
+                    hasContent = true;
+                }
+                if (hasContent) {
+                    list.add(nested);
+                }
             } else if (rest.contains(":") && !isFlowMap(rest)) {
                 // "- key: value" —— 列表项本身是一个映射
                 int colon = indexOfKeyColon(rest);

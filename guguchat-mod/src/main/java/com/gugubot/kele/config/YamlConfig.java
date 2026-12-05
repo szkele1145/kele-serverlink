@@ -259,7 +259,9 @@ public final class YamlConfig {
         }
         if (v instanceof List) {
             for (Object o : (List<?>) v) {
-                if (o == null) {
+                if (o == null || o instanceof Map || o instanceof List) {
+                    // Map/List 形态的元素不是合法 ID（空占位解析残留），
+                    // 跳过 —— String.valueOf 会把它们变成 "{}" / "[]"
                     continue;
                 }
                 String s = String.valueOf(o).trim();
