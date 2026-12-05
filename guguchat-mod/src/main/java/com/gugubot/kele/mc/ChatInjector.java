@@ -78,40 +78,55 @@ public final class ChatInjector {
     /**
      * 注入一条聊天组件，返回送达玩家数。
      *
+     * <p><b>线程语义</b>：QQ 事件从 WS 接收线程进来，而遍历玩家列表 /
+     * 持有连接对象**必须在服务器主线程** —— 主线程同时在做玩家登录/断开，
+     * 跨线程遍历会撞上 ConcurrentModificationException 或给半断开的连接
+     * 发包。所以这里把整个发送投递到主线程（{@code execute}，非阻塞），
+     * WS 线程立即返回 0（已投递数在主线程回调里统计）。
+     *
      * @param content 消息组件
-     * @return 送达的玩家数（无在线玩家时为 0）
+     * @return 本次同步送达数（跨线程投递时为 0，实际送达由主线程完成）
      */
     public static int inject(Component content) {
         MinecraftServer srv = server;
         if (srv == null) {
             return 0;
         }
-        List<ServerPlayer> players = srv.getPlayerList().getPlayers();
-        if (players.isEmpty()) {
-            return 0;
-        }
 
-        ClientboundSystemChatPacket packet = new ClientboundSystemChatPacket(content, false);
-
-        int delivered = 0;
-        for (ServerPlayer p : players) {
-            try {
-                p.connection.send(packet);
-                delivered++;
-            } catch (Exception e) {
-                LOGGER.warn("[Kele] 注入到 {} 失败: {}", p.getGameProfile().getName(), e.toString());
-            }
-        }
-
-        STATS.totalMessages += 1;
-        STATS.totalDelivered += delivered;
         String plain = content.getString();
         String logMsg = plain.length() > 100 ? plain.substring(0, 100) + "…" : plain;
+        STATS.totalMessages += 1;
         STATS.lastMessage = logMsg;
         STATS.lastAtMs = System.currentTimeMillis();
 
-        LOGGER.info("[Kele] {}", logMsg);
-        return delivered;
+        Runnable deliver = () -> {
+            List<ServerPlayer> players = srv.getPlayerList().getPlayers();
+            int delivered = 0;
+            if (!players.isEmpty()) {
+                ClientboundSystemChatPacket packet =
+                        new ClientboundSystemChatPacket(content, false);
+                for (ServerPlayer p : players) {
+                    try {
+                        p.connection.send(packet);
+                        delivered++;
+                    } catch (Exception e) {
+                        LOGGER.warn("[Kele] 注入到 {} 失败: {}",
+                                p.getGameProfile().getName(), e.toString());
+                    }
+                }
+            }
+            STATS.totalDelivered += delivered;
+            LOGGER.info("[Kele] {}（送达 {} 人）", logMsg, delivered);
+        };
+
+        if (srv.isSameThread()) {
+            // 已在主线程（如 /kele 命令路径）→ 直接发，返回真实送达数
+            deliver.run();
+            return 1;
+        }
+        // WS 接收线程 → 投递到主线程（非阻塞），不等待 tick
+        srv.execute(deliver);
+        return 0;
     }
 
     /**
