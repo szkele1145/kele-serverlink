@@ -60,6 +60,10 @@ public final class CommandSystem {
     private com.gugubot.kele.system.KeyWordSystem keyWordSystem;
     /** 待办系统。 */
     private com.gugubot.kele.system.TodoSystem todoSystem;
+    /** MC 命令执行（**不需要 RCON**）。 */
+    private com.gugubot.kele.mc.CommandExecutor commandExecutor;
+    /** 服务器实例（供查询用）。 */
+    private net.minecraft.server.MinecraftServer server;
 
     public CommandSystem(YamlConfig config, BoundSystem boundSystem, QQGateway gateway) {
         this.config = config;
@@ -85,6 +89,16 @@ public final class CommandSystem {
     /** 设置待办系统。 */
     public void setTodoSystem(com.gugubot.kele.system.TodoSystem system) {
         this.todoSystem = system;
+    }
+
+    /** 设置 MC 命令执行器。 */
+    public void setCommandExecutor(com.gugubot.kele.mc.CommandExecutor executor) {
+        this.commandExecutor = executor;
+    }
+
+    /** 设置服务器实例（供 #玩家列表 / #TPS 直接读内存，不需要 RCON）。 */
+    public void setServer(net.minecraft.server.MinecraftServer server) {
+        this.server = server;
     }
 
     /** 命令前缀。 */
@@ -142,9 +156,79 @@ public final class CommandSystem {
                 return handleKeyWord(args, ctx, reply);
             case "待办":
                 return handleTodo(args, ctx, reply);
+            case "玩家列表":
+            case "在线玩家":
+                return handlePlayerList(ctx, reply);
+            case "TPS":
+            case "tps":
+                return handleTps(ctx, reply);
+            case "执行":
+            case "execute":
+                return handleExecute(args, ctx, reply);
             default:
                 return false;
         }
+    }
+
+    // ------------------------------------------------------------------ //
+    // MC 侧查询（不需要 RCON）
+    // ------------------------------------------------------------------ //
+
+    /** 在线玩家列表。 */
+    private boolean handlePlayerList(Context ctx, java.util.function.Consumer<String> reply) {
+        if (server == null) {
+            reply.accept("服务器未就绪。");
+            return true;
+        }
+        java.util.List<String> players = com.gugubot.kele.mc.ServerQuery.onlinePlayers(server);
+        if (players.isEmpty()) {
+            reply.accept("当前没有在线玩家。");
+            return true;
+        }
+        reply.accept("在线玩家（" + players.size() + "/" + com.gugubot.kele.mc.ServerQuery.maxPlayers(server) + "）：\n"
+                + String.join("\n", players));
+        return true;
+    }
+
+    /** TPS 查询。 */
+    private boolean handleTps(Context ctx, java.util.function.Consumer<String> reply) {
+        if (server == null) {
+            reply.accept("服务器未就绪。");
+            return true;
+        }
+        com.gugubot.kele.mc.ServerQuery.TickStats stats =
+                com.gugubot.kele.mc.ServerQuery.tickStats(server);
+        if (stats.samples == 0) {
+            reply.accept("TPS 数据不足（服务器刚启动，请稍后再试）。");
+            return true;
+        }
+        reply.accept(String.format(
+                "服务器状态：%s%nTPS：%.2f / %.0f%n平均每 tick：%.2f ms（目标 %.0f ms）%n样本：%d",
+                stats.status(), stats.tps, 20.0, stats.averageMs, stats.targetMs, stats.samples));
+        return true;
+    }
+
+    /** 远程执行 MC 命令。 */
+    private boolean handleExecute(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (commandExecutor == null) {
+            reply.accept("命令执行器未初始化。");
+            return true;
+        }
+        if (!isAdmin(ctx.userId)) {
+            reply.accept("仅管理员可执行服务器命令。");
+            return true;
+        }
+        if (args.isEmpty()) {
+            reply.accept("用法：#执行 <MC命令>");
+            return true;
+        }
+        String out = commandExecutor.executeAndCapture(args, 1000);
+        if (out.isEmpty()) {
+            reply.accept("命令已执行（无输出）。");
+        } else {
+            reply.accept("命令输出：\n" + out);
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------ //
