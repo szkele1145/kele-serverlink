@@ -447,22 +447,32 @@ public class KeleServerLinkMod {
         // ---- 违禁词拦截（在注入**之前**）----
         // 系统消息无法撤回（原版撤回协议只支持带签名的玩家聊天），
         // 所以策略是「先检查、后注入」：命中就不发。
+        // 提示回复到**消息来源**（群里回群、私聊回私聊）——私聊时 groupId
+        // 为空，sendToGroup("") 必失败。
         if (!isCommand && banWordSystem != null
                 && config.getBoolean("system.ban_words.enable", false)) {
             String notice = banWordSystem.handle(plain);
             if (notice != null) {
                 LOGGER.info("[违禁词] 拦截群 {} 的消息: {}", groupId, notice);
-                sendToGroup(groupId, notice);
+                if (isGroup) {
+                    sendToGroup(groupId, notice);
+                } else {
+                    sendToUser(userId, notice);
+                }
                 return;
             }
         }
 
-        // ---- 关键词自动回复 ----
+        // ---- 关键词自动回复（同样按来源回复）----
         if (!isCommand && keyWordSystem != null
                 && config.getBoolean("system.key_words.enable", true)) {
             String[] hit = keyWordSystem.match(plain);
             if (hit != null && !hit[1].isEmpty()) {
-                sendToGroup(groupId, hit[1]);
+                if (isGroup) {
+                    sendToGroup(groupId, hit[1]);
+                } else {
+                    sendToUser(userId, hit[1]);
+                }
             }
         }
 
@@ -510,7 +520,10 @@ public class KeleServerLinkMod {
         if (commandSystem == null || gateway == null) {
             return;
         }
-        CommandSystem.Context ctx = new CommandSystem.Context(isGroup, groupId, userId, displayName);
+        // 入口处一次性算好管理员身份（命令处理可能被并发调用，
+        // 不在 CommandSystem 里用实例字段传状态）
+        boolean admin = commandSystem.isAdmin(userId, isGroup ? groupId : null);
+        CommandSystem.Context ctx = new CommandSystem.Context(isGroup, groupId, userId, displayName, admin);
         commandSystem.execute(command, ctx, text -> replyTo(ctx, text));
     }
 
@@ -590,6 +603,30 @@ public class KeleServerLinkMod {
             gw.sendGroupMessage(groupId, segs);
         } catch (Exception e) {
             LOGGER.warn("[Kele] 发送到群 {} 失败: {}", groupId, e.toString());
+        }
+    }
+
+    /**
+     * 发送到 QQ 用户（私聊）。
+     *
+     * <p>与 {@link #sendToGroup} 一样走统一网关门面 —— 两种模式行为一致。
+     */
+    private void sendToUser(String userId, String message) {
+        QQGateway gw = gateway;
+        if (gw == null) {
+            LOGGER.warn("[Kele] QQ 网关未初始化，消息未发送");
+            return;
+        }
+        if (!gw.isConnected()) {
+            LOGGER.warn("[Kele] QQ 未连接，消息未送达用户 {}", userId);
+            return;
+        }
+        try {
+            List<Segment> segs = new ArrayList<>();
+            segs.add(Segment.text(message));
+            gw.sendPrivateMessage(userId, segs);
+        } catch (Exception e) {
+            LOGGER.warn("[Kele] 发送到用户 {} 失败: {}", userId, e.toString());
         }
     }
 

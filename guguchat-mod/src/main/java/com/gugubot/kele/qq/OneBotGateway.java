@@ -122,6 +122,10 @@ public final class OneBotGateway implements QQGateway {
      * {@code {"status":"failed","retcode":100,"message":"..."}} —— HTTP 层
      * 没有错误码，必须看 body。不检查的话，发送失败会被当成成功静默吞掉
      * （用户看到「消息没发出去」但日志说一切正常）。
+     *
+     * <p><b>成功判定必须包含 async</b>：OneBot v11 规范定义
+     * {@code status="async"}（retcode=1）表示「已提交处理，不回传响应」——
+     * 这是成功，不是失败。只认 "ok" 会把异步提交的发送误判为失败。
      */
     private static void checkResponse(JsonObject resp, String action) {
         if (resp == null) {
@@ -129,11 +133,13 @@ public final class OneBotGateway implements QQGateway {
         }
         String status = resp.has("status") && !resp.get("status").isJsonNull()
                 ? resp.get("status").getAsString() : "";
-        if ("ok".equals(status)) {
-            return;
-        }
         int retcode = resp.has("retcode") && !resp.get("retcode").isJsonNull()
                 ? resp.get("retcode").getAsInt() : -1;
+        // ok / retcode=0 → 成功；async / retcode=1 → 已异步提交，也算成功
+        if ("ok".equals(status) || retcode == 0
+                || "async".equals(status) || retcode == 1) {
+            return;
+        }
         String message = resp.has("message") && !resp.get("message").isJsonNull()
                 ? resp.get("message").getAsString() : "";
         throw new QQGatewayException(action + " 失败 (retcode=" + retcode + "): " + message);

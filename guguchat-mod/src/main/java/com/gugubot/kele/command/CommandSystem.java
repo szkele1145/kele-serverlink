@@ -40,12 +40,17 @@ public final class CommandSystem {
         public final String userId;
         /** 用户显示名。 */
         public final String displayName;
+        /** 发起者是否管理员（入口处一次性算好 —— 命令处理可能被并发调用，
+         * 不用实例字段传状态）。 */
+        public final boolean isAdmin;
 
-        public Context(boolean isGroup, String groupId, String userId, String displayName) {
+        public Context(boolean isGroup, String groupId, String userId, String displayName,
+                       boolean isAdmin) {
             this.isGroup = isGroup;
             this.groupId = groupId;
             this.userId = userId;
             this.displayName = displayName == null ? "" : displayName;
+            this.isAdmin = isAdmin;
         }
     }
 
@@ -217,7 +222,7 @@ public final class CommandSystem {
             reply.accept("命令执行器未初始化。");
             return true;
         }
-        if (!isAdmin(ctx.userId)) {
+        if (!ctx.isAdmin) {
             reply.accept("仅管理员可执行服务器命令。");
             return true;
         }
@@ -264,7 +269,7 @@ public final class CommandSystem {
         String[] parts = rest.split("\\s+");
         // 若第一个 token 是纯数字且当前用户是管理员 → 视为代绑目标
         if (parts.length >= 2 && parts[0].matches("\\d{5,}")
-                && isAdmin(ctx.userId)) {
+                && ctx.isAdmin) {
             targetUser = parts[0];
             parts = java.util.Arrays.copyOfRange(parts, 1, parts.length);
         }
@@ -295,7 +300,7 @@ public final class CommandSystem {
         // 绑定上限
         int maxJava = config.getInt("system.bound.max_java_bound", 1);
         int maxBedrock = config.getInt("system.bound.max_bedrock_bound", 1);
-        if (!isAdmin(ctx.userId)) {
+        if (!ctx.isAdmin) {
             BoundSystem.Player existing = boundSystem.findByAccount(PLATFORM_QQ, targetUser);
             int count = 0;
             if (existing != null) {
@@ -607,7 +612,7 @@ public final class CommandSystem {
      * （重载只改内存里的配置对象）。
      */
     private boolean handleReload(Context ctx, java.util.function.Consumer<String> reply) {
-        if (!isAdmin(ctx.userId)) {
+        if (!ctx.isAdmin) {
             reply.accept("仅管理员可重载配置。");
             return true;
         }
@@ -671,13 +676,30 @@ public final class CommandSystem {
     /**
      * 是否管理员。
      *
-     * <p>管理员判定：{@code admin_ids} 列表命中 → 是；命中
-     * {@code admin_group_ids} 里的群 → 群里所有人都是管理员。
+     * <p>管理员判定（与旧插件语义一致）：
+     * <ol>
+     *   <li>{@code admin_ids} 列表命中 → 是；</li>
+     *   <li>发起命令时所在的群在 {@code admin_group_ids} 里 → 管理群里
+     *       所有人都是管理员。</li>
+     * </ol>
+     *
+     * @param userId  用户标识
+     * @param groupId 命令来源群（私聊传 null）
      */
-    public boolean isAdmin(String userId) {
-        Set<String> admins = new LinkedHashSet<>(config.getIdList("connector.QQ.permissions.admin_ids"));
+    public boolean isAdmin(String userId, String groupId) {
+        if (userId == null || userId.isEmpty()) {
+            return false;
+        }
+        java.util.List<String> admins = config.getIdList("connector.QQ.permissions.admin_ids");
         if (admins.contains(userId)) {
             return true;
+        }
+        if (groupId != null && !groupId.isEmpty()) {
+            java.util.List<String> adminGroups =
+                    config.getIdList("connector.QQ.permissions.admin_group_ids");
+            if (adminGroups.contains(groupId)) {
+                return true;
+            }
         }
         return false;
     }
