@@ -66,6 +66,22 @@ public final class Segment {
         return e == null || e.isJsonNull() ? "" : e.getAsString();
     }
 
+    /**
+     * 取表情码（face 段的 id）。
+     *
+     * <p>兼容 {@code id} 与部分实现的 {@code face_id} 两种字段名。
+     */
+    public String getFaceId() {
+        if (!"face".equals(type)) {
+            return "";
+        }
+        JsonElement e = data.get("id");
+        if (e == null || e.isJsonNull()) {
+            e = data.get("face_id");
+        }
+        return e == null || e.isJsonNull() ? "" : e.getAsString();
+    }
+
     /** 序列化为 OneBot 数组格式。 */
     public JsonObject toJson() {
         JsonObject o = new JsonObject();

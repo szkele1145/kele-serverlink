@@ -846,6 +846,14 @@ public class KeleServerLinkMod {
         String commandPrefix = config.getCommandPrefix();
         boolean isCommand = plain.startsWith(commandPrefix);
 
+        // 控制台回显（原版 show_message_in_console / echo 系统的等价能力）：
+        // 单 mod 没有「其他连接器」可转发，把 QQ 消息打到服务器控制台，
+        // 让服主在终端就能看到群聊，不必切窗口
+        if (config.getBoolean("Kele.show_message_in_console", false)) {
+            String where = isGroup ? ("群 " + groupId) : "私聊";
+            LOGGER.info("[QQ消息] {} {}: {}", where, senderName, plain);
+        }
+
         // ---- 违禁词拦截（在注入**之前**）----
         // 系统消息无法撤回（原版撤回协议只支持带签名的玩家聊天），
         // 所以策略是「先检查、后注入」：命中就不发。
@@ -1375,9 +1383,13 @@ String msg = "[" + name + " 离开了游戏]";
                     }
                     break;
                 }
-                case "face":
-                    sb.append("[表情]");
+                case "face": {
+                    // QQ 表情是图片，游戏里看不到 —— 转成中文描述（原版
+                    // qq_emoji_map 的等价实现）。未知表情码降级为通用标记。
+                    String emoji = com.kele.serverlink.util.QQEmoji.describe(s.getFaceId());
+                    sb.append(emoji == null ? "[表情]" : emoji);
                     break;
+                }
                 case "record":
                     sb.append("[语音]");
                     break;

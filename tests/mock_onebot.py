@@ -134,6 +134,24 @@ async def send_image():
     log("IMAGE EVENT SENT")
 
 
+async def send_face(face_id):
+    """发一条只含 QQ 表情段的消息（验证表情码 → 中文描述）。"""
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 123456,
+        "user_id": 10002,
+        "self_id": 10086,
+        "sender": {"user_id": 10002, "nickname": "测试用户", "card": "群名片Steve"},
+        "message": [{"type": "face", "data": {"id": face_id}}],
+        "raw_message": "[CQ:face,id=" + face_id + "]",
+    }
+    payload = json.dumps(event, ensure_ascii=False)
+    for ws in list(CONNECTED):
+        await ws.send(payload)
+    log("FACE EVENT SENT id=" + face_id)
+
+
 async def control_loop():
     """双通道控制：stdin 命令 + 命令文件轮询（tests/mock_cmds.txt，后台驱动用）。
 
@@ -169,6 +187,8 @@ async def control_loop():
                         await send_private(line[3:])
                     elif line == "img":
                         await send_image()
+                    elif line.startswith("face "):
+                        await send_face(line[5:].strip())
                     elif line.startswith("sleep "):
                         await asyncio.sleep(float(line[6:]))
                     else:
