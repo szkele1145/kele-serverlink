@@ -116,7 +116,10 @@ public class KeleServerLinkMod {
         NeoForge.EVENT_BUS.addListener(this::onServerChat);
         NeoForge.EVENT_BUS.addListener(this::onPlayerLogin);
         NeoForge.EVENT_BUS.addListener(this::onPlayerLogout);
-        NeoForge.EVENT_BUS.addListener(this::onAdvancement);
+        // 必须注册**具体子类**：AdvancementEvent 是抽象类，NeoForge 运行时
+        // 对抽象事件类直接抛 IllegalArgumentException（真机验证抓到的，
+        // 编译期无法发现 —— 泛型擦除后 addListener 只看 lambda 参数类型）
+        NeoForge.EVENT_BUS.addListener(this::onAdvancementEarn);
         NeoForge.EVENT_BUS.addListener(this::onLivingDeath);
         LOGGER.info("kele's ServerLink 已加载");
     }
@@ -807,8 +810,8 @@ public class KeleServerLinkMod {
         return false;
     }
 
-    /** 成就达成 → QQ。 */
-    private void onAdvancement(AdvancementEvent event) {
+    /** 成就达成 → QQ（注册在具体子类 AdvancementEarnEvent 上）。 */
+    private void onAdvancementEarn(AdvancementEvent.AdvancementEarnEvent event) {
         if (gameEventBroadcaster == null) {
             return;
         }
