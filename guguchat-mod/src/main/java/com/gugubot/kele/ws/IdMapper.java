@@ -281,6 +281,70 @@ public final class IdMapper {
         }
     }
 
+    /**
+     * 手动绑定：把指定 openid 绑到**指定**槽位（旧插件 #绑群 等价实现）。
+     *
+     * <p>与自动绑定的差别：自动按「第一个空槽位」分配，用户无法控制
+     * 哪个群绑哪个号 —— 迁移期多群场景下，绑错一个后面全错位，手动
+     * 指定是刚需。
+     *
+     * <p>绑定规则：
+     * <ul>
+     *   <li>该 openid 已绑别的槽位 → 先解除旧绑定（换绑语义）；</li>
+     *   <li>目标槽位已被别的群占用 → 返回失败（不能默默抢占 —— 用户
+     *       大概率填错了号，静默覆盖会让两个群同时错乱）。</li>
+     * </ul>
+     *
+     * @return 成功返回绑定后的槽位号；槽位被占用返回 {@code null}
+     */
+    public String bindSlotManually(String openid, String slot) {
+        if (openid == null || openid.isEmpty() || slot == null || slot.isEmpty()) {
+            return null;
+        }
+        synchronized (lock) {
+            // 目标槽位已被其它群占用 → 拒绝（防呆）
+            String occupant = slotBinding.get(slot);
+            if (occupant != null && !occupant.equals(openid)) {
+                LOGGER.warn("[ID映射] 手动绑定失败：槽位 {} 已被群 {} 占用",
+                        slot, mask(occupant));
+                return null;
+            }
+            // 该群已绑其它槽位 → 先解除
+            String old = slotOfOpenid(openid);
+            if (old != null && !old.equals(slot)) {
+                slotBinding.remove(old);
+            }
+            slotBinding.put(slot, openid);
+            save();
+            LOGGER.info("[ID映射] 群 {} 已手动绑定到槽位 {}", mask(openid), slot);
+            return slot;
+        }
+    }
+
+    /**
+     * 解除某群的手动/自动槽位绑定（旧插件 #解绑群 等价实现）。
+     *
+     * <p>只解除槽位关联，**不回收虚拟号**（虚拟号永不复用 —— 否则新群
+     * 拿到旧群的号，历史消息/权限全部错乱）。
+     *
+     * @return 是否解除成功
+     */
+    public boolean unbindSlot(String openid) {
+        if (openid == null || openid.isEmpty()) {
+            return false;
+        }
+        synchronized (lock) {
+            String slot = slotOfOpenid(openid);
+            if (slot == null) {
+                return false;
+            }
+            slotBinding.remove(slot);
+            save();
+            LOGGER.info("[ID映射] 群 {} 的槽位 {} 绑定已解除", mask(openid), slot);
+            return true;
+        }
+    }
+
     /** 该 openid 绑定的槽位号（未绑定返回 {@code null}）。 */
     public String slotOfOpenid(String openid) {
         synchronized (lock) {
