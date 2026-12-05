@@ -1463,17 +1463,64 @@ String msg = "[" + name + " 离开了游戏]";
     // 命令注册
     // ------------------------------------------------------------------ //
 
+    /**
+     * 注册游戏内 {@code /kele} 命令（需要 OP 权限等级 2）。
+     *
+     * <p>子命令：{@code help} / {@code reload} / {@code status}。
+     * 早期版本只注册了根命令却提示「使用 /kele help」，用户照着敲会得到
+     * 「Incorrect argument for command」（真机报错抓到）。
+     */
     private void onRegisterCommands(RegisterCommandsEvent event) {
-        event.getDispatcher().register(
-                com.mojang.brigadier.builder.LiteralArgumentBuilder
-                        .<net.minecraft.commands.CommandSourceStack>literal("kele")
-                        .requires(src -> src.hasPermission(2))
-                        .executes(ctx -> {
-                            ctx.getSource().sendSuccess(() -> Component.literal(
-                                    "kele's ServerLink v1.0.0 —— 使用 /kele help 查看命令"), false);
-                            return 1;
-                        })
-        );
+        var root = com.mojang.brigadier.builder.LiteralArgumentBuilder
+                .<net.minecraft.commands.CommandSourceStack>literal("kele")
+                .requires(src -> src.hasPermission(2))
+                .executes(ctx -> {
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                            "kele's ServerLink v" + com.kele.serverlink.command.CommandSystem.VERSION
+                                    + " —— /kele help 查看命令"), false);
+                    return 1;
+                });
+
+        root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
+                .<net.minecraft.commands.CommandSourceStack>literal("help").executes(ctx -> {
+                    String v = com.kele.serverlink.command.CommandSystem.VERSION;
+                    ctx.getSource().sendSuccess(() -> Component.literal(String.join("\n",
+                            "kele's ServerLink v" + v,
+                            "",
+                            "/kele         显示版本",
+                            "/kele help    本帮助",
+                            "/kele reload  重载配置（热重载，等价于群里 #重载配置）",
+                            "/kele status  连接与运行状态",
+                            "",
+                            "QQ 群内命令：发送 #帮助 查看")), false);
+                    return 1;
+                }));
+
+        root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
+                .<net.minecraft.commands.CommandSourceStack>literal("reload").executes(ctx -> {
+                    try {
+                        reloadAll();
+                        ctx.getSource().sendSuccess(
+                                () -> Component.literal("配置已重载"), false);
+                    } catch (Exception e) {
+                        ctx.getSource().sendFailure(
+                                Component.literal("重载失败：" + e.getMessage()));
+                    }
+                    return 1;
+                }));
+
+        root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
+                .<net.minecraft.commands.CommandSourceStack>literal("status").executes(ctx -> {
+                    String msg = "连接方式：" + mode
+                            + (embeddedOneBot ? "（内置官方转接器）" : "")
+                            + "\n连接状态：" + (gateway != null && gateway.isConnected()
+                            ? "已连接" : "未连接")
+                            + "\n绑定玩家：" + (boundSystem == null ? 0 : boundSystem.size());
+                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                    return 1;
+                }));
+
+        event.getDispatcher().register(root);
     }
 
     // ------------------------------------------------------------------ //

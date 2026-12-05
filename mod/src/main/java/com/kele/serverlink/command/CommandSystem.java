@@ -1293,7 +1293,8 @@ public final class CommandSystem {
     private static final String REPO_URL = "github.com/szkele1145/kele-serverlink";
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
-    private static final String MOD_VERSION = "1.0.1";
+    /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
+    public static final String VERSION = "1.0.2";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
@@ -1303,7 +1304,7 @@ public final class CommandSystem {
      */
     private String projectInfoText() {
         return String.join("\n",
-                "kele's ServerLink v" + MOD_VERSION,
+                "kele's ServerLink v" + VERSION,
                 "",
                 "· 仓库：" + REPO_URL,
                 "· Modrinth：" + MODRINTH_URL,
