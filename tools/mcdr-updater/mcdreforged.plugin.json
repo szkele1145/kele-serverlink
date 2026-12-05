@@ -3,9 +3,12 @@
     "version": "1.0.0",
     "name": "kele's Mod Updater",
     "description": "开服前自动从 GitHub Release 拉取最新的 kele's ServerLink（NeoForge 1.21.1）并替换 mods/ 里的 jar",
-    "author": ["kele"],
+    "author": [
+        "kele"
+    ],
     "link": "https://github.com/szkele1145/kele-serverlink",
     "dependencies": {
         "mcdreforged": ">=2.0.0"
-    }
+    },
+    "entrypoint": "kele_mod_updater"
 }
