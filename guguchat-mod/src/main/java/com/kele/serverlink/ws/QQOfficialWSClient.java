@@ -1,0 +1,662 @@
+package com.kele.serverlink.ws;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.kele.serverlink.ws.protocol.QQProtocol;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * QQ 官方开放平台 WebSocket 客户端（ws 模式）。
+ *
+ * <p>基于 JDK 自带的 {@link java.net.http.WebSocket}（<b>只连出去，不监听
+ * 任何端口</b>）；实现 op 状态机 + 心跳调度 + 指数退避重连。
+ *
+ * <p>关键不变量（与 Python 侧实现一一对应）：
+ * <ul>
+ *   <li>{@code lastSeq} 收到即记（心跳包 d 要的是「收到的最新 s」）；</li>
+ *   <li>{@code ackedSeq} 只在事件<b>处理成功</b>后推进 —— Resume 用它，
+ *       否则处理失败的事件会被永久跳过；</li>
+ *   <li>关闭码 4006/4007/4008/4009 与 4900-4913 必须清空会话位点；
+ *       4914/4915 停止重连；4010-4013 停止重连；4014 长退避；</li>
+ *   <li>连续 2 次心跳无 ACK 判定链路失活，主动断开重连。</li>
+ * </ul>
+ */
+public final class QQOfficialWSClient {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/QQWS");
+
+    /** 事件回调。 */
+    public interface DispatchListener {
+        /**
+         * 处理一个事件。
+         *
+         * @param eventType 事件类型（如 {@code GROUP_AT_MESSAGE_CREATE}）
+         * @param seq       事件序列号
+         * @param payload   事件数据
+         * @param eventId   事件外层 id（备用被动回复通道）
+         * @throws Exception 处理失败 → <b>不推进 Resume 位点</b>，事件会被补发
+         */
+        void onDispatch(String eventType, Integer seq, JsonObject payload, String eventId) throws Exception;
+    }
+
+    /** 鉴权成功回调（READY 事件）。 */
+    public interface ReadyListener {
+        void onReady(JsonObject payload);
+    }
+
+    private final QQOfficialClient api;
+    private final QQTokenManager tokenManager;
+    private final int intents;
+    private final DispatchListener dispatchListener;
+    private final ReadyListener readyListener;
+    private final QQReplyPool replyPool;
+
+    private final ScheduledExecutorService scheduler =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-QQWS-Sched");
+                t.setDaemon(true);
+                return t;
+            });
+    /**
+     * 事件处理执行器（单线程，保事件顺序）。
+     *
+     * <p>dispatch 回调链里有 REST 请求（15s 超时），不能跑在 WS 接收线程；
+     * 单线程还保证事件处理完成序与到达序一致 —— Resume 位点（ackedSeq）
+     * 的推进依赖这个顺序，并发处理会让位点回退、重连后事件重复投递。
+     */
+    private volatile java.util.concurrent.ExecutorService dispatchExecutor =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-QQWS-Dispatch");
+                t.setDaemon(true);
+                return t;
+            });
+    private final HttpClient http;
+
+    private final AtomicReferenceHolder socketHolder = new AtomicReferenceHolder();
+    private final AtomicBoolean stopping = new AtomicBoolean(false);
+    private final AtomicBoolean connected = new AtomicBoolean(false);
+    /** 心跳代数：旧心跳任务醒来发现代数过期即退役（防双心跳并发）。 */
+    private final AtomicInteger heartbeatGeneration = new AtomicInteger(0);
+    private final AtomicInteger hbAckMiss = new AtomicInteger(0);
+    private final AtomicInteger lastCloseCode = new AtomicInteger(0);
+
+    private volatile String sessionId;
+    /** 最新<b>收到</b>的 seq —— 心跳包 d 用。 */
+    private volatile Integer lastSeq;
+    /** 最新<b>处理完成</b>的 seq —— Resume 用。 */
+    private volatile Integer ackedSeq;
+    private volatile double heartbeatInterval = 30.0;
+    private volatile boolean gotHello;
+
+    private ScheduledFuture<?> heartbeatTask;
+
+    /** 简单的原子引用包装（避免额外 import 泛型噪声）。 */
+    private static final class AtomicReferenceHolder {
+        private volatile WebSocket value;
+
+        WebSocket get() {
+            return value;
+        }
+
+        void set(WebSocket ws) {
+            this.value = ws;
+        }
+
+        WebSocket getAndSet(WebSocket ws) {
+            WebSocket old = this.value;
+            this.value = ws;
+            return old;
+        }
+    }
+
+    public QQOfficialWSClient(QQOfficialClient api,
+                              QQTokenManager tokenManager,
+                              int intents,
+                              QQReplyPool replyPool,
+                              DispatchListener dispatchListener,
+                              ReadyListener readyListener) {
+        this.api = api;
+        this.tokenManager = tokenManager;
+        this.intents = intents;
+        this.replyPool = replyPool;
+        this.dispatchListener = dispatchListener;
+        this.readyListener = readyListener;
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .build();
+    }
+
+    // ------------------------------------------------------------------ //
+    // 连接管理
+    // ------------------------------------------------------------------ //
+
+    /** 启动连接（异步）。 */
+    public void connect() {
+        stopping.set(false);
+        connected.set(false);
+        scheduler.execute(this::runForever);
+    }
+
+    /** 断开并停止重连。 */
+    public void disconnect() {
+        stopping.set(true);
+        connected.set(false);
+        // 代数递增：彻底退役所有心跳任务
+        heartbeatGeneration.incrementAndGet();
+        ScheduledFuture<?> hb = heartbeatTask;
+        if (hb != null) {
+            hb.cancel(false);
+        }
+        if (dispatchExecutor != null) {
+            dispatchExecutor.shutdownNow();
+        }
+        WebSocket ws = socketHolder.getAndSet(null);
+        if (ws != null) {
+            try {
+                ws.abort();
+            } catch (Exception ignored) {
+                // 关闭失败无所谓：stopping 已置位，重连循环会退出
+            }
+        }
+    }
+
+    public boolean isConnected() {
+        return connected.get();
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public Integer getLastSeq() {
+        return lastSeq;
+    }
+
+    public Integer getAckedSeq() {
+        return ackedSeq;
+    }
+
+    public double getHeartbeatInterval() {
+        return heartbeatInterval;
+    }
+
+    /**
+     * 带指数退避的重连循环。
+     *
+     * <p>每次重连前重新获取 wss 网关地址 —— 官方 op:7 Reconnect 要求客户端
+     * 换新地址（负载均衡调度）；固定旧地址可能反复命中故障节点。
+     */
+    private void runForever() {
+        int backoff = 3;
+        while (!stopping.get()) {
+            if (lastCloseCode.get() == 4014) {
+                // 能力未开通：重连必被拒，长退避等用户修配置/权限
+                LOGGER.info("[QQ官方] 60s 后重试（等待开通能力/修改配置）");
+                sleep(60_000);
+                continue;
+            }
+            try {
+                String url = fetchWssUrl();
+                gotHello = false;
+                connectOnce(url);
+                // 只有「真正连上过」才重置退避。连接失败时**不能**无条件
+                // 重置 backoff —— 否则网络中断期间会以初始退避 3s 无限快速
+                // 重试（重连风暴，且 /gateway 请求也会跟着打频率限制）。
+                if (gotHello) {
+                    backoff = 3;
+                }
+            } catch (Exception e) {
+                LOGGER.error("[QQ官方] WS 运行异常: {}", e.toString());
+            }
+            if (stopping.get()) {
+                return;
+            }
+            LOGGER.info("[QQ官方] {}s 后重新连接", backoff);
+            sleep(backoff * 1000L);
+            backoff = Math.min(backoff * 2, 60);
+        }
+    }
+
+    /** 取网关地址，失败回退默认地址。 */
+    private String fetchWssUrl() {
+        try {
+            String url = api.getWssUrl();
+            if (url != null && !url.isEmpty()) {
+                return url;
+            }
+        } catch (Exception e) {
+            LOGGER.warn("[QQ官方] 获取 wss 网关失败，使用默认地址: {}", e.toString());
+        }
+        return QQProtocol.DEFAULT_WSS;
+    }
+
+    /** 建立一次 WS 连接（阻塞到断开）。 */
+    private void connectOnce(String url) throws Exception {
+        LOGGER.info("[QQ官方] 正在连接 {}", url);
+        // JDK 的 WebSocket 没有 awaitClose()，用闩锁等 onClose 回调。
+        java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+        WebSocket ws = http.newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .buildAsync(URI.create(url), new WebSocket.Listener() {
+                    @Override
+                    public void onOpen(WebSocket webSocket) {
+                        LOGGER.info("[QQ官方] WebSocket 已连接，等待 Hello…");
+                        // 连接成功 → 清除上一次的失败标记：否则若曾遇 4014，
+                        // 后续每次循环都会白白等 60s 长退避。
+                        lastCloseCode.set(0);
+                        gotHello = false;
+                        webSocket.request(1);
+                    }
+
+                    @Override
+                    public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                        try {
+                            onMessage(data.toString());
+                        } catch (Exception e) {
+                            LOGGER.error("[QQ官方] 消息处理异常: {}", e.toString());
+                        }
+                        webSocket.request(1);
+                        return null;
+                    }
+
+                    @Override
+                    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                        handleClose(statusCode, reason);
+                        closed.countDown();
+                        return null;
+                    }
+
+                    @Override
+                    public void onError(WebSocket webSocket, Throwable error) {
+                        LOGGER.warn("[QQ官方] WebSocket 错误: {}", error.toString());
+                        handleClose(0, error.toString());
+                        closed.countDown();
+                    }
+                })
+                .get();
+        socketHolder.set(ws);
+        closed.await();
+    }
+
+    // ------------------------------------------------------------------ //
+    // 消息处理
+    // ------------------------------------------------------------------ //
+
+    private void onMessage(String raw) {
+        JsonObject data;
+        try {
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (!parsed.isJsonObject()) {
+                return;
+            }
+            data = parsed.getAsJsonObject();
+        } catch (Exception e) {
+            LOGGER.warn("[QQ官方] 收到非 JSON 消息: {}", trim(raw, 200));
+            return;
+        }
+
+        int op = data.has("op") && data.get("op").isJsonPrimitive()
+                ? data.get("op").getAsInt() : -1;
+
+        if (op == QQProtocol.OP_HELLO) {
+            double rawInterval = 30.0;
+            if (data.has("d") && data.get("d").isJsonObject()) {
+                JsonObject d = data.getAsJsonObject("d");
+                if (d.has("heartbeat_interval")) {
+                    try {
+                        // 异常数据兜底：0/负值会空转风暴；超大值饿死心跳导致断连
+                        rawInterval = Math.min(Math.max(
+                                d.get("heartbeat_interval").getAsDouble() / 1000.0, 1.0), 300.0);
+                    } catch (Exception ignored) {
+                        rawInterval = 30.0;
+                    }
+                }
+            }
+            heartbeatInterval = rawInterval;
+            LOGGER.info("[QQ官方] 收到 Hello，心跳间隔 {}s", heartbeatInterval);
+            gotHello = true;
+            if (sessionId != null && !sessionId.isEmpty()) {
+                sendResume();
+            } else {
+                sendIdentify();
+            }
+            startHeartbeat();
+        } else if (op == QQProtocol.OP_DISPATCH) {
+            // 事件处理投递到独立单线程执行器：dispatch 回调链里有 REST 请求
+            // （超时 15s），同步跑在接收线程会让消息风暴期间的接收堆积、
+            // 心跳也发不出去（心跳任务独立调度不受影响，但 ACK 读会延迟）。
+            // 与 OneBotClient 的死锁修复同款结构；单线程保事件顺序
+            // （Resume 位点推进依赖处理完成序，乱序会让 ackedSeq 回退）。
+            if (dispatchExecutor == null || stopping.get()) {
+                return;
+            }
+            try {
+                dispatchExecutor.execute(() -> {
+                    try {
+                        handleDispatch(data);
+                    } catch (Exception e) {
+                        // 鉴权/解析异常不应杀死 WS 读循环；记录后由服务端超时踢触发重连
+                        LOGGER.error("[QQ官方] Dispatch 处理异常: {}", e.toString());
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                // 执行器已关（disconnect 中），丢弃
+            }
+        } else if (op == QQProtocol.OP_HEARTBEAT_ACK) {
+            hbAckMiss.set(0);
+            LOGGER.debug("[QQ官方] 心跳 ACK");
+        } else if (op == QQProtocol.OP_RECONNECT) {
+            LOGGER.warn("[QQ官方] 服务端要求重连（op:7）");
+            scheduleReconnect();
+        } else if (op == QQProtocol.OP_INVALID_SESSION) {
+            // 官方规范：d=false → resume 被拒，需全新 Identify；d=true 可重试 resume
+            // d 的取值形态不保证是 JSON 布尔：可能是 false / "false" / 0，
+            // 因此不能只认恰好是布尔 False —— 漏判会让「已被官方判死的
+            // session」被继续 Resume → 再次被拒 → 死循环。
+            JsonElement d = data.get("d");
+            boolean isInvalid = d == null || d.isJsonNull()
+                    || (d.isJsonPrimitive() && isExplicitFalse(d.getAsString()));
+            if (isInvalid) {
+                LOGGER.warn("[QQ官方] 会话失效（op:9 d=false），清除会话重新鉴权");
+                clearSession();
+            } else {
+                LOGGER.warn("[QQ官方] 会话失效（op:9），稍后重试 Resume");
+            }
+            // 主动断开重连：官方发 op:9 只说明「本 session 作废」，不保证
+            // 随后会关闭连接。若不主动重连，Identify 永远发不出去（Identify
+            // 只在新连接的 Hello 之后发）→ 连接看似还在、实则已死，只能等
+            // 心跳失活兜底（间隔最长 300s → 最坏情况离线近 10 分钟）。
+            scheduleReconnect();
+        } else {
+            LOGGER.debug("[QQ官方] 未知 op:{} 消息: {}", op, trim(raw, 200));
+        }
+    }
+
+    /** 判定是否为「显式假值」（false / "false" / 0 / "0"）。 */
+    private static boolean isExplicitFalse(String s) {
+        if (s == null) {
+            return false;
+        }
+        String v = s.trim().toLowerCase();
+        return v.equals("false") || v.equals("0");
+    }
+
+    private void handleDispatch(JsonObject data) throws Exception {
+        Integer seq = null;
+        if (data.has("s") && data.get("s").isJsonPrimitive()) {
+            try {
+                seq = data.get("s").getAsInt();
+            } catch (Exception ignored) {
+                seq = null;
+            }
+        }
+        // 收到即记录：心跳包 d 要求「客户端收到的最新 s」，与是否处理完无关
+        if (seq != null) {
+            lastSeq = seq;
+        }
+        try {
+            handleDispatchInner(data, seq);
+        } catch (Exception e) {
+            // 处理失败 → **不**推进 ackedSeq：该事件未被真正处理，Resume
+            // 时应当由服务端补发（若在这里也记 seq，事件就永久丢了）。
+            throw e;
+        }
+        // 处理完成才推进 Resume 位点（官方推荐做法）
+        if (seq != null) {
+            ackedSeq = seq;
+        }
+    }
+
+    private void handleDispatchInner(JsonObject data, Integer seq) throws Exception {
+        String eventType = data.has("t") && data.get("t").isJsonPrimitive()
+                ? data.get("t").getAsString() : "";
+        JsonObject payload = data.has("d") && data.get("d").isJsonObject()
+                ? data.getAsJsonObject("d") : new JsonObject();
+
+        if ("READY".equals(eventType)) {
+            if (payload.has("session_id") && !payload.get("session_id").isJsonNull()) {
+                sessionId = payload.get("session_id").getAsString();
+            }
+            JsonObject user = payload.has("user") && payload.get("user").isJsonObject()
+                    ? payload.getAsJsonObject("user") : new JsonObject();
+            connected.set(true);
+            // 注意：这里**不要**清位点 —— READY 事件本身带 s（=1），外层会
+            // 统一记录 lastSeq/ackedSeq；旧会话的位点作废已由「关闭码
+            // 4006/4007/4900-4913」与「op:9 d=false」负责清理。
+            String botId = user.has("id") && !user.get("id").isJsonNull()
+                    ? user.get("id").getAsString() : "?";
+            LOGGER.info("[QQ官方] 鉴权成功（READY），bot 开放平台 ID: {}；"
+                    + "等待群/单聊事件（在群里 @机器人 发消息即可触发绑定）", botId);
+            if (readyListener != null) {
+                readyListener.onReady(payload);
+            }
+            return;
+        }
+
+        if ("RESUMED".equals(eventType)) {
+            connected.set(true);
+            LOGGER.info("[QQ官方] 会话恢复成功（RESUMED），开始接收补发事件");
+            return;
+        }
+
+        if ("AT_MESSAGE_CREATE".equals(eventType) || "DIRECT_MESSAGE_CREATE".equals(eventType)) {
+            // 频道类事件：官方群聊机器人常见场景不会订阅；若误订阅（配置
+            // direct_message/guild_messages 开了但事件意外到达），显式忽略
+            LOGGER.debug("[QQ官方] 忽略频道事件 {}", eventType);
+            return;
+        }
+
+        if (dispatchListener != null) {
+            String eventId = data.has("id") && !data.get("id").isJsonNull()
+                    ? data.get("id").getAsString() : "";
+            // 异常**重新抛出**：让调用方知道本事件未处理成功 → 不推进
+            // Resume 位点 → 断线重连时服务端补发该事件。
+            // 事件处理失败被静默吞掉 = 该事件永久丢失。
+            dispatchListener.onDispatch(eventType, seq, payload, eventId);
+        }
+    }
+
+    private void handleClose(int statusCode, String reason) {
+        connected.set(false);
+        lastCloseCode.set(statusCode);
+
+        // ① 会话失效类：必须清空 sessionId/lastSeq，否则下次重连仍带旧
+        //    session 去 Resume → 服务端再次拒绝 → 机器人永久离线。
+        if (QQProtocol.isClearSessionCode(statusCode)) {
+            clearSession();
+            LOGGER.warn("[QQ官方] 关闭码 {}：会话已失效，"
+                    + "已清除 session_id/seq，下次连接将重新 Identify", statusCode);
+        }
+
+        // ② 已下架 / 已封禁：官方明确「不可以连接」→ 停止重连，避免刷屏
+        if (QQProtocol.isBannedCode(statusCode)) {
+            LOGGER.error("[QQ官方] 连接被拒(code={} reason={})：{} 已停止重连。",
+                    statusCode, reason,
+                    statusCode == 4914
+                            ? "机器人已下架（只允许连接沙箱环境），请检查当前连接环境。"
+                            : "机器人已被封禁，请联系官方申请解封后再连接。");
+            stopping.set(true);
+            return;
+        }
+
+        if (statusCode == 4014) {
+            // disallowed intents：机器人未开通对应能力，重连必然再被拒
+            LOGGER.error("[QQ官方] 连接被拒(4014 disallowed intents)：机器人未开通所订阅的消息能力。\n"
+                    + "  解决：q.qq.com → 机器人管理 → 开发/权限管理 → 申请并审核通过\n"
+                    + "  「QQ群」与「QQ单聊」能力；审核通过前可把配置里未开通的\n"
+                    + "  intents 关掉（connector.QQ.connection.official.intents\n"
+                    + "  下 group_at_messages / c2c_messages 设为 false）。\n"
+                    + "  60 秒后重试（等待你开通权限/修改配置）");
+        } else if (QQProtocol.isAuthCloseCode(statusCode)) {
+            // 鉴权/参数类错误：token 无效或 shard/version/intent 不合法
+            LOGGER.error("[QQ官方] 鉴权/参数失败(code={} reason={})："
+                    + "请检查 appid/secret 是否正确、token 是否过期、"
+                    + "shard/intent 配置是否合法。停止重连。", statusCode, reason);
+            stopping.set(true);
+        } else {
+            LOGGER.info("[QQ官方] WebSocket 关闭 (code={} reason={})", statusCode, reason);
+        }
+    }
+
+    private void clearSession() {
+        sessionId = null;
+        lastSeq = null;
+        ackedSeq = null;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 发送控制帧
+    // ------------------------------------------------------------------ //
+
+    private boolean sendJson(JsonObject payload) {
+        WebSocket ws = socketHolder.get();
+        if (ws == null) {
+            return false;
+        }
+        try {
+            ws.sendText(payload.toString(), true);
+            return true;
+        } catch (Exception e) {
+            LOGGER.warn("[QQ官方] 发送 WS 帧失败: {}", e.toString());
+            return false;
+        }
+    }
+
+    private void sendIdentify() {
+        JsonObject d = new JsonObject();
+        d.addProperty("token", "QQBot " + tokenManager.getToken());
+        d.addProperty("intents", intents);
+        JsonArray shard = new JsonArray();
+        shard.add(0);
+        shard.add(1);
+        d.add("shard", shard);
+        JsonObject properties = new JsonObject();
+        properties.addProperty("$os", "linux");
+        properties.addProperty("$browser", "keleserverlink");
+        properties.addProperty("$device", "keleserverlink");
+        d.add("properties", properties);
+
+        JsonObject payload = new JsonObject();
+        payload.addProperty("op", QQProtocol.OP_IDENTIFY);
+        payload.add("d", d);
+
+        LOGGER.info("[QQ官方] 发送 Identify（鉴权，intents={} shard=[0,1]）", intents);
+        sendJson(payload);
+    }
+
+    private void sendResume() {
+        JsonObject d = new JsonObject();
+        d.addProperty("token", "QQBot " + tokenManager.getToken());
+        d.addProperty("session_id", sessionId);
+        // Resume 的 seq 用**处理完成**的位点（ackedSeq），不是收到的
+        // （lastSeq）—— 否则处理失败的事件会被跳过，永久丢失。
+        int resumeSeq = ackedSeq == null ? 0 : ackedSeq;
+        d.addProperty("seq", resumeSeq);
+
+        JsonObject payload = new JsonObject();
+        payload.addProperty("op", QQProtocol.OP_RESUME);
+        payload.add("d", d);
+
+        LOGGER.info("[QQ官方] 发送 Resume（恢复会话 {}，seq={}）", sessionId, resumeSeq);
+        sendJson(payload);
+    }
+
+    /**
+     * （重）启动心跳任务（代数 token 版，无竞态）。
+     *
+     * <p>每次 Hello 都调用。每代任务捕获启动时的代数；旧的未退出也不要紧
+     * —— 它醒来后发现代数已过期会立即退出，不会再发送心跳，彻底避免
+     * 「双心跳并发」。
+     */
+    private void startHeartbeat() {
+        heartbeatGeneration.incrementAndGet();
+        int gen = heartbeatGeneration.get();
+        hbAckMiss.set(0);
+
+        ScheduledFuture<?> old = heartbeatTask;
+        if (old != null) {
+            old.cancel(false);
+        }
+
+        long intervalMillis = (long) (heartbeatInterval * 1000);
+        heartbeatTask = scheduler.scheduleAtFixedRate(() -> {
+            if (stopping.get() || gen != heartbeatGeneration.get()) {
+                return;
+            }
+            try {
+                // 顺带清理回复池过期条目（零成本防内存增长）
+                replyPool.cleanup();
+            } catch (Exception ignored) {
+                // 清理失败不影响心跳
+            }
+            JsonObject payload = new JsonObject();
+            payload.addProperty("op", QQProtocol.OP_HEARTBEAT);
+            if (lastSeq == null) {
+                payload.add("d", JsonNull.INSTANCE);
+            } else {
+                payload.addProperty("d", lastSeq);
+            }
+            boolean ok = sendJson(payload);
+            if (!ok) {
+                LOGGER.warn("[QQ官方] 心跳发送失败，连接可能已断开");
+            }
+            // 发送失败与「发出但无 ACK」统一计入失活计数：两者都说明链路
+            // 已死，累计 2 次即主动断开触发重连。
+            int miss = hbAckMiss.incrementAndGet();
+            if (miss >= 2) {
+                LOGGER.warn("[QQ官方] 心跳连续无 ACK，判定连接失活，重连");
+                hbAckMiss.set(0);
+                WebSocket ws = socketHolder.getAndSet(null);
+                if (ws != null) {
+                    try {
+                        ws.abort();
+                    } catch (Exception ignored) {
+                        // 关闭失败无所谓：重连循环会接管
+                    }
+                }
+            }
+        }, intervalMillis, intervalMillis, TimeUnit.MILLISECONDS);
+    }
+
+    private void scheduleReconnect() {
+        WebSocket ws = socketHolder.getAndSet(null);
+        if (ws != null) {
+            try {
+                ws.abort();
+            } catch (Exception ignored) {
+                // 忽略
+            }
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String trim(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() <= max ? s : s.substring(0, max) + "…";
+    }
+}
