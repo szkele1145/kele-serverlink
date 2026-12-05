@@ -375,6 +375,13 @@ public final class CommandSystem {
             }
         }
 
+        // 玩家名已被其他账号绑定 → 拒绝（旧插件 is_name_bound_by_other_user
+        // 等价检查；同一账号重复绑同名是幂等操作，放行）
+        if (boundSystem.isNameBoundByOther(playerName, PLATFORM_QQ, targetUser)) {
+            reply.accept("游戏ID「" + playerName + "」已被其他账号绑定。");
+            return true;
+        }
+
         // 绑定上限
         int maxJava = config.getInt("system.bound.max_java_bound", 1);
         int maxBedrock = config.getInt("system.bound.max_bedrock_bound", 1);
