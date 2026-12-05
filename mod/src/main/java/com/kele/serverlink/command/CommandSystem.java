@@ -1272,7 +1272,7 @@ public final class CommandSystem {
     private static final String REPO_URL = "github.com/szkele1145/kele-serverlink";
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
-    private static final String MOD_VERSION = "1.0.0";
+    private static final String MOD_VERSION = "1.0.1";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
