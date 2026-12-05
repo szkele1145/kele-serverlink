@@ -368,9 +368,12 @@ public class KeleServerLinkMod {
      * <p>语义与旧插件一致：{@code group_ids} 是监听列表，{@code admin_group_ids}
      * 里的群同样监听（管理群也是群）。列表为空 = 不过滤（收到的群消息都处理）。
      *
-     * <p>为什么不能「列表为空就全收」地放心不管：OneBot 实现开了「接收所有
-     * 消息」后，**所有**群的消息都会上报 —— 不过滤会把别的群的聊天也打进
-     * MC，等于把整个 QQ 都转进服务器。
+     * <p><b>ws 模式的 ID 形态问题</b>：官方平台只下发 openid（32 位十六进制
+     * 串），而用户在配置里填的是真实群号 / 虚拟号（纯数字）—— 直接字符串
+     * 比对永远不命中，等于把配了监听列表的 ws 用户**全部锁死**（一条消息
+     * 都收不到）。在虚拟号映射（id_map 等价实现）落地前，先按形态兜底：
+     * 配置里全是纯数字 → 说明填的是号槽位，暂时放行（只警告一次）；
+     * 配置里有非数字条目（openid 原文）→ 按原文精确比对。
      */
     private boolean shouldAcceptGroupMessage(String groupId) {
         List<String> listen = config.getIdList("connector.QQ.permissions.group_ids");
@@ -378,7 +381,46 @@ public class KeleServerLinkMod {
         if (listen.isEmpty() && admin.isEmpty()) {
             return true; // 未配置 → 不做过滤
         }
-        return listen.contains(groupId) || admin.contains(groupId);
+        if (listen.contains(groupId) || admin.contains(groupId)) {
+            return true;
+        }
+        if ("ws".equals(mode) && !groupId.isEmpty() && !isNumeric(groupId)) {
+            // ws 模式收到 openid，而配置列表没命中 —— 判断配置形态：
+            // 若配置里全是纯数字（号槽位），id_map 未接入，不能锁死
+            boolean configAllNumeric = true;
+            for (String id : listen) {
+                if (!isNumeric(id)) {
+                    configAllNumeric = false;
+                    break;
+                }
+            }
+            if (configAllNumeric) {
+                if (wsSlotFilterWarned.compareAndSet(false, true)) {
+                    LOGGER.warn("[Kele] ws 模式：配置里的监听群号尚无法与 openid 对应"
+                            + "（虚拟号映射未接入），暂放行所有群消息；"
+                            + "如需过滤请把群 openid 原文填进 group_ids");
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** ws 模式「号槽位无法匹配 openid」只警告一次（AtomicBoolean）。 */
+    private final java.util.concurrent.atomic.AtomicBoolean wsSlotFilterWarned =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /** 是否为纯数字串。 */
+    private static boolean isNumeric(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isDigit(s.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** ws 模式事件。 */
