@@ -30,12 +30,44 @@ public final class WsGateway implements QQGateway {
     private final QQOfficialWSClient wsClient;
     private final QQOfficialClient api;
 
+    /**
+     * ID 反查：配置形态群号（槽位/虚拟号）→ openid。
+     *
+     * <p>上层传进来的 groupId 可能是三种形态：openid 原文 / 配置槽位号 /
+     * 虚拟号。官方 API 只认 openid，所以发送前必须翻回。
+     */
+    private IdResolver idResolver;
+
     /** bot 自身 openid（READY 事件里拿到）。 */
     private volatile String selfId = "";
+
+    /** ID 反查回调。 */
+    public interface IdResolver {
+        /** 配置形态群号 → openid（查不到返回原文）。 */
+        String toOpenid(String groupId);
+    }
 
     public WsGateway(QQOfficialWSClient wsClient, QQOfficialClient api) {
         this.wsClient = wsClient;
         this.api = api;
+    }
+
+    /** 设置 ID 反查器（主类在构造 idMapper 后注入）。 */
+    public void setIdResolver(IdResolver resolver) {
+        this.idResolver = resolver;
+    }
+
+    /** 配置形态群号 → openid。 */
+    private String resolveOpenid(String groupId) {
+        if (idResolver == null) {
+            return groupId;
+        }
+        try {
+            String openid = idResolver.toOpenid(groupId);
+            return openid == null || openid.isEmpty() ? groupId : openid;
+        } catch (Exception e) {
+            return groupId;
+        }
     }
 
     /** 设置 bot 自身 openid（由 READY 事件回调填充）。 */
@@ -62,8 +94,10 @@ public final class WsGateway implements QQGateway {
     @Override
     public void sendGroupMessage(String groupId, List<Segment> segments) {
         String content = toPlainText(segments);
+        // groupId 可能是配置槽位号/虚拟号 → 翻回 openid 再调官方 API
+        String openid = resolveOpenid(groupId);
         try {
-            api.sendGroupMessage(groupId, content, null, null);
+            api.sendGroupMessage(openid, content, null, null);
         } catch (QQOfficialAPIError e) {
             throw new QQGatewayException("发送群消息失败: " + e.getMessage(), e);
         } catch (Exception e) {
@@ -74,8 +108,11 @@ public final class WsGateway implements QQGateway {
     @Override
     public void sendPrivateMessage(String userId, List<Segment> segments) {
         String content = toPlainText(segments);
+        // userId 可能是虚拟用户号 → 翻回 openid（虚拟号即 openid 映射，
+        // 非虚拟号形态直接透传）
+        String openid = resolveOpenid(userId);
         try {
-            api.sendUserMessage(userId, content, null, null);
+            api.sendUserMessage(openid, content, null, null);
         } catch (QQOfficialAPIError e) {
             throw new QQGatewayException("发送私聊消息失败: " + e.getMessage(), e);
         } catch (Exception e) {

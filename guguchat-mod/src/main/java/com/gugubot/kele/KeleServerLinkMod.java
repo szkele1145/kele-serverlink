@@ -17,6 +17,8 @@ import com.gugubot.kele.system.KeyWordSystem;
 import com.gugubot.kele.system.TodoSystem;
 import com.gugubot.kele.util.ColorCodes;
 import com.gugubot.kele.whitelist.WhitelistManager;
+import com.gugubot.kele.ws.QQOfficialAPIError;
+import com.gugubot.kele.ws.IdMapper;
 import com.gugubot.kele.ws.QQOfficialClient;
 import com.gugubot.kele.ws.QQOfficialWSClient;
 import com.gugubot.kele.ws.QQReplyPool;
@@ -86,6 +88,8 @@ public class KeleServerLinkMod {
     private QQOfficialClient wsApi;
     private QQReplyPool wsReplyPool;
     private QQTokenManager wsTokenManager;
+    /** ws 模式虚拟号映射（openid ↔ 虚拟号/配置槽位）。 */
+    private IdMapper idMapper;
 
     /**
      * QQ 网关门面 —— <b>上层逻辑只依赖它，不依赖具体实现</b>。
@@ -249,10 +253,16 @@ public class KeleServerLinkMod {
         wsTokenManager = new QQTokenManager(appid, secret);
         wsReplyPool = new QQReplyPool();
         wsApi = new QQOfficialClient(wsTokenManager, wsReplyPool);
+        // 虚拟号映射：openid ↔ 虚拟号/配置槽位（持久化到数据目录）
+        idMapper = new IdMapper(serverInstance.getServerDirectory()
+                .resolve("config").resolve("keleserverlink").resolve("qq_official_ids.json"));
+        idMapper.load();
         int intents = buildIntents();
         wsClient = new QQOfficialWSClient(wsApi, wsTokenManager, intents, wsReplyPool,
                 this::onWsDispatch, this::onWsReady);
         WsGateway wsGateway = new WsGateway(wsClient, wsApi);
+        // 发送方向的反查：配置形态群号 → openid（官方 API 只认 openid）
+        wsGateway.setIdResolver(idMapper::toOpenid);
         gateway = wsGateway;
         wsClient.connect();
     }
@@ -471,13 +481,35 @@ public class KeleServerLinkMod {
             }
         }
 
-        // 群消息按监听列表过滤（ws 模式下配置里填的可能是真实群号槽位，
-        // 这里先按原文过滤 openid —— 虚拟号映射是后续任务）
-        if (isGroup && !shouldAcceptGroupMessage(groupOpenid)) {
+        // ---- ws 模式 ID 归一化（id_map 等价实现）----
+        // 下游（过滤/群名/绑定/命令）统一用「配置形态」的群号：
+        // ① openid 已绑定配置槽位 → 用槽位真实群号（旧配置无感迁移）
+        // ② 未绑定且配置全是纯数字槽位 → 尝试自动绑定（首次 @机器人 触发）
+        // ③ 其余 → 用虚拟号（200000xxx）
+        String groupId = groupOpenid;
+        if (isGroup && idMapper != null) {
+            String slot = idMapper.slotOfOpenid(groupOpenid);
+            if (slot != null) {
+                groupId = slot;
+            } else {
+                List<String> slots = new ArrayList<>();
+                slots.addAll(config.getIdList("connector.QQ.permissions.group_ids"));
+                slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
+                String bound = idMapper.autoBindSlot(groupOpenid, slots);
+                groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
+            }
+        }
+        String userId = userOpenid;
+        if (idMapper != null && !isGroup) {
+            userId = idMapper.toVirtualUser(userOpenid);
+        }
+
+        // 群消息按监听列表过滤（groupId 已是配置形态：槽位号或虚拟号）
+        if (isGroup && !shouldAcceptGroupMessage(groupId)) {
             return;
         }
 
-        handleQQMessage(isGroup, groupOpenid, userOpenid, displayName, plain, payload);
+        handleQQMessage(isGroup, groupId, userId, displayName, plain, payload);
     }
 
     /** 处理一条 QQ 消息（两种模式共用）。 */
