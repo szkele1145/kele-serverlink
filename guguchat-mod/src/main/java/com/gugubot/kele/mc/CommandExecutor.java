@@ -27,10 +27,36 @@ public final class CommandExecutor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Exec");
 
+    /**
+     * 危险命令黑名单（QQ 侧 #执行 拒绝这些）。
+     *
+     * <p>为什么拦 {@code stop}：服务器一旦被 QQ 侧停掉，**没有任何途径
+     * 远程再启动它**（面板服尤其如此）—— 管理员手滑的代价是服务器直接
+     * 下线。要关服请到面板/控制台操作。
+     *
+     * <p>为什么拦 {@code ban} / {@code ban-ip} / {@code whitelist off}：
+     * 这几个是「不可逆且影响他人」的操作；QQ 侧没有二次确认机制，
+     * 误触（发错群、发错词）的代价是真玩家被踢。
+     */
+    private static final String[] BLOCKED_COMMANDS = {
+            "stop", "ban", "ban-ip", "banlist", "whitelist off",
+    };
+
     private final MinecraftServer server;
 
     public CommandExecutor(MinecraftServer server) {
         this.server = server;
+    }
+
+    /** 命令首词是否命中黑名单。 */
+    private static String blockedReason(String command) {
+        String head = command.trim().toLowerCase();
+        for (String blocked : BLOCKED_COMMANDS) {
+            if (head.equals(blocked) || head.startsWith(blocked + " ")) {
+                return blocked;
+            }
+        }
+        return null;
     }
 
     /**
@@ -41,6 +67,10 @@ public final class CommandExecutor {
      */
     public boolean execute(String command) {
         if (server == null || command == null || command.trim().isEmpty()) {
+            return false;
+        }
+        if (blockedReason(command) != null) {
+            LOGGER.warn("[执行] 已拒绝高危命令: {}", command);
             return false;
         }
         try {
@@ -67,6 +97,11 @@ public final class CommandExecutor {
     public String executeAndCapture(String command, int limit) {
         if (server == null || command == null || command.trim().isEmpty()) {
             return "";
+        }
+        String blocked = blockedReason(command);
+        if (blocked != null) {
+            return "已拒绝：命令「" + blocked + "」不允许从 QQ 执行"
+                    + "（不可逆/高危操作请到服务器控制台操作）。";
         }
         try {
             // 自建一个 RconConsoleSource 当"输出水槽"：
