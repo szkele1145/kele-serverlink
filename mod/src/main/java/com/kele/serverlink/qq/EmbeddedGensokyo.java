@@ -198,6 +198,13 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             // 没映射器时：openid 本身就是官方 id 形态（含字母/长串）就直接用
             return id;
         }
+        // **先按槽位号查**：配置里填的是真实群号（如 1135458138），它对应的
+        // 是「槽位」而不是虚拟号；只调 toOpenid 会返回原值（真实群号），
+        // 官方把它当 openid 用就报 40011028「资源不存在」（真机验证抓到）。
+        String bySlot = idMapper.openidOfSlot(id);
+        if (bySlot != null && !bySlot.isEmpty()) {
+            return bySlot;
+        }
         String openid = idMapper.toOpenid(id);
         return openid == null || openid.isEmpty() ? null : openid;
     }
@@ -225,6 +232,10 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         if (content == null || content.isEmpty()) {
             return null;
         }
+        // 官方把「@机器人」渲染成 @<openid>（32 位十六进制）放在消息开头 ——
+        // 不剥掉的话整条消息变成 "@C66... #状态"，不以命令前缀开头，
+        // 所有命令都会失效（真机验证抓到）。
+        content = stripLeadingAt(content);
         String groupOpenid = str(payload, "group_openid", "");
         String userOpenid = str(payload, "author.id", "");
         if (userOpenid.isEmpty() && payload.has("author")) {
@@ -277,6 +288,64 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         raw.add("sender", sender);
         return raw;
     }
+
+    /**
+     * 剥离消息开头的 {@code @<openid>}（@机器人）。
+     *
+     * <p>官方 content 里 @ 会渲染成 {@code @C6627B1B00DC74E23F0A1D2B11D033B9}
+     * 这种 32 位十六进制形态。只剥**开头**的那个 —— 中间 @ 其他成员的应该
+     * 保留（转成 at 段，游戏内能看到「@某人」）。
+     */
+    /**
+     * 剥离消息开头的 {@code @<openid>}（@机器人）。
+     *
+     * <p>官方 content 里 @ 会渲染成 {@code @C6627B1B00DC74E23F0A1D2B11D033B9}
+     * 这种 32 位十六进制形态，**并且后面跟的空白可能是零宽字符**
+     * （\u200B / \uFEFF / \u2060）—— 用 {@code \\s} 正则匹配不到，
+     * 消息就变成「@xxx #状态」，命令全部失效（真机验证抓到）。
+     * 这里改成手写解析：跳过十六进制串，再跳过所有空白/零宽字符。
+     */
+    private static String stripLeadingAt(String content) {
+        if (content == null) {
+            return null;
+        }
+        // 先跳过**前导**空白/零宽字符：官方消息可能以 \u200B 之类开头，
+        // 直接 startsWith("@") 会失败（真机验证抓到的漏判）。
+        int start = 0;
+        while (start < content.length() && isBlankOrZeroWidth(content.charAt(start))) {
+            start++;
+        }
+        String s = content.substring(start);
+        if (!s.startsWith("@")) {
+            return content;
+        }
+        int i = 1;
+        while (i < s.length() && Character.digit(s.charAt(i), 16) >= 0) {
+            i++;
+        }
+        if (i - 1 < 20) {
+            // @ 后面不足 20 位十六进制 → 不是 openid，原样返回
+            return content;
+        }
+        while (i < s.length() && isBlankOrZeroWidth(s.charAt(i))) {
+            i++;
+        }
+        return s.substring(i);
+    }
+
+    /** 空白或零宽字符。 */
+    private static boolean isBlankOrZeroWidth(char c) {
+        return Character.isWhitespace(c)
+                || Character.isSpaceChar(c)
+                || c == '\u00A0' || c == '\u200B' || c == '\u200C'
+                || c == '\u200D' || c == '\u2060' || c == '\uFEFF';
+    }
+
+/** 开头 {@code @<28-36 位十六进制>} 后跟空白。 */
+    private static final java.util.regex.Pattern LEADING_AT =
+            java.util.regex.Pattern.compile(
+                    "^@[0-9A-Fa-f]{28,36}[\\s\\u00A0\\u1680\\u2000-\\u200A"
+                    + "\\u2028\\u2029\\u202F\\u205F\\u3000]+");
 
     /**
      * 官方纯文本 → OneBot 消息段数组。

@@ -915,6 +915,56 @@ public class KeleServerLinkMod {
         handleQQMessage(isGroup, groupId, userId, displayName, plain, payload);
     }
 
+    /**
+     * 剥离开头的 @提及。
+     *
+     * <p>抄 gensokyo 的做法：它把 @机器人 的前缀在推给下游前就处理掉，所以
+     * 下游永远看不到 @；我们两种模式都可能有残留（官方 @<openid>、
+     * onebot @数字、CQ 码），所以统一在这里剥。
+     *
+     * @return 去掉开头 @提及后的文本（没有则原样返回）
+     */
+    private static String stripLeadingMention(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        int i = 0;
+        // 跳过前导空白/零宽（官方偶尔带 \u200B）
+        while (i < text.length() && isBlankOrInvisible(text.charAt(i))) {
+            i++;
+        }
+        if (i >= text.length()) {
+            return text;
+        }
+        char c = text.charAt(i);
+        if (c != '@' && c != '＠') {
+            return text;
+        }
+        // @ 之后：跳过非空白串（hex openid / QQ号 / 名字）
+        int j = i + 1;
+        while (j < text.length() && !isBlankOrInvisible(text.charAt(j))) {
+            j++;
+        }
+        if (j - i - 1 < 2) {
+            // 「@」后面不足 2 字符，不像提及
+            return text;
+        }
+        // 跳过提及后的空白
+        while (j < text.length() && isBlankOrInvisible(text.charAt(j))) {
+            j++;
+        }
+        return text.substring(j);
+    }
+
+    /** 空白或不可见字符。 */
+    private static boolean isBlankOrInvisible(char c) {
+        return Character.isWhitespace(c)
+                || Character.isSpaceChar(c)
+                || c == '\u00A0' || c == '\u200B' || c == '\u200C'
+                || c == '\u200D' || c == '\u2060' || c == '\uFEFF'
+                || c == '\u3000';
+    }
+
     /** 处理一条 QQ 消息（两种模式共用）。 */
     private void handleQQMessage(boolean isGroup, String groupId, String userId,
                                  String senderName, String plain, JsonObject raw) {
@@ -925,7 +975,11 @@ public class KeleServerLinkMod {
             return;
         }
         String commandPrefix = config.getCommandPrefix();
-        boolean isCommand = plain.startsWith(commandPrefix);
+        // 剥离开头的 @提及（抄 gensokyo 的处理：它推给下游前就去掉 @机器人）：
+        // 官方 content 是 @<32位hex>，onebot 侧可能是 @数字 或 CQ:at 残留，
+        // 形态不可枚举 —— 统一按「@ + 非空白串 + 空白」剥掉，再判定命令。
+        String commandProbe = stripLeadingMention(plain);
+        boolean isCommand = commandProbe.startsWith(commandPrefix);
 
         // 控制台回显（原版 show_message_in_console / echo 系统的等价能力）：
         // 单 mod 没有「其他连接器」可转发，把 QQ 消息打到服务器控制台，
@@ -982,7 +1036,7 @@ public class KeleServerLinkMod {
         // 命令交给命令系统后直接返回。
         if (isCommand) {
             handleCommand(isGroup, groupId, userId, displayName,
-                    plain.substring(commandPrefix.length()).trim());
+                    commandProbe.substring(commandPrefix.length()).trim());
             return;
         }
 

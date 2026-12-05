@@ -354,11 +354,19 @@ public final class QQOfficialWSClient {
             heartbeatInterval = rawInterval;
             LOGGER.info("[QQ官方] 收到 Hello，心跳间隔 {}s", heartbeatInterval);
             gotHello = true;
-            if (sessionId != null && !sessionId.isEmpty()) {
-                sendResume();
-            } else {
-                sendIdentify();
-            }
+            // 发送放到独立线程：Listener 回调线程上做同步 sendText 等待会
+            // 阻塞 selector，导致帧发不出去（Java 客户端与 Python 的差异点）
+            final boolean resume = sessionId != null && !sessionId.isEmpty();
+            // 注意：不能用 scheduler —— 它被 runForever() 的无限循环占满，
+            // 任务会永远排队（真机验证：日志里连「发送 Identify」都不出现）。
+            // heartbeatScheduler 是独立线程且只做短任务，适合承载发送。
+            heartbeatScheduler.execute(() -> {
+                if (resume) {
+                    sendResume();
+                } else {
+                    sendIdentify();
+                }
+            });
             startHeartbeat();
         } else if (op == QQProtocol.OP_DISPATCH) {
             // 事件处理投递到独立单线程执行器：dispatch 回调链里有 REST 请求
@@ -554,10 +562,21 @@ public final class QQOfficialWSClient {
             return false;
         }
         try {
-            ws.sendText(payload.toString(), true);
+            // **必须等发送完成**：JDK 的 sendText 是异步的，失败只体现在返回的
+            // future 上；不检查的话「帧没发出去」完全无感（真机验证抓到：
+            // Identify/心跳在日志里 ok=true，但服务端从未收到，因此不回 READY、
+            // 不 ACK 心跳，60 秒踢连接）。
+            String text = payload.toString();
+            java.util.concurrent.CompletableFuture<WebSocket> f = ws.sendText(text, true);
+            f.get(10, java.util.concurrent.TimeUnit.SECONDS);
             return true;
+        } catch (java.util.concurrent.TimeoutException e) {
+            LOGGER.warn("[QQ官方] 发送 WS 帧超时（10s 未完成），连接可能已死");
+            return false;
         } catch (Exception e) {
-            LOGGER.warn("[QQ官方] 发送 WS 帧失败: {}", e.toString());
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            LOGGER.warn("[QQ官方] 发送 WS 帧失败: {}: {}",
+                    cause.getClass().getName(), cause.getMessage());
             return false;
         }
     }
