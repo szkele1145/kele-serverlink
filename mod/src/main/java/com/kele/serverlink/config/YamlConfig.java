@@ -81,7 +81,14 @@ public final class YamlConfig {
         lastModified = Files.getLastModifiedTime(file).toMillis();
     }
 
-    /** 原子写盘。 */
+    /**
+     * 原子写盘。
+     *
+     * <p><b>注意</b>：{@link MiniYaml#dump} 只输出数据，**不保留注释与说明块**。
+     * 系统开关命令（如 {@code #关键词 关闭}）会走到这里，用户手写的注释会被
+     * 覆盖。所以写盘前先把原文件备份为 {@code config.yml.bak}，需要时能对照
+     * 恢复（完整「保留注释的写盘」待后续实现）。
+     */
     public synchronized void save() throws IOException {
         if (file == null) {
             return;
@@ -89,6 +96,15 @@ public final class YamlConfig {
         Path parent = file.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
+        }
+        // 写盘会丢注释 → 先留一份原样备份
+        try {
+            if (Files.exists(file) && Files.size(file) > 0) {
+                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"),
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception e) {
+            // 备份失败不影响写盘本身
         }
         Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         Files.writeString(tmp, MiniYaml.dump(root), StandardCharsets.UTF_8);

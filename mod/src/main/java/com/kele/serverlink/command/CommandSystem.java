@@ -541,16 +541,15 @@ public final class CommandSystem {
             return "仅管理员可开关系统。";
         }
         config.set(key, wantOn);
-        try {
-            config.save();
-        } catch (Exception e) {
-            return "开关已生效但写盘失败（重启后会恢复）：" + e.getMessage();
-        }
+        // **不写盘**：MiniYaml.dump 不保留注释，写盘会把用户手写的分段式注释
+        // 全部抹掉（自查发现的缺陷）。开关只改内存，重启后回到配置文件的值；
+        // 要永久生效请手动改配置文件里的 enable。
         // 让依赖该开关的系统立刻重新加载
         if ("投票".equals(sub) && voteSystem != null) {
             voteSystem.reload();
         }
-        return "「" + sub + "」已" + (wantOn ? "开启" : "关闭") + "（已写入配置文件）。";
+        return "「" + sub + "」已" + (wantOn ? "开启" : "关闭")
+                + "（仅本次运行生效；要永久生效请改配置里的 enable）";
     }
 
     /**
@@ -1294,7 +1293,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.5";
+    public static final String VERSION = "1.0.6";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
