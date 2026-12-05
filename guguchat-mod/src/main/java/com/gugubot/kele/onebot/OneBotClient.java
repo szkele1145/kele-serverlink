@@ -71,6 +71,20 @@ public final class OneBotClient {
                 t.setDaemon(true);
                 return t;
             });
+    /**
+     * 事件处理执行器（单线程，保事件顺序）。
+     *
+     * <p>为什么必须单独一条线程：事件回调链会走到命令回复（callAction
+     * 同步等响应）—— 响应依赖 WS 接收线程继续读消息。若在接收线程里
+     * 同步处理事件，就是「自己等自己」死锁。与接收解耦后，接收线程只做
+     * 解析与投递，回调链随便阻塞都不影响收消息。
+     */
+    private volatile java.util.concurrent.ExecutorService eventExecutor =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-OneBot-Events");
+                t.setDaemon(true);
+                return t;
+            });
     private final HttpClient http;
     private final AtomicBoolean stopping = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
@@ -114,6 +128,9 @@ public final class OneBotClient {
             }
         }
         scheduler.shutdownNow();
+        if (eventExecutor != null) {
+            eventExecutor.shutdownNow();
+        }
     }
 
     public boolean isConnected() {
@@ -228,21 +245,35 @@ public final class OneBotClient {
         // OneBot v11 统一响应格式：{"status":"ok","retcode":0,"data":...,"echo":"..."}
         // 事件则没有 status 字段，靠 post_type 区分。
         if (data.has("post_type")) {
-            String postType = data.has("post_type") ? data.get("post_type").getAsString() : "";
-            String eventType = "";
+            final String postType = data.get("post_type").getAsString();
+            String typeTmp = "";
             if (data.has("message_type")) {
-                eventType = data.get("message_type").getAsString();
+                typeTmp = data.get("message_type").getAsString();
             } else if (data.has("notice_type")) {
-                eventType = data.get("notice_type").getAsString();
+                typeTmp = data.get("notice_type").getAsString();
             } else if (data.has("request_type")) {
-                eventType = data.get("request_type").getAsString();
+                typeTmp = data.get("request_type").getAsString();
             }
-            if (eventListener != null) {
-                try {
-                    eventListener.onEvent(postType, eventType, data);
-                } catch (Exception e) {
-                    LOGGER.error("[OneBot] 事件处理异常: {}", e.toString());
-                }
+            final String eventType = typeTmp;
+            // 事件处理**必须离开 WS 接收线程**：事件回调链会走到命令回复
+            // （callAction 同步等响应），而响应要等 onText 返回后才能被读
+            // —— 同步处理 = 自己等自己 = 所有命令 15s 超时、WS 卡死。
+            // 投递到单线程执行器：与接收解耦，且保持事件顺序（单线程）。
+            if (eventExecutor == null) {
+                return; // 已 stop
+            }
+            try {
+                eventExecutor.execute(() -> {
+                    if (eventListener != null) {
+                        try {
+                            eventListener.onEvent(postType, eventType, data);
+                        } catch (Exception e) {
+                            LOGGER.error("[OneBot] 事件处理异常: {}", e.toString());
+                        }
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                // stop() 已关执行器，丢弃（连接都在关闭了）
             }
             return;
         }
