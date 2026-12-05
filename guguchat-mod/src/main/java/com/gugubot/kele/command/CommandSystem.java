@@ -143,6 +143,9 @@ public final class CommandSystem {
             case "我是谁":
             case "whoami":
                 return handleWhoAmI(ctx, reply);
+            case "重载配置":
+            case "reload":
+                return handleReload(ctx, reply);
             case "帮助":
             case "help":
                 reply.accept(helpText());
@@ -597,6 +600,75 @@ public final class CommandSystem {
     // ------------------------------------------------------------------ //
 
     /**
+     * 配置热重载（附带校验）。
+     *
+     * <p>重载后逐项检查关键配置，把问题直接告诉用户 —— 与旧插件的
+     * {@code #配置检验} 行为对齐。校验不过不影响已运行的连接
+     * （重载只改内存里的配置对象）。
+     */
+    private boolean handleReload(Context ctx, java.util.function.Consumer<String> reply) {
+        if (!isAdmin(ctx.userId)) {
+            reply.accept("仅管理员可重载配置。");
+            return true;
+        }
+        if (reloadRunnable == null) {
+            reply.accept("重载功能未初始化。");
+            return true;
+        }
+        try {
+            reloadRunnable.run();
+        } catch (Exception e) {
+            reply.accept("重载失败：" + e.getMessage());
+            return true;
+        }
+
+        // 热校验：逐项列出问题
+        java.util.List<String> problems = new java.util.ArrayList<>();
+        String type = config.getString("connector.QQ.connection.type", "onebot");
+        if ("ws".equals(type)) {
+            if (config.getString("connector.QQ.connection.official.appid", "").isEmpty()) {
+                problems.add("ws 模式缺少 connector.QQ.connection.official.appid");
+            }
+            if (config.getString("connector.QQ.connection.official.secret", "").isEmpty()) {
+                problems.add("ws 模式缺少 connector.QQ.connection.official.secret");
+            }
+        } else {
+            String host = config.getString("connector.QQ.connection.host", "");
+            if (host.isEmpty()) {
+                problems.add("onebot 模式缺少 connector.QQ.connection.host");
+            }
+        }
+        java.util.List<String> admins = config.getIdList("connector.QQ.permissions.admin_ids");
+        if (admins.isEmpty()) {
+            problems.add("未配置管理员（connector.QQ.permissions.admin_ids），管理命令不可用");
+        }
+        int mml = config.getInt("connector.QQ.max_message_length", 2000);
+        if (mml <= 0) {
+            problems.add("max_message_length=" + mml + " ≤ 0，会导致分片死循环（已回退默认 2000）");
+        }
+
+        StringBuilder sb = new StringBuilder("配置已重载。\n");
+        if (problems.isEmpty()) {
+            sb.append("校验通过 ✅");
+        } else {
+            sb.append("发现 ").append(problems.size()).append(" 个问题：\n");
+            for (String p : problems) {
+                sb.append("· ").append(p).append('\n');
+            }
+        }
+        reply.accept(sb.toString().trim());
+        return true;
+    }
+
+    /** 重载回调（由主类注入 —— 重载要动连接器，命令层不直接依赖它）。 */
+    private Runnable reloadRunnable;
+
+    /** 设置重载回调。 */
+    public void setReloadRunnable(Runnable runnable) {
+        this.reloadRunnable = runnable;
+    }
+
+    /**
      * 是否管理员。
      *
      * <p>管理员判定：{@code admin_ids} 列表命中 → 是；命中
@@ -660,11 +732,25 @@ public final class CommandSystem {
         return String.join("\n",
                 "kele's ServerLink —— QQ ⇄ Minecraft 双向互通",
                 "",
+                "「绑定与身份」",
                 p + "绑定 <游戏ID> [基岩]    绑定自己的游戏账号",
                 p + "解绑 [游戏ID]            解绑账号",
                 p + "绑定列表                 查看自己的绑定",
                 p + "我是谁                   查看自己的标识与绑定",
-                p + "状态                     查看连接与运行状态",
+                "",
+                "「服务器查询」（无需 RCON）",
+                p + "玩家列表                 查看在线玩家",
+                p + "TPS                      查看服务器性能",
+                "",
+                "「群管理」（管理员）",
+                p + "违禁词 添加|删除|列表    管理违禁词",
+                p + "关键词 添加|删除|列表    管理自动回复",
+                p + "待办 添加|完成|删除|列表 群内协作待办",
+                p + "执行 <MC命令>            远程执行服务器命令",
+                "",
+                "「其他」",
+                p + "状态                     连接与运行状态",
+                p + "重载配置                 热重载配置文件",
                 p + "帮助                     显示本帮助");
     }
 }

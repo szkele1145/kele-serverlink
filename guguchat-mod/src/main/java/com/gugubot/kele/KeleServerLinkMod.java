@@ -191,6 +191,22 @@ public class KeleServerLinkMod {
         if (commandExecutor != null) {
             commandSystem.setCommandExecutor(commandExecutor);
         }
+        // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
+        // 等系统对象保持 —— 数据都在同一个实例里）
+        commandSystem.setReloadRunnable(this::reloadAll);
+    }
+
+    /** 热重载全部：配置 → 连接器。 */
+    private void reloadAll() {
+        try {
+            config.reload();
+        } catch (Exception e) {
+            LOGGER.error("[Kele] 重载读盘失败: {}", e.toString());
+            throw new IllegalStateException("配置文件读取失败：" + e.getMessage(), e);
+        }
+        mode = config.getString("connector.QQ.connection.type", "onebot").toLowerCase(Locale.ROOT);
+        startConnector();
+        LOGGER.info("[Kele] 配置已热重载（模式={}）", mode);
     }
 
     /** 启动 onebot 模式。 */
