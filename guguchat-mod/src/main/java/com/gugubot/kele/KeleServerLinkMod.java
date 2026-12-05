@@ -208,11 +208,30 @@ public class KeleServerLinkMod {
 
     /** 按配置启动连接器。 */
     private void startConnector() {
-        stopConnector();
-        if ("ws".equals(mode)) {
-            startWsMode();
+        startConnector(null);
+    }
+
+    /**
+     * 按配置启动连接器。
+     *
+     * @param previousMode 热重载前的模式；为 {@code null} 表示首次启动
+     *        （无条件建连接器）。热重载时传入旧模式 —— <b>模式没变就复用
+     *        现有连接器</b>：旧实现无条件 stop+重建，后果是 ① 正在处理的
+     *        命令回复拿到已停止的旧客户端（"OneBot 未连接"，回复丢失）；
+     *        ② 事件线程里触发重连循环把重连线程打断（InterruptedException）。
+     *        连接器对象会自动重连/重读 URL，无需重建。
+     */
+    private void startConnector(String previousMode) {
+        boolean modeChanged = previousMode == null || !previousMode.equals(mode);
+        if (!modeChanged && gateway != null) {
+            LOGGER.info("[Kele] 连接模式未变（{}），复用现有连接器", mode);
         } else {
-            startOneBotMode();
+            stopConnector();
+            if ("ws".equals(mode)) {
+                startWsMode();
+            } else {
+                startOneBotMode();
+            }
         }
         // 命令系统依赖网关 —— 网关建好后再建，两种模式的命令行为一致
         commandSystem = new CommandSystem(config, boundSystem, gateway);
@@ -248,8 +267,9 @@ public class KeleServerLinkMod {
             LOGGER.error("[Kele] 重载读盘失败: {}", e.toString());
             throw new IllegalStateException("配置文件读取失败：" + e.getMessage(), e);
         }
+        String previousMode = mode;
         mode = config.getString("connector.QQ.connection.type", "onebot").toLowerCase(Locale.ROOT);
-        startConnector();
+        startConnector(previousMode);
         LOGGER.info("[Kele] 配置已热重载（模式={}）", mode);
     }
 
@@ -288,6 +308,13 @@ public class KeleServerLinkMod {
         String secret = config.getString("connector.QQ.connection.official.secret", "");
         if (appid.isEmpty() || secret.isEmpty()) {
             LOGGER.error("[Kele] ws 模式需要配置 connector.QQ.connection.official.appid / secret");
+            // **保留旧连接器**：热重载切到 ws 但凭证没配 —— 如果这里直接
+            // 返回，调用方已把旧 OneBot 连接器停掉，gateway=null → 所有
+            // 回复静默丢失、QQ 侧完全无响应（真机验证抓到）。回退 onebot
+            // 模式继续跑，管理员能从 #状态/日志看到原因再修配置。
+            if (gateway != null) {
+                LOGGER.warn("[Kele] ws 凭证缺失，回退继续使用现有连接器（模式仍标记为 {}）", mode);
+            }
             return;
         }
         wsTokenManager = new QQTokenManager(appid, secret);

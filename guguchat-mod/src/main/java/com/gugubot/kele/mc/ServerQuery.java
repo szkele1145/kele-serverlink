@@ -95,7 +95,11 @@ public final class ServerQuery {
             double averageMs = (double) sum / count / 1_000_000.0;
             // 目标 20 TPS → 单 tick 预算 50ms
             double targetMs = 50.0;
-            double tps = averageMs <= 0 ? targetMs : Math.min(targetMs, 1000.0 / averageMs);
+            // TPS 上限是 **20**（不是 targetMs 的 50 —— 那是毫秒预算）。
+            // 真机验证抓到：空转服务器 averageMs=0.36ms → 1000/0.36=2777，
+            // 旧代码 min(50, 2777) 钳到 50 → 显示"TPS：50.00"（不可能的值）。
+            double tpsCap = 20.0;
+            double tps = averageMs <= 0 ? tpsCap : Math.min(tpsCap, 1000.0 / averageMs);
             return new TickStats(tps, averageMs, targetMs, count);
         } catch (Exception e) {
             return new TickStats();
