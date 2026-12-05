@@ -1,5 +1,6 @@
 package com.kele.serverlink.mc;
 
+import com.kele.serverlink.util.KeleFileLog;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,7 +26,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class CommandExecutor {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Exec");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Exec");
 
     /**
      * 危险命令黑名单（QQ 侧 #执行 拒绝这些）。

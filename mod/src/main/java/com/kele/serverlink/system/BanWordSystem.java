@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.slf4j.Logger;
@@ -35,7 +36,7 @@ import java.util.Map;
  */
 public final class BanWordSystem extends JsonStore {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/BanWord");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/BanWord");
 
     /** 命中的违禁词 → 理由。 */
     private final Map<String, String> banWords = new LinkedHashMap<>();

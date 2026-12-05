@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.mc.ServerQuery;
 import net.minecraft.server.MinecraftServer;
@@ -29,7 +30,7 @@ import java.util.function.Supplier;
  */
 public final class Announcer {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Announce");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Announce");
 
     private final YamlConfig config;
     private final Supplier<MinecraftServer> serverSupplier;

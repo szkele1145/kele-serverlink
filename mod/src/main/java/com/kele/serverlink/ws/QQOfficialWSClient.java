@@ -1,5 +1,6 @@
 package com.kele.serverlink.ws;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -39,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class QQOfficialWSClient {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/QQWS");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/QQWS");
 
     /** 事件回调。 */
     public interface DispatchListener {

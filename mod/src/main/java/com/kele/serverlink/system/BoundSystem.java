@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -40,7 +41,7 @@ import java.util.Set;
  */
 public final class BoundSystem {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Bound");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Bound");
 
     /** 单个玩家的绑定数据。 */
     public static final class Player {

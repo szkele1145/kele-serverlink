@@ -1,5 +1,6 @@
 package com.kele.serverlink.onebot;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -38,7 +39,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class OneBotClient {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/OneBot");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/OneBot");
 
     /** 事件回调。 */
     public interface EventListener {
