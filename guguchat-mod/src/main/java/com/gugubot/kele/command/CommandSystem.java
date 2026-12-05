@@ -403,6 +403,28 @@ public final class CommandSystem {
             }
         }
         sb.append("\n· 绑定玩家数：").append(boundSystem.size());
+        // MC 侧内存直读（免 RCON）—— 与 #玩家列表/#TPS 同源
+        if (server != null) {
+            sb.append("\n· 在线玩家：").append(com.gugubot.kele.mc.ServerQuery.onlineCount(server))
+                    .append('/').append(com.gugubot.kele.mc.ServerQuery.maxPlayers(server));
+            com.gugubot.kele.mc.ServerQuery.TickStats stats =
+                    com.gugubot.kele.mc.ServerQuery.tickStats(server);
+            if (stats.samples > 0) {
+                sb.append("\n· TPS：").append(String.format("%.2f", stats.tps))
+                        .append('（').append(stats.status()).append('）');
+            }
+        }
+        // 违禁词 / 关键词 / 待办 条目数
+        if (banWordSystem != null) {
+            sb.append("\n· 违禁词：").append(banWordSystem.all().size()).append(" 个");
+        }
+        if (keyWordSystem != null) {
+            sb.append("\n· 关键词：").append(keyWordSystem.all().size()).append(" 个");
+        }
+        if (todoSystem != null) {
+            sb.append("\n· 待办：").append(todoSystem.pendingCount())
+                    .append(" 条未完成");
+        }
         reply.accept(sb.toString());
         return true;
     }
