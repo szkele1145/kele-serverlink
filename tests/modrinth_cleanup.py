@@ -9,7 +9,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 TOKEN = io.open(r"F:\vibe coding工程\sfx\.mrtoken", encoding="utf-8").read().strip()
 API = "https://api.modrinth.com/v2"
 PID = "fhBFPXUb"
-KEEP = "OlO2Vo7u"
+KEEP = "jNkb0IOc"
 
 
 def req(url, method="GET"):
