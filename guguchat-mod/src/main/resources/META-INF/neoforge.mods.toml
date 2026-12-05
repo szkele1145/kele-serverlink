@@ -7,16 +7,17 @@ modId = "keleserverlink"
 version = "1.0.0"
 displayName = "kele's ServerLink - QQ ⇄ Minecraft 双向互通"
 description = '''
-QQ 与 Minecraft 服务器的双向互通（单 mod，无需 MCDReforged 插件）。
+QQ 与 Minecraft 服务器的双向互通（单个 mod，不依赖任何服务端插件框架）。
 
 两种 QQ 接入方式，二选一：
-· onebot —— 连接 OneBot v11 实现（gensokyo / NapCat / Lagrange 等）。
-  本 mod 只**主动连出去**，不监听任何端口，单端口的面板服也能用；
-  OneBot 侧可提供真实 QQ 号，绑定与加白直接可用。
+· onebot —— 连接任意 OneBot v11 服务端（NapCat / Lagrange / 各类
+  OneBot 实现）。本 mod 只**主动连出去**，不监听任何端口；
+  下游拿到真实 QQ 号时，绑定与加白直接可用。
 · ws —— 直连 QQ 官方开放平台 WebSocket（官方 op 协议）。
 
-QQ→MC 的消息以系统消息包（ClientboundSystemChatPacket）注入，
-不做聊天签名验证，未签名 / offline 服务器不会出现「聊天验证错误」。
+查询（在线玩家 / TPS）与命令执行走服务端内部调用，**不需要 RCON**。
+QQ→MC 的消息以系统聊天包注入，不做聊天签名验证，
+未签名 / 离线服务器不会出现「聊天验证错误」。
 '''
 authors = "kele"
 
