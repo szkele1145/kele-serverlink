@@ -570,6 +570,22 @@ public class KeleServerLinkMod {
             displayName = "QQ用户";
         }
 
+        // ---- 命令不注入游戏（与旧插件行为一致）----
+        // 管理员的 #执行 / #绑定 等指令进全服聊天框 = 管理动作当众泄露；
+        // 命令交给命令系统后直接返回。
+        if (isCommand) {
+            handleCommand(isGroup, groupId, userId, displayName,
+                    plain.substring(commandPrefix.length()).trim());
+            return;
+        }
+
+        // ---- 私聊不注入游戏（隐私）----
+        // 私聊是对话双方的私密内容，打进全服聊天等于公开。私聊只参与
+        // 命令/关键词等系统（上面已处理），不进游戏聊天框。
+        if (!isGroup) {
+            return;
+        }
+
         // 群名（自定义群名优先）
         String groupName = groupId;
         java.util.Map<String, Object> custom = config.getMap("connector.QQ.permissions.custom_group_name");
@@ -586,12 +602,6 @@ public class KeleServerLinkMod {
         Component component = ChatInjector.buildComponent(
                 groupName, showGroupPrefix, displayName, plain, prefixColor);
         ChatInjector.inject(component);
-
-        // 群内命令 → 交给命令系统
-        if (isCommand) {
-            handleCommand(isGroup, groupId, userId, displayName,
-                    plain.substring(commandPrefix.length()).trim());
-        }
     }
 
     /**
