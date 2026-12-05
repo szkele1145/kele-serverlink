@@ -69,6 +69,20 @@ public final class CommandSystem {
     private com.kele.serverlink.mc.CommandExecutor commandExecutor;
     /** ws 模式虚拟号映射（可为 null —— onebot 模式不需要）。 */
     private com.kele.serverlink.ws.IdMapper idMapper;
+    /** 投票系统（可为 null —— 未初始化时命令给出提示）。 */
+    private com.kele.serverlink.vote.VoteSystem voteSystem;
+    /** 玩家统计（排行榜数据源）。 */
+    private com.kele.serverlink.system.PlayerStats playerStats;
+
+    /** 注入玩家统计。 */
+    public void setPlayerStats(com.kele.serverlink.system.PlayerStats stats) {
+        this.playerStats = stats;
+    }
+
+    /** 注入投票系统。 */
+    public void setVoteSystem(com.kele.serverlink.vote.VoteSystem voteSystem) {
+        this.voteSystem = voteSystem;
+    }
     /** 服务器实例（供查询用）。 */
     private net.minecraft.server.MinecraftServer server;
 
@@ -141,6 +155,18 @@ public final class CommandSystem {
         String sub = space < 0 ? cmd : cmd.substring(0, space);
         String args = space < 0 ? "" : cmd.substring(space + 1).trim();
 
+        // ---- group_admin：群指令仅限管理员 ----
+        // 原版语义：配置为 true 时，群里只有管理员能发指令。
+        // 例外保留「帮助 / klsl」：否则普通群员被拒绝后完全不知道怎么回事，
+        // 群里也没人解释 —— 这两条是纯信息展示，无副作用。
+        if (ctx.isGroup && !ctx.isAdmin
+                && config.getBoolean("Kele.group_admin", false)
+                && !sub.equals("帮助") && !sub.equals("help")
+                && !sub.equals("klsl") && !sub.equals("项目信息")) {
+            reply.accept("本群指令仅限管理员（Kele.group_admin 已开启）。");
+            return true;
+        }
+
         switch (sub) {
             case "绑定":
             case "bind":
@@ -175,6 +201,18 @@ public final class CommandSystem {
                 return handleKeyWord(args, ctx, reply);
             case "待办":
                 return handleTodo(args, ctx, reply);
+            case "排行":
+            case "排行榜":
+            case "rank":
+                return handleRank(args, ctx, reply);
+            case "投票":
+            case "vote":
+                if (voteSystem == null) {
+                    reply.accept("投票系统未初始化。");
+                    return true;
+                }
+                reply.accept(voteSystem.handleCommand(args, ctx.isAdmin));
+                return true;
             case "绑群":
             case "群绑定":
                 return handleBindGroup(args, ctx, reply);
@@ -278,6 +316,71 @@ public final class CommandSystem {
         reply.accept("在线玩家（" + players.size() + "/" + com.kele.serverlink.mc.ServerQuery.maxPlayers(server) + "）：\n"
                 + String.join("\n", players));
         return true;
+    }
+
+    /**
+     * 排行榜：{@code #排行 [在线|发言|死亡]}，默认在线时长。
+     *
+     * <p>数据来自 {@link com.kele.serverlink.system.PlayerStats}（登录/登出/
+     * 聊天/死亡事件实时累计）；只展示有记录的前 10 名。
+     */
+    private boolean handleRank(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (playerStats == null) {
+            reply.accept("统计系统未初始化。");
+            return true;
+        }
+        com.kele.serverlink.system.PlayerStats.Field field =
+                com.kele.serverlink.system.PlayerStats.Field.ONLINE;
+        String arg = args == null ? "" : args.trim();
+        if (arg.startsWith("发言") || arg.equalsIgnoreCase("msg")) {
+            field = com.kele.serverlink.system.PlayerStats.Field.MESSAGES;
+        } else if (arg.startsWith("死亡") || arg.equalsIgnoreCase("death")) {
+            field = com.kele.serverlink.system.PlayerStats.Field.DEATHS;
+        } else if (arg.startsWith("在线") || arg.equalsIgnoreCase("online")) {
+            field = com.kele.serverlink.system.PlayerStats.Field.ONLINE;
+        } else if (!arg.isEmpty()) {
+            reply.accept("用法：#排行 [在线|发言|死亡]");
+            return true;
+        }
+        java.util.List<java.util.Map.Entry<String, com.kele.serverlink.system.PlayerStats.Entry>> top =
+                playerStats.top(field, 10);
+        if (top.isEmpty()) {
+            reply.accept("还没有统计数据（有人进服/发言后才会记录）。");
+            return true;
+        }
+        StringBuilder sb = new StringBuilder("排行榜 · ").append(field.label())
+                .append("（前 ").append(top.size()).append(" 名）\n");
+        int i = 1;
+        for (java.util.Map.Entry<String, com.kele.serverlink.system.PlayerStats.Entry> e : top) {
+            sb.append(i++).append(". ").append(e.getKey()).append("  ");
+            switch (field) {
+                case ONLINE -> sb.append(formatDuration(e.getValue().onlineSeconds));
+                case MESSAGES -> sb.append(e.getValue().messages).append(" 条");
+                case DEATHS -> sb.append(e.getValue().deaths).append(" 次");
+            }
+            sb.append('\n');
+        }
+        reply.accept(sb.toString().trim());
+        return true;
+    }
+
+    /** 秒 → 人类可读时长。 */
+    private static String formatDuration(long seconds) {
+        if (seconds < 60) {
+            return seconds + " 秒";
+        }
+        long m = seconds / 60;
+        if (m < 60) {
+            return m + " 分钟";
+        }
+        long h = m / 60;
+        long rm = m % 60;
+        if (h < 24) {
+            return rm == 0 ? (h + " 小时") : (h + " 小时 " + rm + " 分钟");
+        }
+        long d = h / 24;
+        long rh = h % 24;
+        return rh == 0 ? (d + " 天") : (d + " 天 " + rh + " 小时");
     }
 
     /** TPS 查询。 */
@@ -857,6 +960,14 @@ public final class CommandSystem {
                 return true;
             }
         }
+        // friend_is_admin：私聊来源视为好友 = 管理员。
+        // onebot 模式下私聊就是好友；官方 ws 模式私聊即 C2C 消息，
+        // 同样按好友处理。群里仍走上面的白名单/管理群判定。
+        if (groupId == null || groupId.isEmpty()) {
+            if (config.getBoolean("connector.QQ.permissions.friend_is_admin", false)) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -920,12 +1031,16 @@ public final class CommandSystem {
                 p + "玩家列表                 查看在线玩家",
                 p + "TPS                      查看服务器性能",
                 "",
+                "「群内协作」",
+                p + "待办 添加|完成|删除|列表 群内协作待办",
+                p + "投票 列表|类型|删除     群投票（发关键词发起与表决）",
+                p + "排行 在线|发言|死亡     玩家排行榜",
+                "",
                 "「群管理」（管理员）",
                 p + "绑群 <群号>            官方模式：把当前群绑到配置槽位",
                 p + "解绑群                 官方模式：解除当前群的槽位绑定",
                 p + "违禁词 添加|删除|列表    管理违禁词",
                 p + "关键词 添加|删除|列表    管理自动回复",
-                p + "待办 添加|完成|删除|列表 群内协作待办",
                 p + "执行 <MC命令>            远程执行服务器命令",
                 "",
                 "「其他」",
