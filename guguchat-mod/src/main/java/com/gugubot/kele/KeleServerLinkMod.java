@@ -415,12 +415,11 @@ public class KeleServerLinkMod {
      * <p>语义与旧插件一致：{@code group_ids} 是监听列表，{@code admin_group_ids}
      * 里的群同样监听（管理群也是群）。列表为空 = 不过滤（收到的群消息都处理）。
      *
-     * <p><b>ws 模式的 ID 形态问题</b>：官方平台只下发 openid（32 位十六进制
-     * 串），而用户在配置里填的是真实群号 / 虚拟号（纯数字）—— 直接字符串
-     * 比对永远不命中，等于把配了监听列表的 ws 用户**全部锁死**（一条消息
-     * 都收不到）。在虚拟号映射（id_map 等价实现）落地前，先按形态兜底：
-     * 配置里全是纯数字 → 说明填的是号槽位，暂时放行（只警告一次）；
-     * 配置里有非数字条目（openid 原文）→ 按原文精确比对。
+     * <p>调用前提：两种模式传入的 groupId 都已是<b>配置形态</b> ——
+     * onebot 是真实群号；ws 经 IdMapper 归一化（槽位号 → 虚拟号）。
+     * 早期版本在 ws 模式下直接比 openid 导致「配了监听列表的用户一条
+     * 消息都收不到」（真机前事故），归一化落地后此坑已消除；
+     * 新增 ID 形态时必须先归一化再进本判定。
      */
     private boolean shouldAcceptGroupMessage(String groupId) {
         List<String> listen = config.getIdList("connector.QQ.permissions.group_ids");
@@ -428,34 +427,8 @@ public class KeleServerLinkMod {
         if (listen.isEmpty() && admin.isEmpty()) {
             return true; // 未配置 → 不做过滤
         }
-        if (listen.contains(groupId) || admin.contains(groupId)) {
-            return true;
-        }
-        if ("ws".equals(mode) && !groupId.isEmpty() && !isNumeric(groupId)) {
-            // ws 模式收到 openid，而配置列表没命中 —— 判断配置形态：
-            // 若配置里全是纯数字（号槽位），id_map 未接入，不能锁死
-            boolean configAllNumeric = true;
-            for (String id : listen) {
-                if (!isNumeric(id)) {
-                    configAllNumeric = false;
-                    break;
-                }
-            }
-            if (configAllNumeric) {
-                if (wsSlotFilterWarned.compareAndSet(false, true)) {
-                    LOGGER.warn("[Kele] ws 模式：配置里的监听群号尚无法与 openid 对应"
-                            + "（虚拟号映射未接入），暂放行所有群消息；"
-                            + "如需过滤请把群 openid 原文填进 group_ids");
-                }
-                return true;
-            }
-        }
-        return false;
+        return listen.contains(groupId) || admin.contains(groupId);
     }
-
-    /** ws 模式「号槽位无法匹配 openid」只警告一次（AtomicBoolean）。 */
-    private final java.util.concurrent.atomic.AtomicBoolean wsSlotFilterWarned =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /** 是否为纯数字串。 */
     private static boolean isNumeric(String s) {
