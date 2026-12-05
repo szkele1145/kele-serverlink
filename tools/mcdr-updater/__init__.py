@@ -1,0 +1,249 @@
+# -*- coding: utf-8 -*-
+"""kele's Mod Updater —— 开服前把最新版 mod 换进 mods/。
+
+设计要点（都是踩过的坑）：
+1. **只在服务端启动前替换**（on_server_start_pre）：服务器运行时 mods/ 里的
+   jar 是加载状态，替换会导致类加载混乱/下次启动崩溃。
+2. 网络失败绝不阻塞开服：任何异常都只记日志，继续用现有 jar。
+3. 保留旧版备份（mods/.backup/），出问题能一键回退。
+4. 只认 NeoForge 1.21.1 的资产（文件名模式匹配），Fabric 版不会被误拉。
+"""
+
+import json
+import os
+import re
+import shutil
+import urllib.error
+import urllib.request
+
+from mcdreforged.api.all import *
+
+# --------------------------------------------------------------------------- #
+# 默认配置
+# --------------------------------------------------------------------------- #
+DEFAULT_CONFIG = {
+    "repo": "szkele1145/kele-serverlink",
+    "asset_pattern": r"keleserverlink-.*-neoforge-.*\.jar",
+    "mods_dir": "mods",
+    "auto_update_on_start": True,
+    "include_prerelease": False,
+    "keep_backup": True,
+    "github_token": "",
+    "timeout_seconds": 30,
+}
+
+
+def _config_path(server: PluginServerInterface):
+    return server.get_data_folder().joinpath("config.json")
+
+
+def load_config(server: PluginServerInterface) -> dict:
+    path = _config_path(server)
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        if path.is_file():
+            with open(path, "r", encoding="utf-8") as f:
+                cfg.update(json.load(f))
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        server.logger.warning(f"[Updater] 读取配置失败，使用默认值: {e}")
+    return cfg
+
+
+# --------------------------------------------------------------------------- #
+# GitHub API
+# --------------------------------------------------------------------------- #
+def _headers(cfg: dict) -> dict:
+    h = {"User-Agent": "kele-mod-updater", "Accept": "application/vnd.github+json"}
+    token = (cfg.get("github_token") or "").strip()
+    if token:
+        h["Authorization"] = "token " + token
+    return h
+
+
+def fetch_release(cfg: dict) -> dict:
+    """取最新的 Release（或预发布）。网络/JSON 异常向上抛，由调用方兜底。"""
+    repo = cfg["repo"]
+    if cfg.get("include_prerelease"):
+        url = f"https://api.github.com/repos/{repo}/releases?per_page=1"
+        req = urllib.request.Request(url, headers=_headers(cfg))
+        with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        if not data:
+            raise RuntimeError("仓库还没有任何 Release")
+        return data[0]
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    req = urllib.request.Request(url, headers=_headers(cfg))
+    with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def pick_asset(release: dict, pattern: str):
+    """从 assets 里挑出符合模式、且不是 sources/javadoc 的 jar。"""
+    rx = re.compile(pattern)
+    for a in release.get("assets", []):
+        name = a.get("name", "")
+        if not name.endswith(".jar"):
+            continue
+        if "sources" in name or "javadoc" in name:
+            continue
+        if rx.search(name):
+            return a
+    return None
+
+
+def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
+    """下载到临时文件，成功后再原子替换。"""
+    tmp = dest + ".part"
+    req = urllib.request.Request(url, headers={"User-Agent": "kele-mod-updater"})
+    with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r, \
+            open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    size = os.path.getsize(tmp)
+    if size < 1024:
+        os.remove(tmp)
+        raise RuntimeError(f"下载文件过小（{size} 字节），可能不是 jar")
+    os.replace(tmp, dest)
+    server.logger.info(f"[Updater] 已下载 {os.path.basename(dest)}（{size} 字节）")
+
+
+# --------------------------------------------------------------------------- #
+# 安装
+# --------------------------------------------------------------------------- #
+def installed_jars(mods_dir: str, pattern: str):
+    if not os.path.isdir(mods_dir):
+        return []
+    rx = re.compile(pattern)
+    return [os.path.join(mods_dir, n) for n in os.listdir(mods_dir)
+            if n.endswith(".jar") and rx.search(n) and "sources" not in n]
+
+
+def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str) -> str:
+    """把资产装进 mods/；返回安装后的文件名。"""
+    name = asset["name"]
+    target = os.path.join(mods_dir, name)
+
+    existing = installed_jars(mods_dir, cfg["asset_pattern"])
+    if any(os.path.basename(p) == name for p in existing):
+        return name  # 已是同版本
+
+    os.makedirs(mods_dir, exist_ok=True)
+
+    # 先下载到 mods 目录下的临时名，成功后再替换
+    download(server, cfg, asset["browser_download_url"], target + ".download")
+    os.replace(target + ".download", target)
+
+    # 备份/清理旧版
+    if cfg.get("keep_backup") and existing:
+        backup_dir = os.path.join(mods_dir, ".backup")
+        os.makedirs(backup_dir, exist_ok=True)
+        for old in existing:
+            if os.path.basename(old) == name:
+                continue
+            try:
+                shutil.move(old, os.path.join(backup_dir, os.path.basename(old)))
+                server.logger.info(f"[Updater] 旧版已备份: {os.path.basename(old)}")
+            except Exception as e:
+                server.logger.warning(f"[Updater] 备份旧版失败: {e}")
+    else:
+        for old in existing:
+            if os.path.basename(old) != name:
+                try:
+                    os.remove(old)
+                    server.logger.info(f"[Updater] 已删除旧版: {os.path.basename(old)}")
+                except Exception as e:
+                    server.logger.warning(f"[Updater] 删除旧版失败: {e}")
+
+    return name
+
+
+def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> None:
+    """检查并（可选）安装更新。所有异常都在这里兜住，绝不影响开服。"""
+    mods_dir = os.path.join(server.get_mcdr_config().get("working_directory", "."),
+                            cfg["mods_dir"])
+    # working_directory 通常是服务端目录；退化处理
+    if not os.path.isdir(mods_dir):
+        mods_dir = os.path.join(str(server.get_mcdr_config().get("working_directory", ".")),
+                                cfg["mods_dir"])
+    try:
+        release = fetch_release(cfg)
+        tag = release.get("tag_name", "?")
+        asset = pick_asset(release, cfg["asset_pattern"])
+        if asset is None:
+            server.logger.warning(
+                f"[Updater] Release {tag} 里没有匹配 {cfg['asset_pattern']} 的组件")
+            return
+
+        name = asset["name"]
+        existing = installed_jars(mods_dir, cfg["asset_pattern"])
+        already = any(os.path.basename(p) == name for p in existing)
+        if already:
+            server.logger.info(f"[Updater] 已是最新（{name}, {tag}）")
+            return
+
+        server.logger.info(f"[Updater] 发现新版本 {tag} → {name}")
+        if not auto:
+            return
+        installed = install(server, cfg, asset, mods_dir)
+        server.logger.info(f"[Updater] 安装完成: {installed}")
+    except urllib.error.HTTPError as e:
+        server.logger.warning(f"[Updater] GitHub API 失败: HTTP {e.code}（可能是限流，可填 github_token）")
+    except Exception as e:
+        server.logger.warning(f"[Updater] 检查更新失败（不影响开服）: {e}")
+
+
+# --------------------------------------------------------------------------- #
+# MCDR 入口
+# --------------------------------------------------------------------------- #
+def on_load(server: PluginServerInterface, prev_module):
+    cfg = load_config(server)
+    server.logger.info(f"[Updater] 已加载，仓库={cfg['repo']}，自动更新={cfg['auto_update_on_start']}")
+
+    def show_help(src):
+        src.reply(
+            "§6kele's Mod Updater§r\n"
+            "§7!!klsl check§r  检查最新版本\n"
+            "§7!!klsl update§r 立即下载并安装（需重启服务器生效）\n"
+            "§7!!klsl status§r 当前安装与配置状态"
+        )
+
+    def do_status(src):
+        cfg2 = load_config(server)
+        mods_dir = os.path.join(str(server.get_mcdr_config().get("working_directory", ".")),
+                                cfg2["mods_dir"])
+        jars = installed_jars(mods_dir, cfg2["asset_pattern"])
+        lines = [f"§7仓库：§f{cfg2['repo']}",
+                 f"§7mods 目录：§f{mods_dir}",
+                 f"§7自动更新：§f{'开' if cfg2['auto_update_on_start'] else '关'}"]
+        if jars:
+            for j in jars:
+                lines.append(f"§7已安装：§f{os.path.basename(j)}")
+        else:
+            lines.append("§7已安装：§c无")
+        src.reply("\n".join(lines))
+
+    def cmd_check(src):
+        check_and_update(server, load_config(server), auto=False)
+        src.reply("§a检查完成（详见控制台日志）")
+
+    def cmd_update(src):
+        src.reply("§e开始下载最新版本…")
+        check_and_update(server, load_config(server), auto=True)
+        src.reply("§a完成，§l重启服务器§r§a后生效")
+
+    root = Literal("!!klsl").runs(show_help)
+    root.then(Literal("check").runs(cmd_check))
+    root.then(Literal("update").runs(cmd_update))
+    root.then(Literal("status").runs(do_status))
+    server.register_command(root)
+
+
+def on_server_start_pre(server: PluginServerInterface):
+    """服务端启动**前**检查并替换 —— 此刻 mods/ 还没被加载，替换安全。"""
+    cfg = load_config(server)
+    if not cfg.get("auto_update_on_start"):
+        return
+    check_and_update(server, cfg, auto=True)
