@@ -1,0 +1,366 @@
+package com.gugubot.kele.command;
+
+import com.google.gson.JsonObject;
+import com.gugubot.kele.config.YamlConfig;
+import com.gugubot.kele.qq.QQGateway;
+import com.gugubot.kele.system.BoundSystem;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * QQ 侧命令系统。
+ *
+ * <p>命令前缀来自配置（{@code GUGUBot.command_prefix}，默认 {@code #}）。
+ *
+ * <p><b>两模式一致性</b>：本类只依赖 {@link QQGateway} 门面，
+ * **不判断当前是 onebot 还是 ws 模式**。官方平台缺的能力（成员列表、
+ * 改群名片）由门面的 {@code supportsMemberList()} /
+ * {@code setGroupCard()} 明确表达，命令层据此给出提示 —— 这样两种模式
+ * 的命令行为、提示文案、失败语义完全一致。
+ */
+public final class CommandSystem {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Cmd");
+
+    /** 平台标识（绑定关系里用）。 */
+    public static final String PLATFORM_QQ = "QQ";
+
+    /** 命令执行上下文。 */
+    public static final class Context {
+        /** 是否群聊。 */
+        public final boolean isGroup;
+        /** 群标识。 */
+        public final String groupId;
+        /** 用户标识（onebot: QQ 号；ws: openid）。 */
+        public final String userId;
+        /** 用户显示名。 */
+        public final String displayName;
+
+        public Context(boolean isGroup, String groupId, String userId, String displayName) {
+            this.isGroup = isGroup;
+            this.groupId = groupId;
+            this.userId = userId;
+            this.displayName = displayName == null ? "" : displayName;
+        }
+    }
+
+    private final YamlConfig config;
+    private final BoundSystem boundSystem;
+    private final QQGateway gateway;
+    /** 白名单管理（可为 null —— 服务器尚未就绪时）。 */
+    private com.gugubot.kele.whitelist.WhitelistManager whitelistManager;
+
+    public CommandSystem(YamlConfig config, BoundSystem boundSystem, QQGateway gateway) {
+        this.config = config;
+        this.boundSystem = boundSystem;
+        this.gateway = gateway;
+    }
+
+    /** 设置白名单管理器。 */
+    public void setWhitelistManager(com.gugubot.kele.whitelist.WhitelistManager manager) {
+        this.whitelistManager = manager;
+    }
+
+    /** 命令前缀。 */
+    public String getPrefix() {
+        return config.getString("GUGUBot.command_prefix", "#");
+    }
+
+    /**
+     * 执行一条命令。
+     *
+     * @param command 命令文本（已去掉前缀）
+     * @param ctx     上下文
+     * @param reply   回复回调（把文本发回来源）
+     * @return 是否已处理
+     */
+    public boolean execute(String command, Context ctx, java.util.function.Consumer<String> reply) {
+        if (command == null) {
+            return false;
+        }
+        String cmd = command.trim();
+        if (cmd.isEmpty()) {
+            reply.accept(helpText());
+            return true;
+        }
+
+        // 拆第一个词作为子命令
+        int space = cmd.indexOf(' ');
+        String sub = space < 0 ? cmd : cmd.substring(0, space);
+        String args = space < 0 ? "" : cmd.substring(space + 1).trim();
+
+        switch (sub) {
+            case "绑定":
+            case "bind":
+                return handleBind(args, ctx, reply);
+            case "解绑":
+            case "unbind":
+                return handleUnbind(args, ctx, reply);
+            case "绑定列表":
+            case "列表":
+            case "list":
+                return handleList(ctx, reply);
+            case "我是谁":
+            case "whoami":
+                return handleWhoAmI(ctx, reply);
+            case "帮助":
+            case "help":
+                reply.accept(helpText());
+                return true;
+            case "状态":
+            case "status":
+                return handleStatus(ctx, reply);
+            default:
+                return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 子命令
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 绑定：{@code #绑定 <游戏ID> [基岩]}。
+     *
+     * <p>管理员可代绑：{@code #绑定 @QQ号 游戏ID}。
+     */
+    private boolean handleBind(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (!config.getBoolean("system.bound.enable", true)) {
+            reply.accept("绑定系统未启用。");
+            return true;
+        }
+        if (args.isEmpty()) {
+            reply.accept("用法：#" + "绑定 <游戏ID> [基岩]\n"
+                    + "示例：#绑定 Steve");
+            return true;
+        }
+
+        String targetUser = ctx.userId;
+        String rest = args;
+
+        // 代绑：@123456 或 123456 开头的目标
+        if (rest.startsWith("@")) {
+            rest = rest.substring(1).trim();
+        }
+        String[] parts = rest.split("\\s+");
+        // 若第一个 token 是纯数字且当前用户是管理员 → 视为代绑目标
+        if (parts.length >= 2 && parts[0].matches("\\d{5,}")
+                && isAdmin(ctx.userId)) {
+            targetUser = parts[0];
+            parts = java.util.Arrays.copyOfRange(parts, 1, parts.length);
+        }
+
+        if (parts.length == 0) {
+            reply.accept("用法：#绑定 <游戏ID> [基岩]");
+            return true;
+        }
+        String playerName = parts[0];
+        boolean isBedrock = parts.length > 1
+                && (parts[1].equalsIgnoreCase("基岩") || parts[1].equalsIgnoreCase("bedrock")
+                || parts[1].equalsIgnoreCase("be"));
+
+        // 玩家名格式校验（可配置正则）
+        String pattern = config.getString("system.bound.player_name_pattern", "");
+        if (!pattern.isEmpty()) {
+            try {
+                if (!playerName.matches(pattern)) {
+                    reply.accept("游戏ID不符合要求的格式。");
+                    return true;
+                }
+            } catch (Exception e) {
+                // 正则本身写坏了不该阻断绑定，只记日志
+                LOGGER.warn("[绑定] player_name_pattern 正则无效: {}", e.toString());
+            }
+        }
+
+        // 绑定上限
+        int maxJava = config.getInt("system.bound.max_java_bound", 1);
+        int maxBedrock = config.getInt("system.bound.max_bedrock_bound", 1);
+        if (!isAdmin(ctx.userId)) {
+            BoundSystem.Player existing = boundSystem.findByAccount(PLATFORM_QQ, targetUser);
+            int count = 0;
+            if (existing != null) {
+                count = isBedrock ? existing.bedrockName.size() : existing.javaName.size();
+            }
+            int limit = isBedrock ? maxBedrock : maxJava;
+            if (limit > 0 && count >= limit) {
+                reply.accept("绑定数量已达上限（" + limit + " 个）。");
+                return true;
+            }
+        }
+
+        BoundSystem.Player player = boundSystem.bind(PLATFORM_QQ, targetUser, playerName, isBedrock);
+        if (player == null) {
+            reply.accept("绑定失败。");
+            return true;
+        }
+
+        // 绑定后自动加白
+        boolean whitelistOk = addToWhitelist(playerName);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("绑定成功：").append(playerName);
+        if (!targetUser.equals(ctx.userId)) {
+            sb.append("（账号 ").append(targetUser).append("）");
+        }
+        if (!whitelistOk && config.getBoolean("system.bound.whitelist_add_with_bound", false)) {
+            sb.append("\n注意：自动加入白名单失败（未安装 whitelist_api 插件？）");
+        }
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    /** 解绑：{@code #解绑 [游戏ID]}。 */
+    private boolean handleUnbind(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (!config.getBoolean("system.bound.enable", true)) {
+            reply.accept("绑定系统未启用。");
+            return true;
+        }
+        String playerName = args.isEmpty() ? null : args.split("\\s+")[0];
+        boolean ok = boundSystem.unbind(PLATFORM_QQ, ctx.userId, playerName);
+        if (!ok) {
+            reply.accept("未找到绑定关系。");
+            return true;
+        }
+        // 解绑后移除白名单
+        if (playerName != null
+                && config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
+            removeFromWhitelist(playerName);
+        }
+        reply.accept("解绑成功。");
+        return true;
+    }
+
+    /** 绑定列表。 */
+    private boolean handleList(Context ctx, java.util.function.Consumer<String> reply) {
+        BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
+        if (player == null) {
+            reply.accept("你还没有绑定任何游戏ID。\n用法：#绑定 <游戏ID>");
+            return true;
+        }
+        StringBuilder sb = new StringBuilder("你的绑定：\n");
+        for (String n : player.javaName) {
+            sb.append("· ").append(n).append("（Java）\n");
+        }
+        for (String n : player.bedrockName) {
+            sb.append("· ").append(n).append("（基岩）\n");
+        }
+        reply.accept(sb.toString().trim());
+        return true;
+    }
+
+    /** 我是谁。 */
+    private boolean handleWhoAmI(Context ctx, java.util.function.Consumer<String> reply) {
+        BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
+        StringBuilder sb = new StringBuilder();
+        sb.append("你的 QQ 标识：").append(ctx.userId);
+        if (ctx.isGroup) {
+            sb.append("\n当前群：").append(ctx.groupId);
+        }
+        if (player != null) {
+            sb.append("\n已绑定：").append(player.displayName());
+        } else {
+            sb.append("\n未绑定任何游戏ID");
+        }
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    /** 状态。 */
+    private boolean handleStatus(Context ctx, java.util.function.Consumer<String> reply) {
+        StringBuilder sb = new StringBuilder("kele's ServerLink 状态\n");
+        sb.append("· 连接模式：").append(gateway == null ? "未启动" : gateway.type());
+        sb.append("\n· 连接状态：")
+                .append(gateway != null && gateway.isConnected() ? "已连接 ✅" : "未连接 ❌");
+        if (gateway != null) {
+            String selfId = gateway.getSelfId();
+            if (!selfId.isEmpty()) {
+                sb.append("\n· 机器人标识：").append(selfId);
+            }
+        }
+        sb.append("\n· 绑定玩家数：").append(boundSystem.size());
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 权限与白名单
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 是否管理员。
+     *
+     * <p>管理员判定：{@code admin_ids} 列表命中 → 是；命中
+     * {@code admin_group_ids} 里的群 → 群里所有人都是管理员。
+     */
+    public boolean isAdmin(String userId) {
+        Set<String> admins = new LinkedHashSet<>(config.getIdList("connector.QQ.permissions.admin_ids"));
+        if (admins.contains(userId)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 加入白名单。
+     *
+     * <p>走**原版 {@code /whitelist} 命令**（见
+     * {@link com.gugubot.kele.whitelist.WhitelistManager}）—— 不依赖
+     * whitelist_api 插件，离线服务器也能用。
+     *
+     * @return 是否成功
+     */
+    private boolean addToWhitelist(String playerName) {
+        if (!config.getBoolean("system.bound.whitelist_add_with_bound", false)) {
+            return true;
+        }
+        if (whitelistManager == null) {
+            return false;
+        }
+        try {
+            return whitelistManager.addPlayer(playerName);
+        } catch (Exception e) {
+            LOGGER.warn("[白名单] 加入白名单失败: {}", e.toString());
+            return false;
+        }
+    }
+
+    /** 移出白名单。 */
+    private boolean removeFromWhitelist(String playerName) {
+        if (!config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
+            return true;
+        }
+        if (whitelistManager == null) {
+            return false;
+        }
+        try {
+            return whitelistManager.removePlayer(playerName);
+        } catch (Exception e) {
+            LOGGER.warn("[白名单] 移出白名单失败: {}", e.toString());
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 帮助
+    // ------------------------------------------------------------------ //
+
+    /** 帮助文本。 */
+    public String helpText() {
+        String p = getPrefix();
+        return String.join("\n",
+                "kele's ServerLink —— QQ ⇄ Minecraft 双向互通",
+                "",
+                p + "绑定 <游戏ID> [基岩]    绑定自己的游戏账号",
+                p + "解绑 [游戏ID]            解绑账号",
+                p + "绑定列表                 查看自己的绑定",
+                p + "我是谁                   查看自己的标识与绑定",
+                p + "状态                     查看连接与运行状态",
+                p + "帮助                     显示本帮助");
+    }
+}

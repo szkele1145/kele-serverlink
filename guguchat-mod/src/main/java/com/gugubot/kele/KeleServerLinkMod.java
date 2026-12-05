@@ -3,6 +3,7 @@ package com.gugubot.kele;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.gugubot.kele.config.YamlConfig;
+import com.gugubot.kele.command.CommandSystem;
 import com.gugubot.kele.mc.ChatInjector;
 import com.gugubot.kele.onebot.OneBotClient;
 import com.gugubot.kele.onebot.Segment;
@@ -11,6 +12,7 @@ import com.gugubot.kele.qq.QQGateway;
 import com.gugubot.kele.qq.WsGateway;
 import com.gugubot.kele.system.BoundSystem;
 import com.gugubot.kele.util.ColorCodes;
+import com.gugubot.kele.whitelist.WhitelistManager;
 import com.gugubot.kele.ws.QQOfficialClient;
 import com.gugubot.kele.ws.QQOfficialWSClient;
 import com.gugubot.kele.ws.QQReplyPool;
@@ -58,6 +60,10 @@ public class KeleServerLinkMod {
     private YamlConfig config;
     /** 绑定系统。 */
     private BoundSystem boundSystem;
+    /** 命令系统。 */
+    private CommandSystem commandSystem;
+    /** 白名单管理。 */
+    private WhitelistManager whitelistManager;
 
     /** onebot 模式客户端。 */
     private OneBotClient oneBotClient;
@@ -130,6 +136,7 @@ public class KeleServerLinkMod {
         Path dataDir = server.getServerDirectory().resolve("config").resolve("keleserverlink");
         boundSystem = new BoundSystem(dataDir.resolve("players.json"));
         boundSystem.load();
+        whitelistManager = new WhitelistManager(server);
     }
 
     /** 按配置启动连接器。 */
@@ -139,6 +146,11 @@ public class KeleServerLinkMod {
             startWsMode();
         } else {
             startOneBotMode();
+        }
+        // 命令系统依赖网关 —— 网关建好后再建，两种模式的命令行为一致
+        commandSystem = new CommandSystem(config, boundSystem, gateway);
+        if (whitelistManager != null) {
+            commandSystem.setWhitelistManager(whitelistManager);
         }
     }
 
@@ -389,13 +401,45 @@ public class KeleServerLinkMod {
         // 群内命令 → 交给命令系统
         String commandPrefix = config.getString("GUGUBot.command_prefix", "#");
         if (plain.startsWith(commandPrefix)) {
-            handleCommand(isGroup, groupId, userId, plain.substring(commandPrefix.length()).trim());
+            handleCommand(isGroup, groupId, userId, displayName,
+                    plain.substring(commandPrefix.length()).trim());
         }
     }
 
-    /** 处理命令（占位：后续补全各系统）。 */
-    private void handleCommand(boolean isGroup, String groupId, String userId, String command) {
-        // TODO: 绑定 / 解绑 / 列表 / 帮助 / 状态
+    /**
+     * 处理 QQ 侧命令。
+     *
+     * <p>回复走**原路返回**（群里回群、私聊回私聊）—— 与旧插件行为一致。
+     */
+    private void handleCommand(boolean isGroup, String groupId, String userId,
+                               String displayName, String command) {
+        if (commandSystem == null || gateway == null) {
+            return;
+        }
+        CommandSystem.Context ctx = new CommandSystem.Context(isGroup, groupId, userId, displayName);
+        commandSystem.execute(command, ctx, text -> replyTo(ctx, text));
+    }
+
+    /**
+     * 把文本回复到命令来源。
+     *
+     * <p>群消息回群、私聊回私聊 —— 与来源一致，避免群里的命令被回私信。
+     */
+    private void replyTo(CommandSystem.Context ctx, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        List<Segment> segs = new ArrayList<>();
+        segs.add(Segment.text(text));
+        try {
+            if (ctx.isGroup) {
+                gateway.sendGroupMessage(ctx.groupId, segs);
+            } else {
+                gateway.sendPrivateMessage(ctx.userId, segs);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("[Kele] 回复失败: {}", e.toString());
+        }
     }
 
     // ------------------------------------------------------------------ //
