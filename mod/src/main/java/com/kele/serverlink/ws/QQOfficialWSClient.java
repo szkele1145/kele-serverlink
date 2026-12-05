@@ -68,9 +68,25 @@ public final class QQOfficialWSClient {
     private final ReadyListener readyListener;
     private final QQReplyPool replyPool;
 
+    /**
+     * 连接/重连调度器（**单线程**）。
+     *
+     * <p>注意：{@code runForever()} 是无限循环并长期占用这条线程 —— 所以
+     * 心跳**绝不能**用这个调度器，否则 {@code scheduleAtFixedRate} 永远
+     * 排不到执行机会（这就是「Hello/Identify 正常、但 41 秒后没有心跳、
+     * 60 秒被服务端 1006 踢掉」的根因）。
+     */
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "KeleServerLink-QQWS-Sched");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** 心跳专用调度器（独立线程，避免被 runForever 饿死）。 */
+    private final ScheduledExecutorService heartbeatScheduler =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-QQWS-Heartbeat");
                 t.setDaemon(true);
                 return t;
             });
@@ -167,6 +183,7 @@ public final class QQOfficialWSClient {
         if (dispatchExecutor != null) {
             dispatchExecutor.shutdownNow();
         }
+        heartbeatScheduler.shutdownNow();
         WebSocket ws = socketHolder.getAndSet(null);
         if (ws != null) {
             try {
@@ -314,6 +331,11 @@ public final class QQOfficialWSClient {
 
         int op = data.has("op") && data.get("op").isJsonPrimitive()
                 ? data.get("op").getAsInt() : -1;
+        // 诊断：官方 WS 每一帧都记（定位握手/心跳问题必需）
+        String frameType = data.has("t") && !data.get("t").isJsonNull()
+                ? data.get("t").getAsString() : "";
+        LOGGER.info("[QQ官方] 收到帧 op={} t={} seq={}", op, frameType,
+                data.has("s") && !data.get("s").isJsonNull() ? data.get("s") : "-");
 
         if (op == QQProtocol.OP_HELLO) {
             double rawInterval = 30.0;
@@ -361,6 +383,7 @@ public final class QQOfficialWSClient {
             }
         } else if (op == QQProtocol.OP_HEARTBEAT_ACK) {
             hbAckMiss.set(0);
+            LOGGER.info("[QQ官方] 心跳 ACK");
             LOGGER.debug("[QQ官方] 心跳 ACK");
         } else if (op == QQProtocol.OP_RECONNECT) {
             LOGGER.warn("[QQ官方] 服务端要求重连（op:7）");
@@ -596,7 +619,7 @@ public final class QQOfficialWSClient {
         }
 
         long intervalMillis = (long) (heartbeatInterval * 1000);
-        heartbeatTask = scheduler.scheduleAtFixedRate(() -> {
+        heartbeatTask = heartbeatScheduler.scheduleAtFixedRate(() -> {
             if (stopping.get() || gen != heartbeatGeneration.get()) {
                 return;
             }
@@ -614,6 +637,7 @@ public final class QQOfficialWSClient {
                 payload.addProperty("d", lastSeq);
             }
             boolean ok = sendJson(payload);
+            LOGGER.info("[QQ官方] 心跳发送 seq={} ok={}", lastSeq, ok);
             if (!ok) {
                 LOGGER.warn("[QQ官方] 心跳发送失败，连接可能已断开");
             }

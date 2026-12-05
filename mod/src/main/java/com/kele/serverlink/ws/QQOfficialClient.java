@@ -27,7 +27,17 @@ import java.time.Duration;
  */
 public final class QQOfficialClient {
 
-    private static final String API_BASE = "https://api.sgroup.qq.com";
+    /** 生产环境 API 域名。 */
+    public static final String API_BASE_PROD = "https://api.sgroup.qq.com";
+    /**
+     * 沙箱环境 API 域名。
+     *
+     * <p><b>未发布的机器人只能用这个</b>：官方后台「开发设置 → 沙箱配置」里
+     * 指定测试群后，只有沙箱域名才会推送事件、才允许发消息。用生产域名
+     * 的典型现象就是：token 能拿到、WS 能连、但收不到事件、60 秒被踢
+     * （群里 @ 机器人还会提示「服务异常」）。
+     */
+    public static final String API_BASE_SANDBOX = "https://sandbox.api.sgroup.qq.com";
 
     /** 纯文本（content 字段）。 */
     public static final int MSG_TYPE_TEXT = 0;
@@ -48,14 +58,29 @@ public final class QQOfficialClient {
     private final QQReplyPool replyPool;
     private final HttpClient http;
     private final int timeoutSeconds;
+    /** API 域名（生产 / 沙箱）。 */
+    private final String apiBase;
 
     public QQOfficialClient(QQTokenManager tokenManager, QQReplyPool replyPool) {
-        this(tokenManager, replyPool, 15);
+        this(tokenManager, replyPool, API_BASE_PROD, 15);
     }
 
     public QQOfficialClient(QQTokenManager tokenManager, QQReplyPool replyPool, int timeoutSeconds) {
+        this(tokenManager, replyPool, API_BASE_PROD, timeoutSeconds);
+    }
+
+    /**
+     * @param apiBase {@link #API_BASE_PROD} 或 {@link #API_BASE_SANDBOX}
+     */
+    public QQOfficialClient(QQTokenManager tokenManager, QQReplyPool replyPool, String apiBase) {
+        this(tokenManager, replyPool, apiBase, 15);
+    }
+
+    public QQOfficialClient(QQTokenManager tokenManager, QQReplyPool replyPool,
+                            String apiBase, int timeoutSeconds) {
         this.tokenManager = tokenManager;
         this.replyPool = replyPool;
+        this.apiBase = apiBase == null || apiBase.isEmpty() ? API_BASE_PROD : apiBase;
         this.timeoutSeconds = timeoutSeconds;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(timeoutSeconds))
@@ -112,7 +137,7 @@ public final class QQOfficialClient {
                 payload == null ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofString(payload.toString());
         HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(API_BASE + path))
+                .uri(URI.create(apiBase + path))
                 .timeout(Duration.ofSeconds(timeoutSeconds))
                 .header("Content-Type", "application/json")
                 .header("Authorization", auth)
