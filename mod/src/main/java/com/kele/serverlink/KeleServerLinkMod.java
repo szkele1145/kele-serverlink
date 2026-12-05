@@ -17,6 +17,9 @@ import com.kele.serverlink.system.BoundSystem;
 import com.kele.serverlink.system.KeyWordSystem;
 import com.kele.serverlink.system.TodoSystem;
 import com.kele.serverlink.util.ColorCodes;
+import com.kele.serverlink.vote.VoteSystem;
+import com.kele.serverlink.system.Announcer;
+import com.kele.serverlink.system.PlayerStats;
 import com.kele.serverlink.whitelist.WhitelistManager;
 import com.kele.serverlink.ws.QQOfficialAPIError;
 import com.kele.serverlink.ws.IdMapper;
@@ -110,6 +113,17 @@ public class KeleServerLinkMod {
     /** 当前模式（onebot / ws）。 */
     private String mode = "onebot";
 
+    /** 投票系统（关键词驱动 + 命令查看；结算由调度任务每秒推进）。 */
+    private VoteSystem voteSystem;
+    /** 定时广播 + 卡顿告警（共用同一秒级调度）。 */
+    private Announcer announcer;
+    /** 玩家统计（在线时长 / 发言 / 死亡）。 */
+    private PlayerStats playerStats;
+    /** 在线开始时间（登出时结算时长）。 */
+    private final java.util.Map<String, Long> loginTimes = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 投票结算调度（1 秒一次）。 */
+    private java.util.concurrent.ScheduledExecutorService voteScheduler;
+
     public KeleServerLinkMod(IEventBus modBus) {
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this::onServerStarted);
@@ -137,6 +151,7 @@ public class KeleServerLinkMod {
             initConfig(server);
             initBound(server);
             startConnector();
+            initVote();
         } catch (Exception e) {
             LOGGER.error("[Kele] 初始化失败: {}", e.toString(), e);
         }
@@ -157,8 +172,69 @@ public class KeleServerLinkMod {
                 LOGGER.warn("[Kele] 关机通知发送失败: {}", e.toString());
             }
         }
+        stopVoteScheduler();
         stopConnector();
         ChatInjector.setServer(null);
+    }
+
+    /**
+     * 初始化投票系统并启动结算调度。
+     *
+     * <p>结算每秒一次：检查超时 / 提前通过 / 已不可能通过，终结时把结果
+     * 播报到转发群。投票状态本身在 {@link com.kele.serverlink.vote.Vote}
+     * 内部加锁，调度线程与 QQ 事件线程并发安全。
+     */
+    private void initVote() {
+        voteSystem = new VoteSystem(config, boundSystem, () -> serverInstance);
+        // 关服动作：先广播再延迟关服（延迟 5s 让 QQ 消息发出去、玩家看到提示）
+        voteSystem.setShutdownAction(() -> {
+            broadcastNotice("【投票通过】服务器将在 5 秒后关闭。");
+            try {
+                serverInstance.execute(() -> {
+                    // 再等 5 秒：QQ 发送是异步的，立即 halt 可能丢消息
+                    java.util.concurrent.CompletableFuture.delayedExecutor(5, java.util.concurrent.TimeUnit.SECONDS)
+                            .execute(() -> serverInstance.halt(false));
+                });
+            } catch (Exception e) {
+                LOGGER.error("[投票] 关服动作失败: {}", e.toString());
+            }
+        });
+        if (commandSystem != null) {
+            commandSystem.setVoteSystem(voteSystem);
+        }
+        stopVoteScheduler();
+        voteScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "KeleServerLink-Vote");
+            t.setDaemon(true);
+            return t;
+        });
+        voteScheduler.scheduleWithFixedDelay(() -> {
+            try {
+                for (String msg : voteSystem.tick()) {
+                    broadcastNotice(msg);
+                }
+            } catch (Exception e) {
+                LOGGER.error("[投票] 结算异常: {}", e.toString());
+            }
+            try {
+                if (announcer != null) {
+                    announcer.tick();
+                }
+            } catch (Exception e) {
+                LOGGER.error("[广播/告警] 推进异常: {}", e.toString());
+            }
+        }, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
+        // 定时广播 + 卡顿告警：与投票共用这条秒级调度（少开线程）
+        announcer = new Announcer(config, () -> serverInstance, this::sendToGroup);
+        LOGGER.info("[Kele] 投票系统已初始化");
+    }
+
+    /** 停止投票结算调度。 */
+    private void stopVoteScheduler() {
+        if (voteScheduler != null) {
+            voteScheduler.shutdownNow();
+            voteScheduler = null;
+        }
     }
 
     /** 初始化配置。 */
@@ -212,6 +288,9 @@ public class KeleServerLinkMod {
 
         todoSystem = new TodoSystem(dataDir.resolve("todos.json"));
         todoSystem.load();
+
+        playerStats = new PlayerStats(dataDir.resolve("stats.json"));
+        playerStats.load();
 
         commandExecutor = new CommandExecutor(server);
         gameEventBroadcaster = new GameEventBroadcaster(config, this::broadcastNotice);
@@ -321,12 +400,18 @@ public class KeleServerLinkMod {
         if (idMapper != null) {
             commandSystem.setIdMapper(idMapper);
         }
+        if (voteSystem != null) {
+            commandSystem.setVoteSystem(voteSystem);
+        }
+        if (playerStats != null) {
+            commandSystem.setPlayerStats(playerStats);
+        }
         // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
         // 等系统对象保持 —— 数据都在同一个实例里）
         commandSystem.setReloadRunnable(this::reloadAll);
     }
 
-    /** 热重载全部：配置 → 连接器。 */
+    /** 热重载全部：配置 → 连接器 → 投票系统。 */
     private void reloadAll() {
         try {
             config.reload();
@@ -337,6 +422,14 @@ public class KeleServerLinkMod {
         String previousMode = mode;
         mode = normalizeMode(config.getString("connector.QQ.connection.type", "onebot"));
         startConnector(previousMode);
+        // 投票：重读关键词与类型；**进行中的投票保留**（改配置不该让
+        // 正在表决的票消失）
+        if (voteSystem != null) {
+            voteSystem.reload();
+        }
+        if (announcer != null) {
+            announcer.reload();
+        }
         LOGGER.info("[Kele] 配置已热重载（连接方式={}）", mode);
     }
 
@@ -467,11 +560,48 @@ public class KeleServerLinkMod {
     // QQ 事件入口
     // ------------------------------------------------------------------ //
 
+    /**
+     * OneBot notice 事件（目前处理群消息撤回）。
+     *
+     * <p>撤回事件字段：{@code notice_type=group_recall}、{@code group_id}、
+     * {@code user_id}（撤回者）、{@code operator_id}、{@code message_id}。
+     * 协议**不带原消息内容**，所以只能提示有人撤回。
+     */
+    private void handleOneBotNotice(JsonObject raw) {
+        if (!config.getBoolean("connector.QQ.others.recall_notice", true)) {
+            return;
+        }
+        String noticeType = str(raw, "notice_type", "");
+        if (!"group_recall".equals(noticeType)) {
+            return;
+        }
+        String groupId = str(raw, "group_id", "");
+        if (!shouldAcceptGroupMessage(groupId)) {
+            return;
+        }
+        if (!config.getBoolean("connector.minecraft.enable", true)
+                || !config.getBoolean("connector.minecraft.native_chat.enable", true)) {
+            return;
+        }
+        String userId = str(raw, "user_id", "");
+        String who = userId.isEmpty() ? "群成员" : ("QQ " + userId);
+        ChatInjector.inject(ChatInjector.buildComponent(
+                groupId, false, "系统", who + " 撤回了一条消息", ""));
+    }
+
     /** onebot 模式事件。 */
     private void onOneBotEvent(String postType, String eventType, JsonObject raw) {
         // 自己发出的消息（部分 OneBot 实现会上报 message_sent）→ 必须忽略，
         // 否则 QQ→MC→QQ→MC… 回声死循环。
         if ("message_sent".equals(postType)) {
+            return;
+        }
+        // 群消息撤回（notice/group_recall）：注入 MC 提示。
+        // OneBot 撤回事件只带 message_id，不含原文 —— 所以只能提示
+        // 「有人撤回了一条消息」，无法回显内容（协议限制，非实现取舍）。
+        // 官方 ws 模式没有撤回事件，该能力仅 onebot 模式可用。
+        if ("notice".equals(postType)) {
+            handleOneBotNotice(raw);
             return;
         }
         if (!"message".equals(postType)) {
@@ -722,6 +852,25 @@ public class KeleServerLinkMod {
             return;
         }
 
+        // ---- 投票关键词（群内发起 / 表决 / 弃票）----
+        // 位置在命令之后、注入之前：投票是「群内集体动作」，命中后自己
+        // 回复结果，**不进游戏聊天框**（否则全服看到一串「同意」「反对」
+        // 却不知在投什么）。原版同样在此处截断。
+        if (voteSystem != null) {
+            boolean adminForVote = commandSystem != null
+                    && commandSystem.isAdmin(userId, isGroup ? groupId : null);
+            String voteReply = voteSystem.handleKeyword(
+                    isGroup, groupId, userId, displayName, adminForVote, plain);
+            if (voteReply != null) {
+                if (isGroup) {
+                    sendToGroup(groupId, voteReply);
+                } else {
+                    sendToUser(userId, voteReply);
+                }
+                return;
+            }
+        }
+
         // ---- 私聊不注入游戏（隐私）----
         // 私聊是对话双方的私密内容，打进全服聊天等于公开。私聊只参与
         // 命令/关键词等系统（上面已处理），不进游戏聊天框。
@@ -827,6 +976,9 @@ public class KeleServerLinkMod {
             return;
         }
         String senderName = player.getGameProfile().getName();
+        if (playerStats != null) {
+            playerStats.incMessages(senderName);
+        }
         // 消息模板（connector.QQ.chat_templates）：按权重随机选一条渲染。
         // 占位符：{display_name} = 源名称（如 Minecraft）/自定义群名，
         // {sender} = 玩家名。与旧插件模板语义一致。
@@ -962,6 +1114,10 @@ public class KeleServerLinkMod {
     /** 玩家进入。 */
     private void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         ServerPlayer player = (ServerPlayer) event.getEntity();
+        // **统计必须放在通知开关之前**：关掉进出播报不代表不记在线时长，
+        // 否则排行榜的在线时长会漏掉所有关闭播报的服务器
+        String onlineName = player.getGameProfile().getName();
+        loginTimes.put(onlineName, System.currentTimeMillis());
         if (!config.getBoolean("connector.minecraft.player_join_notice", true)) {
             return;
         }
@@ -978,6 +1134,15 @@ public class KeleServerLinkMod {
     /** 玩家离开。 */
     private void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         ServerPlayer player = (ServerPlayer) event.getEntity();
+        // 结算在线时长（同样在通知开关之前）
+        String offlineName = player.getGameProfile().getName();
+        Long startAt = loginTimes.remove(offlineName);
+        if (startAt != null && playerStats != null) {
+            long seconds = (System.currentTimeMillis() - startAt) / 1000L;
+            if (seconds > 0) {
+                playerStats.addOnlineSeconds(offlineName, seconds);
+            }
+        }
         if (!config.getBoolean("connector.minecraft.player_left_notice", true)) {
             return;
         }
@@ -1042,6 +1207,9 @@ public class KeleServerLinkMod {
             return;
         }
         String name = player.getGameProfile().getName();
+        if (playerStats != null) {
+            playerStats.incDeaths(name);
+        }
         if (isBotPlayer(name)) {
             return;
         }

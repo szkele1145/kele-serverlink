@@ -14,7 +14,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 REPO = r"F:\vibe coding工程\gugubot-qq-ws"
 
 # 1) 从 YamlConfig.defaultConfigYaml() 的字符串里提取所有键路径
-src = io.open(f"{REPO}/mod/src/main/java/com/gugubot/kele/config/YamlConfig.java",
+src = io.open(f"{REPO}/mod/src/main/java/com/kele/serverlink/config/YamlConfig.java",
               encoding="utf-8").read()
 m = re.search(r'return String\.join\("\\n",(.*?)\);', src, re.S)
 body = m.group(1) if m else ""
