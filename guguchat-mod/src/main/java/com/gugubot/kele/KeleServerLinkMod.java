@@ -6,6 +6,7 @@ import com.gugubot.kele.config.YamlConfig;
 import com.gugubot.kele.command.CommandSystem;
 import com.gugubot.kele.mc.ChatInjector;
 import com.gugubot.kele.mc.CommandExecutor;
+import com.gugubot.kele.mc.GameEventBroadcaster;
 import com.gugubot.kele.onebot.OneBotClient;
 import com.gugubot.kele.onebot.Segment;
 import com.gugubot.kele.qq.OneBotGateway;
@@ -32,6 +33,8 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.entity.player.AdvancementEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -78,6 +81,8 @@ public class KeleServerLinkMod {
     private TodoSystem todoSystem;
     /** MC 命令执行器（不需要 RCON）。 */
     private CommandExecutor commandExecutor;
+    /** MC 游戏事件播报（成就/死亡 → QQ）。 */
+    private GameEventBroadcaster gameEventBroadcaster;
     /** 服务器实例（ServerStarted 后有效）。 */
     private MinecraftServer serverInstance;
 
@@ -111,6 +116,8 @@ public class KeleServerLinkMod {
         NeoForge.EVENT_BUS.addListener(this::onServerChat);
         NeoForge.EVENT_BUS.addListener(this::onPlayerLogin);
         NeoForge.EVENT_BUS.addListener(this::onPlayerLogout);
+        NeoForge.EVENT_BUS.addListener(this::onAdvancement);
+        NeoForge.EVENT_BUS.addListener(this::onLivingDeath);
         LOGGER.info("kele's ServerLink 已加载");
     }
 
@@ -167,6 +174,19 @@ public class KeleServerLinkMod {
         todoSystem.load();
 
         commandExecutor = new CommandExecutor(server);
+        gameEventBroadcaster = new GameEventBroadcaster(config, this::broadcastNotice);
+    }
+
+    /**
+     * 播报到通知群（成就/死亡/进出共用）。
+     *
+     * <p>统一走 {@code notice_forward_groups}（留空回退 forward_group_ids
+     * 再回退 group_ids），与旧插件的播报目标语义一致。
+     */
+    private void broadcastNotice(String message) {
+        for (String groupId : noticeGroupIds()) {
+            sendToGroup(groupId, message);
+        }
     }
 
     /** 按配置启动连接器。 */
@@ -771,6 +791,33 @@ public class KeleServerLinkMod {
             }
         }
         return false;
+    }
+
+    /** 成就达成 → QQ。 */
+    private void onAdvancement(AdvancementEvent event) {
+        if (gameEventBroadcaster == null) {
+            return;
+        }
+        String name = event.getEntity().getGameProfile().getName();
+        if (isBotPlayer(name)) {
+            return;
+        }
+        gameEventBroadcaster.onAdvancement(event);
+    }
+
+    /** 玩家死亡 → QQ。 */
+    private void onLivingDeath(LivingDeathEvent event) {
+        if (gameEventBroadcaster == null) {
+            return;
+        }
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        String name = player.getGameProfile().getName();
+        if (isBotPlayer(name)) {
+            return;
+        }
+        gameEventBroadcaster.onDeath(event);
     }
 
     // ------------------------------------------------------------------ //
