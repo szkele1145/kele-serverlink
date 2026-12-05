@@ -19,6 +19,8 @@ import com.kele.serverlink.system.TodoSystem;
 import com.kele.serverlink.util.ColorCodes;
 import com.kele.serverlink.vote.VoteSystem;
 import com.kele.serverlink.system.Announcer;
+import com.kele.serverlink.system.ConfigChecker;
+import com.kele.serverlink.system.StartupCommands;
 import com.kele.serverlink.system.PlayerStats;
 import com.kele.serverlink.whitelist.WhitelistManager;
 import com.kele.serverlink.ws.QQOfficialAPIError;
@@ -117,6 +119,11 @@ public class KeleServerLinkMod {
     private VoteSystem voteSystem;
     /** 定时广播 + 卡顿告警（共用同一秒级调度）。 */
     private Announcer announcer;
+    /** 启动指令（开服执行 / 手动执行）。 */
+    private StartupCommands startupCommands;
+    /** 绑定提醒的限频记录（userId → 上次提示时间）。 */
+    private final java.util.Map<String, Long> boundNoticeAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
     /** 玩家统计（在线时长 / 发言 / 死亡）。 */
     private PlayerStats playerStats;
     /** 在线开始时间（登出时结算时长）。 */
@@ -226,6 +233,22 @@ public class KeleServerLinkMod {
         }, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
         // 定时广播 + 卡顿告警：与投票共用这条秒级调度（少开线程）
         announcer = new Announcer(config, () -> serverInstance, this::sendToGroup);
+
+        // 启动指令：初始化后立即执行一次（原版语义：开服自动跑）
+        startupCommands = new StartupCommands(config, () -> serverInstance, () -> commandExecutor);
+        // 命令系统在 startConnector 里创建并注入过一轮，但那时 startupCommands
+        // 还没建（初始化顺序：startConnector -> initVote）→ 这里必须补注入，
+        // 否则 #启动指令 永远报「未初始化」（真机验证抓到）
+        if (commandSystem != null) {
+            commandSystem.setStartupCommands(startupCommands);
+        }
+        if (startupCommands.enabled()) {
+            try {
+                LOGGER.info("[Kele] 执行启动指令：{}", startupCommands.executeAll());
+            } catch (Exception e) {
+                LOGGER.error("[Kele] 启动指令执行异常: {}", e.toString());
+            }
+        }
         LOGGER.info("[Kele] 投票系统已初始化");
     }
 
@@ -403,8 +426,12 @@ public class KeleServerLinkMod {
         if (voteSystem != null) {
             commandSystem.setVoteSystem(voteSystem);
         }
+        commandSystem.setConfigChecker(new ConfigChecker(config));
         if (playerStats != null) {
             commandSystem.setPlayerStats(playerStats);
+        }
+        if (startupCommands != null) {
+            commandSystem.setStartupCommands(startupCommands);
         }
         // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
         // 等系统对象保持 —— 数据都在同一个实例里）
@@ -798,6 +825,12 @@ public class KeleServerLinkMod {
     /** 处理一条 QQ 消息（两种模式共用）。 */
     private void handleQQMessage(boolean isGroup, String groupId, String userId,
                                  String senderName, String plain, JsonObject raw) {
+        // ---- 排除用户（bound_notice.exclude_ids）----
+        // 原版语义：这些用户（如 Q 群管家）的消息**完全忽略**，任何系统
+        // 都不处理。必须放在最前面 —— 否则它们触发关键词/投票/绑定提醒。
+        if (config.getIdList("system.bound_notice.exclude_ids").contains(userId)) {
+            return;
+        }
         String commandPrefix = config.getCommandPrefix();
         boolean isCommand = plain.startsWith(commandPrefix);
 
@@ -850,6 +883,21 @@ public class KeleServerLinkMod {
             handleCommand(isGroup, groupId, userId, displayName,
                     plain.substring(commandPrefix.length()).trim());
             return;
+        }
+
+        // ---- 绑定提醒（bound_notice）----
+        // 群成员发言但未绑定 → 提示一次（默认 10 分钟内不重复，防刷屏）。
+        if (isGroup && config.getBoolean("system.bound_notice.enable", false)
+                && boundSystem.findByAccount("QQ", userId) == null) {
+            long now = System.currentTimeMillis();
+            Long last = boundNoticeAt.get(userId);
+            long cooldownMs = 10 * 60 * 1000L;
+            if (last == null || now - last > cooldownMs) {
+                boundNoticeAt.put(userId, now);
+                sendToGroup(groupId, "你还没有绑定游戏账号。\n"
+                        + "发送「" + commandPrefix + "绑定 <游戏ID>」完成绑定"
+                        + "（绑定后才能使用投票、白名单等功能）。");
+            }
         }
 
         // ---- 投票关键词（群内发起 / 表决 / 弃票）----
