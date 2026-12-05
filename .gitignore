@@ -24,3 +24,6 @@ Thumbs.db
 
 # 运行期生成的附件目录
 attachments/
+
+# 根目录临时构建输出（投票自测编译产物）
+/build/
