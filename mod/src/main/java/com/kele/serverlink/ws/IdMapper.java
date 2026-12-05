@@ -204,7 +204,7 @@ public final class IdMapper {
             if (existing != null) {
                 return existing;
             }
-            String virtual = String.valueOf(nextGroup++);
+            String virtual = hashVirtual(openid, BASE_GROUP, GROUP_RANGE, groupRev.keySet());
             groupVirtual.put(openid, virtual);
             groupRev.put(virtual, openid);
             save();
@@ -223,7 +223,8 @@ public final class IdMapper {
             if (existing != null) {
                 return existing;
             }
-            String virtual = String.valueOf(nextUser++);
+            // 用户也要冲突检测：两个 openid 撞同一虚拟号会让绑定关系互相污染
+            String virtual = hashVirtual(openid, BASE_USER, USER_RANGE, userVirtual.values());
             userVirtual.put(openid, virtual);
             save();
             LOGGER.info("[ID映射] 用户 {} → 虚拟号 {}", mask(openid), virtual);
@@ -283,6 +284,41 @@ public final class IdMapper {
             }
             return null;
         }
+    }
+
+    /** 每个号段可用数量（1 亿）。 */
+    private static final long USER_RANGE = 100_000_000L;
+    private static final long GROUP_RANGE = 100_000_000L;
+
+    /**
+     * 由 openid 确定性生成虚拟号（9 位，随机分布）。
+     *
+     * <p>为什么不用自增：自增让第一个号就是号段起点（300000000 /
+     * 400000000），一眼就假 —— 用户明确反馈「完全不是 gensokyo 的效果」，
+     * 且这种规整数字会让人怀疑绑定/权限的可信度。gensokyo 的虚拟号是
+     * 分散的（如 819108640、981292169），这里用哈希达到同样观感。
+     *
+     * <p>确定性哈希的额外好处：即使映射表丢失，同一个 openid 也会重新
+     * 得到同一个号（只要号段不变）。
+     *
+     * @param taken 已占用的号集合（冲突时线性探测）；null 表示不检测
+     */
+    private String hashVirtual(String openid, long base, long range,
+                               java.util.Collection<String> taken) {
+        long h = openid.hashCode() & 0x7fffffffL;
+        // 乘个素数打散：String.hashCode 对相似前缀（openid 常同前缀）太集中
+        h = (h * 2_654_435_761L) & 0x7fffffffL;
+        long id = base + (h % range);
+        String candidate = String.valueOf(id);
+        if (taken != null) {
+            int guard = 0;
+            while (taken.contains(candidate) && guard < 10_000) {
+                id++;
+                candidate = String.valueOf(id);
+                guard++;
+            }
+        }
+        return candidate;
     }
 
     /** 槽位号 → openid（未绑定返回 {@code null}）。 */

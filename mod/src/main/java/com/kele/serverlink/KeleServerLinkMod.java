@@ -132,6 +132,15 @@ public class KeleServerLinkMod {
     private String lastOfficialSecret = "";
     private boolean lastOfficialSandbox;
 
+    /**
+     * 最近一次收到群消息的群号（配置形态）。
+     *
+     * <p>用途：{@code forward_group_ids} 与 {@code group_ids} 都空时，
+     * 游戏内聊天默认发到「最近有消息的群」—— 否则用户不填群号就完全
+     * 发不出去，而且日志里连一次发送尝试都没有（真机反馈）。
+     */
+    private volatile String lastActiveGroupId = "";
+
     /** 投票系统（关键词驱动 + 命令查看；结算由调度任务每秒推进）。 */
     private VoteSystem voteSystem;
     /** 定时广播 + 卡顿告警（共用同一秒级调度）。 */
@@ -1094,6 +1103,11 @@ public class KeleServerLinkMod {
             return;
         }
 
+        // 记录最近活跃群（供 MC→QQ 在未配置转发群时回退）
+        if (isGroup && groupId != null && !groupId.isEmpty()) {
+            lastActiveGroupId = groupId;
+        }
+
         // ---- 绑定提醒（bound_notice）----
         // 群成员发言但未绑定 → 提示一次（默认 10 分钟内不重复，防刷屏）。
         if (isGroup && config.getBoolean("system.bound_notice.enable", false)
@@ -1314,11 +1328,24 @@ public class KeleServerLinkMod {
         }
     }
 
-    /** 转发目标群列表。 */
+    /**
+     * 转发目标群列表。
+     *
+     * <p>回退链：{@code forward_group_ids} → {@code group_ids} →
+     * **最近收到消息的群**。最后这一级很重要：用户常常只填了 appid/secret
+     * 就开始用（群里能收到消息），但游戏内聊天完全发不出去 —— 因为前两级
+     * 都是空，日志里连发送尝试都没有（真机反馈「mc-qq 无法发送」）。
+     */
     private List<String> forwardGroupIds() {
         List<String> ids = config.getIdList("connector.QQ.permissions.forward_group_ids");
         if (ids.isEmpty()) {
             ids = config.getIdList("connector.QQ.permissions.group_ids");
+        }
+        if (ids.isEmpty()) {
+            String last = lastActiveGroupId;
+            if (!last.isEmpty()) {
+                return List.of(last);
+            }
         }
         return ids;
     }
