@@ -173,8 +173,16 @@ public final class OneBotClient {
         LOGGER.info("[OneBot] 正在连接 {}", url);
         // JDK 的 WebSocket 没有 awaitClose()，用闩锁等 onClose 回调。
         java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
-        WebSocket ws = http.newWebSocketBuilder()
-                .connectTimeout(Duration.ofSeconds(15))
+        WebSocket.Builder builder = http.newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(15));
+        // OneBot v11 正向 WS 鉴权：Authorization: Bearer <token>。
+        // 之前 accessToken 存了但从未用上 —— 需要 token 的 OneBot 实现
+        // （gensokyo ws_server_token / NapCat token）会直接拒绝连接
+        // （真机验证抓到：模拟器回 4001 bad token，mod 无限重连）。
+        if (!accessToken.isEmpty()) {
+            builder.header("Authorization", "Bearer " + accessToken);
+        }
+        WebSocket ws = builder
                 .buildAsync(URI.create(url), new WebSocket.Listener() {
 
                     @Override
