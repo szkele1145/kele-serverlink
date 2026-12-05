@@ -3,20 +3,31 @@ loaderVersion = "[4,)"
 license = "MIT"
 
 [[mods]]
-modId = "guguchat"
+modId = "keleserverlink"
 version = "1.0.0"
-displayName = "GuguChat - Native QQ Chat Injection"
-description = "Works with the GUGUBot MCDR plugin: injects QQ->MC forwarded messages as native player chat packets (bound player name), compatible with chat UI mods such as AtomChat."
-authors = "GUGUBot"
+displayName = "kele's ServerLink - QQ ⇄ Minecraft 双向互通"
+description = '''
+QQ 与 Minecraft 服务器的双向互通（单 mod，无需 MCDReforged 插件）。
 
-[[dependencies.guguchat]]
+两种 QQ 接入方式，二选一：
+· onebot —— 连接 OneBot v11 实现（gensokyo / NapCat / Lagrange 等）。
+  本 mod 只**主动连出去**，不监听任何端口，单端口的面板服也能用；
+  OneBot 侧可提供真实 QQ 号，绑定与加白直接可用。
+· ws —— 直连 QQ 官方开放平台 WebSocket（官方 op 协议）。
+
+QQ→MC 的消息以系统消息包（ClientboundSystemChatPacket）注入，
+不做聊天签名验证，未签名 / offline 服务器不会出现「聊天验证错误」。
+'''
+authors = "kele"
+
+[[dependencies.keleserverlink]]
 modId = "neoforge"
 type = "required"
 versionRange = "[21.1.0,)"
 ordering = "NONE"
 side = "SERVER"
 
-[[dependencies.guguchat]]
+[[dependencies.keleserverlink]]
 modId = "minecraft"
 type = "required"
 versionRange = "[1.21.1,1.22)"

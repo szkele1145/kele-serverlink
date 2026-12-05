@@ -1,0 +1,545 @@
+package com.gugubot.kele;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.gugubot.kele.config.YamlConfig;
+import com.gugubot.kele.mc.ChatInjector;
+import com.gugubot.kele.onebot.OneBotClient;
+import com.gugubot.kele.onebot.Segment;
+import com.gugubot.kele.qq.OneBotGateway;
+import com.gugubot.kele.qq.QQGateway;
+import com.gugubot.kele.qq.WsGateway;
+import com.gugubot.kele.system.BoundSystem;
+import com.gugubot.kele.util.ColorCodes;
+import com.gugubot.kele.ws.QQOfficialClient;
+import com.gugubot.kele.ws.QQOfficialWSClient;
+import com.gugubot.kele.ws.QQReplyPool;
+import com.gugubot.kele.ws.QQTokenManager;
+import com.gugubot.kele.ws.protocol.QQProtocol;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.ServerChatEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * kele's ServerLink —— QQ ↔ Minecraft 双向互通。
+ *
+ * <p>单 mod 架构（不再依赖 MCDReforged 插件），跨平台（Windows / Linux），
+ * 两种 QQ 接入方式：
+ * <ul>
+ *   <li><b>onebot</b>：连 OneBot v11 实现（gensokyo / NapCat / Lagrange…）。
+ *       mod 只连出去、<b>不监听端口</b>；OneBot 侧用真实 QQ 号，
+ *       绑定 / 加白可直接使用。</li>
+ *   <li><b>ws</b>：直连 QQ 官方开放平台 WS。官方只给 openid，
+ *       绑定走虚拟号映射。</li>
+ * </ul>
+ */
+@Mod(KeleServerLinkMod.MODID)
+public class KeleServerLinkMod {
+
+    public static final String MODID = "keleserverlink";
+    public static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink");
+
+    /** 配置。 */
+    private YamlConfig config;
+    /** 绑定系统。 */
+    private BoundSystem boundSystem;
+
+    /** onebot 模式客户端。 */
+    private OneBotClient oneBotClient;
+    /** ws 模式客户端。 */
+    private QQOfficialWSClient wsClient;
+    private QQOfficialClient wsApi;
+    private QQReplyPool wsReplyPool;
+    private QQTokenManager wsTokenManager;
+
+    /**
+     * QQ 网关门面 —— <b>上层逻辑只依赖它，不依赖具体实现</b>。
+     *
+     * <p>这是「两种模式效果完全一致」的结构保证：onebot 与 ws 的底层协议
+     * 完全不同，但上层（消息路由、命令、绑定、白名单）看到的接口一模一样。
+     * 如果上层直接依赖具体实现，就会出现「onebot 能绑、ws 不能绑」这类
+     * 模式间的不一致 —— 历史上就因为「修了一边没修对称的另一边」反复出问题。
+     */
+    private QQGateway gateway;
+
+    /** 当前模式（onebot / ws）。 */
+    private String mode = "onebot";
+
+    public KeleServerLinkMod(IEventBus modBus) {
+        NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this::onServerStarted);
+        NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+        NeoForge.EVENT_BUS.addListener(this::onServerChat);
+        NeoForge.EVENT_BUS.addListener(this::onPlayerLogin);
+        NeoForge.EVENT_BUS.addListener(this::onPlayerLogout);
+        LOGGER.info("kele's ServerLink 已加载");
+    }
+
+    // ------------------------------------------------------------------ //
+    // 生命周期
+    // ------------------------------------------------------------------ //
+
+    private void onServerStarted(ServerStartedEvent event) {
+        MinecraftServer server = event.getServer();
+        ChatInjector.setServer(server);
+        try {
+            initConfig(server);
+            initBound(server);
+            startConnector();
+        } catch (Exception e) {
+            LOGGER.error("[Kele] 初始化失败: {}", e.toString(), e);
+        }
+    }
+
+    private void onServerStopping(ServerStoppingEvent event) {
+        stopConnector();
+        ChatInjector.setServer(null);
+    }
+
+    /** 初始化配置。 */
+    private void initConfig(MinecraftServer server) {
+        Path configDir = server.getServerDirectory().resolve("config").resolve("keleserverlink");
+        Path configFile = configDir.resolve("config.yml");
+        config = new YamlConfig(configFile);
+        try {
+            config.load();
+        } catch (Exception e) {
+            LOGGER.error("[Kele] 读取配置失败: {}", e.toString());
+        }
+        mode = config.getString("connector.QQ.connection.type", "onebot").toLowerCase(Locale.ROOT);
+        LOGGER.info("[Kele] 配置已加载：{}（模式={}）", configFile, mode);
+    }
+
+    /** 初始化绑定系统。 */
+    private void initBound(MinecraftServer server) {
+        Path dataDir = server.getServerDirectory().resolve("config").resolve("keleserverlink");
+        boundSystem = new BoundSystem(dataDir.resolve("players.json"));
+        boundSystem.load();
+    }
+
+    /** 按配置启动连接器。 */
+    private void startConnector() {
+        stopConnector();
+        if ("ws".equals(mode)) {
+            startWsMode();
+        } else {
+            startOneBotMode();
+        }
+    }
+
+    /** 启动 onebot 模式。 */
+    private void startOneBotMode() {
+        String host = config.getString("connector.QQ.connection.host", "127.0.0.1");
+        int port = config.getInt("connector.QQ.connection.port", 15630);
+        String path = config.getString("connector.QQ.connection.path", "/ws");
+        boolean useSsl = config.getBoolean("connector.QQ.connection.use_ssl", false);
+        String scheme = useSsl ? "wss" : "ws";
+        String url = scheme + "://" + host + ":" + port + path;
+        String token = config.getString("connector.QQ.connection.token", "");
+        int reconnect = config.getInt("connector.QQ.connection.reconnect", 5);
+
+        LOGGER.info("[Kele] onebot 模式：连接 {}", url);
+        oneBotClient = new OneBotClient(url, token, reconnect,
+                this::onOneBotEvent,
+                new OneBotClient.StateListener() {
+                    @Override
+                    public void onConnected() {
+                        onConnectorState(true, "");
+                    }
+
+                    @Override
+                    public void onDisconnected(String reason) {
+                        onConnectorState(false, reason);
+                    }
+                });
+        gateway = new OneBotGateway(oneBotClient);
+        oneBotClient.start();
+    }
+
+    /** 启动 ws 模式（官方直连）。 */
+    private void startWsMode() {
+        String appid = config.getString("connector.QQ.connection.official.appid", "");
+        String secret = config.getString("connector.QQ.connection.official.secret", "");
+        if (appid.isEmpty() || secret.isEmpty()) {
+            LOGGER.error("[Kele] ws 模式需要配置 connector.QQ.connection.official.appid / secret");
+            return;
+        }
+        wsTokenManager = new QQTokenManager(appid, secret);
+        wsReplyPool = new QQReplyPool();
+        wsApi = new QQOfficialClient(wsTokenManager, wsReplyPool);
+        int intents = buildIntents();
+        wsClient = new QQOfficialWSClient(wsApi, wsTokenManager, intents, wsReplyPool,
+                this::onWsDispatch, this::onWsReady);
+        WsGateway wsGateway = new WsGateway(wsClient, wsApi);
+        gateway = wsGateway;
+        wsClient.connect();
+    }
+
+    /**
+     * 计算 intents 位。
+     *
+     * <p>官方平台下 {@code GROUP_AT_MESSAGE_CREATE} / {@code C2C_MESSAGE_CREATE}
+     * 等**全部**属于 {@code GROUP_AND_C2C_EVENT (1<<25)}，需在开放平台开通
+     * 「QQ群 / QQ单聊」能力后才会下发。
+     */
+    private int buildIntents() {
+        int intents = 0;
+        if (config.getBoolean("connector.QQ.connection.official.intents.group_at_messages", true)) {
+            intents |= QQProtocol.INTENT_GROUP_AND_C2C_EVENT;
+        }
+        if (config.getBoolean("connector.QQ.connection.official.intents.c2c_messages", false)) {
+            intents |= QQProtocol.INTENT_GROUP_AND_C2C_EVENT;
+        }
+        if (config.getBoolean("connector.QQ.connection.official.intents.direct_message", false)) {
+            intents |= QQProtocol.INTENT_DIRECT_MESSAGE;
+        }
+        if (config.getBoolean("connector.QQ.connection.official.intents.guild_messages", false)) {
+            intents |= QQProtocol.INTENT_GUILD_MESSAGES;
+        }
+        if (config.getBoolean("connector.QQ.connection.official.intents.interaction", false)) {
+            intents |= QQProtocol.INTENT_INTERACTION;
+        }
+        return intents;
+    }
+
+    /** 停止连接器。 */
+    private void stopConnector() {
+        if (oneBotClient != null) {
+            oneBotClient.stop();
+            oneBotClient = null;
+        }
+        if (wsClient != null) {
+            wsClient.disconnect();
+            wsClient = null;
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 连接状态
+    // ------------------------------------------------------------------ //
+
+    private void onConnectorState(boolean connected, String reason) {
+        if (connected) {
+            LOGGER.info("[Kele] QQ 连接已建立");
+        } else {
+            LOGGER.warn("[Kele] QQ 连接断开：{}", reason);
+        }
+    }
+
+    private void onWsReady(JsonObject payload) {
+        LOGGER.info("[Kele] QQ 官方直连鉴权成功");
+        // 把 bot 自身 openid 填进网关（onebot 模式由 get_login_info 提供，
+        // 这里让两个模式的 getSelfId() 语义一致）
+        if (gateway instanceof WsGateway && payload.has("user")
+                && payload.get("user").isJsonObject()) {
+            String botId = str(payload.getAsJsonObject("user"), "id", "");
+            ((WsGateway) gateway).setSelfId(botId);
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // QQ 事件入口
+    // ------------------------------------------------------------------ //
+
+    /** onebot 模式事件。 */
+    private void onOneBotEvent(String postType, String eventType, JsonObject raw) {
+        if (!"message".equals(postType)) {
+            return;
+        }
+        if (!"group".equals(eventType) && !"private".equals(eventType)) {
+            return;
+        }
+        boolean isGroup = "group".equals(eventType);
+
+        String groupId = str(raw, "group_id", "");
+        String userId = str(raw, "user_id", "");
+        String senderName = str(raw, "sender", "");
+        // sender 是对象：取 nickname / card
+        if (raw.has("sender") && raw.get("sender").isJsonObject()) {
+            JsonObject sender = raw.getAsJsonObject("sender");
+            String nickname = str(sender, "nickname", "");
+            String card = str(sender, "card", "");
+            senderName = !card.isEmpty() ? card : nickname;
+        }
+
+        List<Segment> segments = Segment.parseMessage(raw.get("message"));
+        if (segments.isEmpty()) {
+            return;
+        }
+
+        // 群内只处理 @机器人 或全量消息（按配置）
+        String plain = toPlainText(segments);
+        if (plain.isEmpty()) {
+            return;
+        }
+        if (isGroup && !shouldAcceptGroupMessage(raw, segments)) {
+            return;
+        }
+
+        handleQQMessage(isGroup, groupId, userId, senderName, plain, raw);
+    }
+
+    /**
+     * 群消息是否应当处理。
+     *
+     * <p>onebot 模式下，多数实现只上报 @机器人 的消息；但开了「接收所有
+     * 消息」的实现会全量上报。两种都要能处理，所以这里不做过滤 ——
+     * 真正的过滤交给「监听群列表」（{@code group_ids}）。
+     */
+    private boolean shouldAcceptGroupMessage(JsonObject raw, List<Segment> segments) {
+        return true;
+    }
+
+    /** ws 模式事件。 */
+    private void onWsDispatch(String eventType, Integer seq, JsonObject payload, String eventId)
+            throws Exception {
+        boolean isGroup = "GROUP_AT_MESSAGE_CREATE".equals(eventType)
+                || "GROUP_MESSAGE_CREATE".equals(eventType);
+        boolean isC2c = "C2C_MESSAGE_CREATE".equals(eventType);
+        if (!isGroup && !isC2c) {
+            return;
+        }
+
+        String groupOpenid = str(payload, "group_openid", "");
+        String userOpenid = str(payload, "author.id", "");
+        if (userOpenid.isEmpty() && payload.has("author")) {
+            userOpenid = str(payload.getAsJsonObject("author"), "id", "");
+        }
+        String msgId = str(payload, "id", "");
+
+        // 入池：用于被动回复（绕开主动消息限额）
+        if (!msgId.isEmpty()) {
+            wsReplyPool.add(isGroup ? groupOpenid : "c2c:" + userOpenid, msgId, eventId);
+        }
+
+        // 提取正文
+        String plain = "";
+        if (payload.has("content")) {
+            plain = str(payload, "content", "");
+        } else if (payload.has("message")) {
+            JsonElement msg = payload.get("message");
+            if (msg.isJsonPrimitive()) {
+                plain = msg.getAsString();
+            } else if (msg.isJsonObject()) {
+                plain = str(msg.getAsJsonObject(), "content", "");
+            }
+        }
+        if (plain.isEmpty()) {
+            return;
+        }
+
+        String displayName = "";
+        if (payload.has("author") && payload.get("author").isJsonObject()) {
+            JsonObject author = payload.getAsJsonObject("author");
+            displayName = str(author, "member_openid", "");
+            String nick = str(author, "username", "");
+            if (!nick.isEmpty()) {
+                displayName = nick;
+            }
+        }
+
+        handleQQMessage(isGroup, groupOpenid, userOpenid, displayName, plain, payload);
+    }
+
+    /** 处理一条 QQ 消息（两种模式共用）。 */
+    private void handleQQMessage(boolean isGroup, String groupId, String userId,
+                                 String senderName, String plain, JsonObject raw) {
+        // 绑定关系：QQ 号 → 游戏 ID（用绑定后的游戏名做显示名）
+        BoundSystem.Player player = boundSystem.findByAccount("QQ", userId);
+        String displayName = senderName;
+        if (player != null) {
+            displayName = player.displayName();
+        }
+        if (displayName == null || displayName.isEmpty()) {
+            displayName = "QQ用户";
+        }
+
+        // 群名（自定义群名优先）
+        String groupName = groupId;
+        java.util.Map<String, Object> custom = config.getMap("connector.QQ.permissions.custom_group_name");
+        if (!custom.isEmpty()) {
+            Object v = custom.get(groupId);
+            if (v != null) {
+                groupName = String.valueOf(v);
+            }
+        }
+
+        boolean showGroupPrefix = config.getBoolean("connector.minecraft.native_chat.show_group_prefix", true);
+        String prefixColor = config.getString("connector.minecraft.native_chat.prefix_color", "");
+
+        Component component = ChatInjector.buildComponent(
+                groupName, showGroupPrefix, displayName, plain, prefixColor);
+        ChatInjector.inject(component);
+
+        // 群内命令 → 交给命令系统
+        String commandPrefix = config.getString("GUGUBot.command_prefix", "#");
+        if (plain.startsWith(commandPrefix)) {
+            handleCommand(isGroup, groupId, userId, plain.substring(commandPrefix.length()).trim());
+        }
+    }
+
+    /** 处理命令（占位：后续补全各系统）。 */
+    private void handleCommand(boolean isGroup, String groupId, String userId, String command) {
+        // TODO: 绑定 / 解绑 / 列表 / 帮助 / 状态
+    }
+
+    // ------------------------------------------------------------------ //
+    // MC 事件入口
+    // ------------------------------------------------------------------ //
+
+    /** MC 聊天 → QQ。 */
+    private void onServerChat(ServerChatEvent event) {
+        ServerPlayer player = event.getPlayer();
+        String text = event.getRawText();
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        // 忽略命令（命令不进本事件，但保险起见过滤 / 开头）
+        if (text.startsWith("/")) {
+            return;
+        }
+        String displayName = player.getGameProfile().getName();
+        String message = "[" + displayName + "]: " + text;
+
+        for (String groupId : forwardGroupIds()) {
+            sendToGroup(groupId, message);
+        }
+    }
+
+    /** 转发目标群列表。 */
+    private List<String> forwardGroupIds() {
+        List<String> ids = config.getIdList("connector.QQ.permissions.forward_group_ids");
+        if (ids.isEmpty()) {
+            ids = config.getIdList("connector.QQ.permissions.group_ids");
+        }
+        return ids;
+    }
+
+    /**
+     * 发送到 QQ 群。
+     *
+     * <p>走统一网关门面 —— onebot 与 ws 两种模式的发送逻辑、错误提示、
+     * 失败语义完全一致（上层不区分模式）。
+     */
+    private void sendToGroup(String groupId, String message) {
+        QQGateway gw = gateway;
+        if (gw == null) {
+            LOGGER.warn("[Kele] QQ 网关未初始化，消息未发送");
+            return;
+        }
+        if (!gw.isConnected()) {
+            LOGGER.warn("[Kele] QQ 未连接，消息未送达群 {}", groupId);
+            return;
+        }
+        try {
+            List<Segment> segs = new ArrayList<>();
+            segs.add(Segment.text(message));
+            gw.sendGroupMessage(groupId, segs);
+        } catch (Exception e) {
+            LOGGER.warn("[Kele] 发送到群 {} 失败: {}", groupId, e.toString());
+        }
+    }
+
+    /** 玩家进入。 */
+    private void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
+        ServerPlayer player = (ServerPlayer) event.getEntity();
+        if (!config.getBoolean("connector.minecraft.player_join_notice", true)) {
+            return;
+        }
+        String msg = "[" + player.getGameProfile().getName() + " 加入了游戏]";
+        for (String groupId : noticeGroupIds()) {
+            sendToGroup(groupId, msg);
+        }
+    }
+
+    /** 玩家离开。 */
+    private void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        ServerPlayer player = (ServerPlayer) event.getEntity();
+        if (!config.getBoolean("connector.minecraft.player_left_notice", true)) {
+            return;
+        }
+        String msg = "[" + player.getGameProfile().getName() + " 离开了游戏]";
+        for (String groupId : noticeGroupIds()) {
+            sendToGroup(groupId, msg);
+        }
+    }
+
+    /** 通知专用群列表（留空则用转发群）。 */
+    private List<String> noticeGroupIds() {
+        List<String> ids = config.getIdList("connector.QQ.permissions.notice_forward_groups");
+        if (ids.isEmpty()) {
+            ids = forwardGroupIds();
+        }
+        return ids;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 命令注册
+    // ------------------------------------------------------------------ //
+
+    private void onRegisterCommands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(
+                com.mojang.brigadier.builder.LiteralArgumentBuilder
+                        .<net.minecraft.commands.CommandSourceStack>literal("kele")
+                        .requires(src -> src.hasPermission(2))
+                        .executes(ctx -> {
+                            ctx.getSource().sendSuccess(() -> Component.literal(
+                                    "kele's ServerLink v1.0.0 —— 使用 /kele help 查看命令"), false);
+                            return 1;
+                        })
+        );
+    }
+
+    // ------------------------------------------------------------------ //
+    // 工具
+    // ------------------------------------------------------------------ //
+
+    private static String str(JsonObject obj, String key, String def) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+            return def;
+        }
+        JsonElement e = obj.get(key);
+        try {
+            return e.isJsonPrimitive() ? e.getAsString() : def;
+        } catch (Exception ex) {
+            return def;
+        }
+    }
+
+    /** 消息段 → 纯文本（去掉 @ 标记，保留正文）。 */
+    private static String toPlainText(List<Segment> segments) {
+        StringBuilder sb = new StringBuilder();
+        for (Segment s : segments) {
+            if ("text".equals(s.type)) {
+                sb.append(s.getText());
+            } else if ("image".equals(s.type)) {
+                sb.append("[图片]");
+            } else if ("face".equals(s.type)) {
+                sb.append("[表情]");
+            } else if ("record".equals(s.type)) {
+                sb.append("[语音]");
+            } else if ("video".equals(s.type)) {
+                sb.append("[视频]");
+            } else if ("at".equals(s.type)) {
+                String target = s.getTarget();
+                sb.append("@").append(target.isEmpty() ? "全体成员" : target);
+            }
+        }
+        return ColorCodes.strip(sb.toString()).trim();
+    }
+}

@@ -38,10 +38,10 @@ apply plugin: 'java'
 apply plugin: 'net.neoforged.moddev'
 
 version = '1.0.0'
-group = 'com.gugubot.chatmod'
+group = 'com.gugubot.kele'
 
 base {
-    archivesName = 'guguchat'
+    archivesName = 'keleserverlink'
 }
 
 java {
@@ -85,9 +85,9 @@ tasks.withType(JavaCompile).configureEach {
 jar {
     manifest {
         attributes [
-            'Specification-Title'   : 'guguchat',
+            'Specification-Title'   : 'keleserverlink',
             'Specification-Version': '1.0',
-            'Implementation-Title' : 'GuguChatMod',
+            'Implementation-Title' : 'KeleServerLinkMod',
             'Implementation-Version': '1.0.0',
         ]
     }
