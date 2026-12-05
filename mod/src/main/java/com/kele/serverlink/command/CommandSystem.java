@@ -282,6 +282,8 @@ public final class CommandSystem {
                 }
                 reply.accept(voteSystem.handleCommand(args, ctx.isAdmin));
                 return true;
+            case "绑定群":
+                return handleBindGroupAuto(ctx, reply);
             case "绑群":
             case "群绑定":
                 return handleBindGroup(args, ctx, reply);
@@ -304,6 +306,57 @@ public final class CommandSystem {
     // ------------------------------------------------------------------ //
     // 群槽位绑定（ws 模式：#绑群 / #解绑群，旧插件等价实现）
     // ------------------------------------------------------------------ //
+
+    /**
+     * 自动绑定当前群：{@code #绑定群}（不需要参数）。
+     *
+     * <p>与 {@code #绑群 <群号>} 的区别：那个要手动填群号，这个直接拿
+     * **当前群的虚拟号/openid** 去查/建立映射，并告诉用户绑到了哪个配置群号。
+     * 官方模式（内置转接器 / ws 直连）下群号是虚拟的，用户根本不知道该填什么，
+     * 这个命令就是给他们用的。
+     */
+    private boolean handleBindGroupAuto(Context ctx, java.util.function.Consumer<String> reply) {
+        if (idMapper == null) {
+            reply.accept("当前连接模式不需要群绑定（真实群号天然对应）。");
+            return true;
+        }
+        if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isEmpty()) {
+            reply.accept("请在需要绑定的群里发送该命令。");
+            return true;
+        }
+        if (!ctx.isAdmin) {
+            reply.accept("仅管理员可绑定群。");
+            return true;
+        }
+        // 当前群标识可能是：配置槽位号 / 虚拟群号
+        String openid = idMapper.toOpenid(ctx.groupId);
+        if (openid == null || openid.isEmpty() || openid.equals(ctx.groupId)) {
+            openid = idMapper.openidOfSlot(ctx.groupId);
+        }
+        if (openid == null || openid.isEmpty()) {
+            reply.accept("当前群还没有建立 openid 映射。\n"
+                    + "请先在这个群里 @机器人 发一条消息，再执行 #绑定群。");
+            return true;
+        }
+        String slot = idMapper.slotOfOpenid(openid);
+        if (slot != null) {
+            reply.accept("当前群已绑定到配置群号：" + slot + "\n"
+                    + "游戏内的 QQ 转发前缀会显示该群号的群名。");
+            return true;
+        }
+        // 未绑定：自动占一个空槽位
+        java.util.List<String> slots = new java.util.ArrayList<>();
+        slots.addAll(config.getIdList("connector.QQ.permissions.group_ids"));
+        slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
+        String bound = idMapper.autoBindSlot(openid, slots);
+        if (bound == null) {
+            reply.accept("没有可用的空群号槽位。\n"
+                    + "请在 connector.QQ.permissions.group_ids 里加一个群号，再执行 #绑定群。");
+            return true;
+        }
+        reply.accept("绑定成功：当前群 → 配置群号 " + bound);
+        return true;
+    }
 
     /**
      * 手动绑定当前群到指定号槽位：{@code #绑群 <群号>}。
@@ -1193,7 +1246,8 @@ public final class CommandSystem {
                 p + "活跃白名单 添加|删除|列表  标记活跃玩家",
                 "",
                 "「群管理」（管理员）",
-                p + "绑群 <群号>            官方模式：把当前群绑到配置槽位",
+                p + "绑定群                   官方模式：自动绑定当前群（无需填群号）",
+                p + "绑群 <群号>            官方模式：把当前群绑到指定槽位",
                 p + "解绑群                 官方模式：解除当前群的槽位绑定",
                 p + "违禁词 添加|删除|列表    管理违禁词",
                 p + "关键词 添加|删除|列表    管理自动回复",

@@ -557,7 +557,14 @@ public class KeleServerLinkMod {
         }
         wsTokenManager = new QQTokenManager(appid, secret);
         wsReplyPool = new QQReplyPool();
-        wsApi = new QQOfficialClient(wsTokenManager, wsReplyPool);
+        // 沙箱环境：未发布的机器人必须用 sandbox 域名，否则收不到事件
+        boolean useSandbox = config.getBoolean("connector.QQ.connection.official.use_sandbox", false);
+        String apiBase = useSandbox
+                ? QQOfficialClient.API_BASE_SANDBOX : QQOfficialClient.API_BASE_PROD;
+        if (useSandbox) {
+            LOGGER.info("[Kele] 使用沙箱环境（未发布机器人必须开这个）");
+        }
+        wsApi = new QQOfficialClient(wsTokenManager, wsReplyPool, apiBase);
         // 虚拟号映射：openid ↔ 虚拟号/配置槽位（持久化到数据目录）
         idMapper = new IdMapper(serverInstance.getServerDirectory()
                 .resolve("config").resolve("keleserverlink").resolve("qq_official_ids.json"));

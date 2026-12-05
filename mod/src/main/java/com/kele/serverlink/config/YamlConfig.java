@@ -402,6 +402,7 @@ public final class YamlConfig {
                 "",
                 "      # ---------- 方式 B：QQ 官方（type: ws 时生效） ----------",
                 "      official:",
+                "        use_sandbox: false    # 机器人未发布时必须设 true（用 sandbox 域名，否则收不到事件）",
                 "        appid: \"\"            # 官方机器人的 AppID",
                 "        secret: \"\"           # 官方机器人的 AppSecret",
                 "        send_throttle_min: 0.5   # 发送节流下限（秒，避免触发官方频率限制）",
