@@ -136,9 +136,23 @@ public class KeleServerLinkMod {
         } catch (Exception e) {
             LOGGER.error("[Kele] 初始化失败: {}", e.toString(), e);
         }
+        // 开机通知（在初始化完成后发 —— 网关已就绪才发得出去）
+        if (config != null
+                && config.getBoolean("connector.minecraft.server_start_notice", true)) {
+            broadcastNotice("[服务器已启动]");
+        }
     }
 
     private void onServerStopping(ServerStoppingEvent event) {
+        // 关机通知（先发再停连接器 —— 停了就发不出去了）
+        if (config != null
+                && config.getBoolean("connector.minecraft.server_stop_notice", true)) {
+            try {
+                broadcastNotice("[服务器正在关闭]");
+            } catch (Exception e) {
+                LOGGER.warn("[Kele] 关机通知发送失败: {}", e.toString());
+            }
+        }
         stopConnector();
         ChatInjector.setServer(null);
     }
