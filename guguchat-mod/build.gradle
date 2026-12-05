@@ -1,7 +1,41 @@
-plugins {
-    id 'java'
-    id 'net.neoforged.moddev' version '2.0.78'  // 与本地缓存中 NFRT 1.0.13 + jst 1.0.66 工具链对齐
+// 构建方式说明（2026-12-05 改）
+//
+// 为什么不用 `plugins { id 'net.neoforged.moddev' version '2.0.78' }`
+// ------------------------------------------------------------------------
+// 那行写法要求 Gradle 解析 **plugin marker**：
+//     net.neoforged.moddev:net.neoforged.moddev.gradle.plugin:2.0.78
+// 该 marker 只发布在 maven.neoforged.net。本机直连该域名会超时
+// （见 C:\gradle-home\init.d\mirror.init.gradle 的说明），只能 --offline 构建；
+// 而离线缓存里 marker 的 **描述符只存在于 metadata-2.106**，Gradle 8.11+
+// 一律使用 metadata-2.107 → marker 解析失败：
+//     "Plugin [id: 'net.neoforged.moddev', version: '2.0.78'] was not found"
+//
+// 解决办法：绕开 marker，用 buildscript classpath 直接引 **插件本体**
+// （net.neoforged:moddev-gradle:2.0.78 —— 它的描述符在 2.107 里是齐的），
+// 再用 `apply plugin:` 生效。语义与 `plugins {}` 完全一致。
+// 插件本体与它的运行时依赖在**本机 Gradle 缓存**里的实际路径。
+// GRADLE_USER_HOME 见 C:\gradle-home\init.d\mirror.init.gradle 顶部说明。
+// 用固定路径而非版本坐标：这些 jar 只存在于本机缓存，离线构建时
+// 坐标解析会因 metadata 索引版本不匹配而失败（详见上方注释）。
+buildscript {
+    dependencies {
+        // 直接用本地缓存里的 jar 文件做 classpath：Gradle 对 **文件依赖**
+        // 不做仓库解析，因此完全绕开 marker 解析与离线元数据匹配问题。
+        // 插件本体只有一个运行时依赖（gradle-idea-ext），也在同一缓存里，
+        // 显式一并引入。
+        //
+        // 注意：buildscript {} 有独立作用域，看不到外层脚本的变量，
+        // 所以路径必须在块内重新计算。
+        def gradleHome = System.getenv('GRADLE_USER_HOME') ?: "${System.getProperty('user.home')}\\.gradle"
+        classpath files(
+            "${gradleHome}/caches/modules-2/files-2.1/net.neoforged/moddev-gradle/2.0.78/eea2c79510c9f1abca885f9379328a376684185e/moddev-gradle-2.0.78.jar",
+            "${gradleHome}/caches/modules-2/files-2.1/gradle.plugin.org.jetbrains.gradle.plugin.idea-ext/gradle-idea-ext/1.1.9/9d2149869b8d078281559e55eb3c8a7ce3005ede/gradle-idea-ext-1.1.9.jar",
+        )
+    }
 }
+
+apply plugin: 'java'
+apply plugin: 'net.neoforged.moddev'
 
 version = '1.0.0'
 group = 'com.gugubot.chatmod'
