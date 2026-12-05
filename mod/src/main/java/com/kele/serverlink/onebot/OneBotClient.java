@@ -141,6 +141,11 @@ public final class OneBotClient {
         return url;
     }
 
+    /** 当前使用的访问令牌（热重载时用于判断连接参数是否变化）。 */
+    public String getAccessToken() {
+        return accessToken;
+    }
+
     /**
      * 带指数退避的重连循环。
      *
@@ -157,6 +162,20 @@ public final class OneBotClient {
             }
             if (stopping.get()) {
                 return;
+            }
+            // 鉴权/白名单类失败：重连必然再被拒 —— 固定 30s 慢速重试，
+            // 避免指数退避涨到 60s 后又掉回 5s 的抖动，也避免刷满日志。
+            if (authFailed.get()) {
+                LOGGER.info("[OneBot] 配置类失败，30s 后重试（修好配置无需重启：会自动连上）");
+                try {
+                    Thread.sleep(30_000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                authFailed.set(false);
+                backoff = 5;
+                continue;
             }
             LOGGER.info("[OneBot] {}s 后重连", backoff);
             try {
@@ -210,9 +229,20 @@ public final class OneBotClient {
                     @Override
                     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
                         connected.set(false);
-                        LOGGER.info("[OneBot] 连接关闭 (code={} reason={})", statusCode, reason);
+                        // 常见关闭码给出**可操作**的提示：这些几乎都是配置问题，
+                        // 只打一行 "connection closed" 用户完全不知道要去改哪里
+                        // （真机验证抓到：token 没填/填错时只反复 warn+重连）。
+                        String hint = closeCodeHint(statusCode);
+                        if (hint != null) {
+                            LOGGER.error("[OneBot] 连接被拒绝 (code={} reason={})：{}",
+                                    statusCode, reason == null ? "" : reason, hint);
+                            authFailed.set(true);
+                        } else {
+                            LOGGER.info("[OneBot] 连接关闭 (code={} reason={})", statusCode, reason);
+                        }
                         if (stateListener != null) {
-                            stateListener.onDisconnected("code=" + statusCode + " " + (reason == null ? "" : reason));
+                            stateListener.onDisconnected(
+                                    "code=" + statusCode + " " + (reason == null ? "" : reason));
                         }
                         closed.countDown();
                         return null;
@@ -232,6 +262,36 @@ public final class OneBotClient {
         socket = ws;
         closed.await();
     }
+
+    /**
+     * 关闭码 → 可操作的排查提示。
+     *
+     * <p>OneBot v11 服务端在鉴权/白名单不通过时会用固定关闭码结束连接；
+     * 这些全是**配置问题**，必须让用户一眼看到该改什么，否则表现就是
+     * 「一直重连、什么也不工作」。
+     *
+     * @return 提示文本；非配置类关闭码返回 {@code null}
+     */
+    private static String closeCodeHint(int code) {
+        switch (code) {
+            case 4001:
+            case 4002:
+                return "access token 无效。请检查 connector.QQ.connection.token "
+                        + "是否与 OneBot 服务端配置的一致（没设 token 就留空）";
+            case 4003:
+                return "连接被服务端拒绝（可能配置了 IP 白名单）。"
+                        + "请把本服务器地址加入 OneBot 服务端的允许列表";
+            case 1008:
+                return "服务端以策略原因拒绝连接（policy violation），"
+                        + "通常是 token 或来源限制，请查看 OneBot 服务端日志";
+            default:
+                return null;
+        }
+    }
+
+    /** 鉴权类失败标记：拉长退避，避免每秒刷错误日志。 */
+    private final java.util.concurrent.atomic.AtomicBoolean authFailed =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     // ------------------------------------------------------------------ //
     // 消息处理

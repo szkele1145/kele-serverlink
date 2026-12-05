@@ -229,6 +229,33 @@ public class KeleServerLinkMod {
         }
     }
 
+    /**
+     * OneBot 连接参数是否相对当前运行中的客户端发生了变化。
+     *
+     * <p>比对与构造时一致的四项：URL（host/port/path/ssl）与 token。
+     * 任一变化都必须重建客户端 —— 它把这些存在 final 字段里。
+     */
+    private boolean oneBotConnectionParamsChanged() {
+        if (oneBotClient == null) {
+            return false;
+        }
+        String host = config.getString("connector.QQ.connection.host", "127.0.0.1");
+        int port = config.getInt("connector.QQ.connection.port", 15630);
+        String path = config.getString("connector.QQ.connection.path", "/ws");
+        boolean useSsl = config.getBoolean("connector.QQ.connection.use_ssl", false);
+        String url = (useSsl ? "wss" : "ws") + "://" + host + ":" + port + path;
+        String token = config.getString("connector.QQ.connection.token", "");
+        if (!url.equals(oneBotClient.getUrl())) {
+            LOGGER.info("[Kele] OneBot 地址变化：{} -> {}", oneBotClient.getUrl(), url);
+            return true;
+        }
+        if (!token.equals(oneBotClient.getAccessToken())) {
+            LOGGER.info("[Kele] OneBot token 变化，需要重建连接");
+            return true;
+        }
+        return false;
+    }
+
     /** 按配置启动连接器。 */
     private void startConnector() {
         startConnector(null);
@@ -238,11 +265,13 @@ public class KeleServerLinkMod {
      * 按配置启动连接器。
      *
      * @param previousMode 热重载前的模式；为 {@code null} 表示首次启动
-     *        （无条件建连接器）。热重载时传入旧模式 —— <b>模式没变就复用
-     *        现有连接器</b>：旧实现无条件 stop+重建，后果是 ① 正在处理的
+     *        （无条件建连接器）。热重载时传入旧模式 —— <b>模式与连接参数
+     *        都没变才复用</b>：旧实现无条件 stop+重建，后果是 ① 正在处理的
      *        命令回复拿到已停止的旧客户端（"OneBot 未连接"，回复丢失）；
      *        ② 事件线程里触发重连循环把重连线程打断（InterruptedException）。
-     *        连接器对象会自动重连/重读 URL，无需重建。
+     *        但**连接参数（host/port/path/token）改了必须重建** ——
+     *        客户端把这些存在构造时的 final 字段里，复用等于改配置不生效
+     *        （用户改了 token 却不重启服务器 → 永远 4001 循环）。
      */
     private void startConnector(String previousMode) {
         // 总开关：connector.QQ.enable = false → 完全不连 QQ（MC→QQ 也不再发送）。
@@ -256,8 +285,14 @@ public class KeleServerLinkMod {
         }
         boolean modeChanged = previousMode == null || !previousMode.equals(mode);
         if (!modeChanged && gateway != null) {
-            LOGGER.info("[Kele] 连接模式未变（{}），复用现有连接器", mode);
-        } else {
+            if (oneBotConnectionParamsChanged()) {
+                LOGGER.info("[Kele] 连接参数已变化，重建连接器");
+                modeChanged = true;
+            } else {
+                LOGGER.info("[Kele] 连接模式与参数均未变（{}），复用现有连接器", mode);
+            }
+        }
+        if (modeChanged) {
             stopConnector();
             if ("ws".equals(mode)) {
                 startWsMode();
