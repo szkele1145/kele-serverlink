@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,7 +24,7 @@ import java.util.regex.Pattern;
  */
 public final class UpdateChecker {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Update");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致）。 */
     public static final String CURRENT_VERSION = "1.0.0";

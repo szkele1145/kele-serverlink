@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -24,7 +25,7 @@ import java.util.Map;
  */
 public final class KeyWordSystem extends JsonStore {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/KeyWord");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/KeyWord");
 
     /** 关键词 → 回复内容。 */
     private final Map<String, String> keyWords = new LinkedHashMap<>();

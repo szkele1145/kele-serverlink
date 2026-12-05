@@ -1,5 +1,6 @@
 package com.kele.serverlink.whitelist;
 
+import com.kele.serverlink.util.KeleFileLog;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.server.MinecraftServer;
@@ -27,7 +28,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class WhitelistManager {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Whitelist");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Whitelist");
 
     private final MinecraftServer server;
 

@@ -1,5 +1,6 @@
 package com.kele.serverlink.mc;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.util.ColorCodes;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -36,7 +37,7 @@ import java.util.List;
  */
 public final class ChatInjector {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Inject");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Inject");
 
     /** 注入统计（/kele 状态用）。 */
     public static final class Stats {

@@ -1,5 +1,6 @@
 package com.kele.serverlink.command;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonObject;
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.qq.QQGateway;
@@ -25,7 +26,7 @@ import java.util.Set;
  */
 public final class CommandSystem {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Cmd");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Cmd");
 
     /** 平台标识（绑定关系里用）。 */
     public static final String PLATFORM_QQ = "QQ";

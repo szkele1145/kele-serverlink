@@ -1,5 +1,6 @@
 package com.kele.serverlink.mc;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.config.YamlConfig;
 import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.advancements.DisplayInfo;
@@ -27,7 +28,7 @@ import java.util.List;
  */
 public final class GameEventBroadcaster {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/GameEvent");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/GameEvent");
 
     private final YamlConfig config;
     /** 播报回调（主类提供：走 notice_forward_groups）。 */

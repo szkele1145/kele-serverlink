@@ -17,6 +17,7 @@ import com.kele.serverlink.system.BoundSystem;
 import com.kele.serverlink.system.KeyWordSystem;
 import com.kele.serverlink.system.TodoSystem;
 import com.kele.serverlink.util.ColorCodes;
+import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.vote.VoteSystem;
 import com.kele.serverlink.system.ActiveWhiteList;
 import com.kele.serverlink.system.Announcer;
@@ -70,7 +71,7 @@ import java.util.Map;
 public class KeleServerLinkMod {
 
     public static final String MODID = "keleserverlink";
-    public static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink");
+    public static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink");
 
     /** 配置。 */
     private YamlConfig config;
@@ -269,6 +270,8 @@ public class KeleServerLinkMod {
     /** 初始化配置。 */
     private void initConfig(MinecraftServer server) {
         Path configDir = server.getServerDirectory().resolve("config").resolve("keleserverlink");
+        // 日志文件与配置放同一目录：排障时把整个 config/keleserverlink/ 打包即可
+        KeleFileLog.init(configDir);
         Path configFile = configDir.resolve("config.yml");
         config = new YamlConfig(configFile);
         try {

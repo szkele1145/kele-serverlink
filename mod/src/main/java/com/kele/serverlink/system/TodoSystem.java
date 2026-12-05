@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.slf4j.Logger;
@@ -28,7 +29,7 @@ import java.util.Map;
  */
 public final class TodoSystem extends JsonStore {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Todo");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Todo");
 
     /** 单条待办。 */
     public static final class Todo {

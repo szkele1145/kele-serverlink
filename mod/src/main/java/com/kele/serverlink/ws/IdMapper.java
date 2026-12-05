@@ -1,5 +1,6 @@
 package com.kele.serverlink.ws;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.slf4j.Logger;
@@ -38,7 +39,7 @@ import java.util.Map;
  */
 public final class IdMapper {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/IdMap");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/IdMap");
 
     private static final long BASE_USER = 100_000_000_000L;
     private static final long BASE_GROUP = 200_000_000_000L;

@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.mc.CommandExecutor;
 import net.minecraft.server.MinecraftServer;
@@ -23,7 +24,7 @@ import java.util.function.Supplier;
  */
 public final class StartupCommands {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Startup");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Startup");
 
     private final YamlConfig config;
     private final Supplier<MinecraftServer> serverSupplier;

@@ -1,5 +1,6 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -27,7 +28,7 @@ import java.util.Map;
  */
 public class JsonStore {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/Store");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Store");
 
     private final Path file;
     /** 键 → 值（值的类型由子类决定）。 */

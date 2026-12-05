@@ -1,5 +1,6 @@
 package com.kele.serverlink.ws;
 
+import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.slf4j.Logger;
@@ -25,7 +26,7 @@ import java.time.Duration;
  */
 public final class QQTokenManager {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("KeleServerLink/QQToken");
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/QQToken");
 
     private static final String TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken";
     /** 提前 5 分钟刷新。 */
