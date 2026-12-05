@@ -1,0 +1,390 @@
+package com.kele.serverlink.qq;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.kele.serverlink.config.YamlConfig;
+import com.kele.serverlink.onebot.Segment;
+import com.kele.serverlink.util.KeleFileLog;
+import com.kele.serverlink.ws.IdMapper;
+import com.kele.serverlink.ws.QQOfficialClient;
+
+import java.util.List;
+
+/**
+ * 内置官方 QQbot 转接器（重写版 gensokyo 的核心）。
+ *
+ * <p>作用：在**进程内**把 OneBot v11 语义与 QQ 官方开放平台协议互转，
+ * 让用户不用额外跑 gensokyo / NapCat，也能使用 onebot 模式。
+ *
+ * <h2>方向一：OneBot 动作 → 官方 API</h2>
+ * 上层通过 {@link OneBotGateway} 产出 OneBot 语义调用（{@code List<Segment>}），
+ * 这里把段转成官方消息体（文本拼接 + @ 提及），再用
+ * {@link QQOfficialClient} 调官方 REST。返回 OneBot 风格响应，上层无感。
+ *
+ * <h2>方向二：官方事件 → OneBot v11 事件</h2>
+ * {@link #toOneBotEvent} 把官方 dispatch（群 @ 消息 / C2C 消息）转成 OneBot v11
+ * 事件 JSON（{@code post_type=message}、{@code message=[{type,data}]}、
+ * 虚拟号 group_id/user_id），随后由主类交给 {@code onOneBotEvent} —— 与
+ * 「外部 onebot 服务端推事件」走的是同一条路径。
+ *
+ * <h2>能力边界（官方协议限制，非实现取舍）</h2>
+ * <ul>
+ *   <li>群成员列表：官方不开放 → 返回空数组（{@code supportsMemberList=false}）</li>
+ *   <li>群名片：官方不开放 → 返回 failed</li>
+ *   <li>图片：官方需要先上传富媒体再发 {@code msg_type=7}；这里对 onebot
+ *       image 段做降级（保留 URL 文本），完整富媒体见待办</li>
+ *   <li>群号/用户号：官方只给 openid → 统一经 {@link IdMapper} 转成虚拟号</li>
+ * </ul>
+ */
+public final class EmbeddedGensokyo implements OneBotTransport {
+
+    private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/EmbeddedGensokyo");
+
+    private final QQOfficialClient api;
+    private final IdMapper idMapper;
+    private final YamlConfig config;
+    private final String appId;
+    /** 最近一条收到的官方消息 id（用于被动回复，避免主动消息限额）。 */
+    private volatile String lastMessageId = "";
+    private volatile int lastMsgSeq = 1;
+
+    public EmbeddedGensokyo(QQOfficialClient api, IdMapper idMapper, YamlConfig config, String appId) {
+        this.api = api;
+        this.idMapper = idMapper;
+        this.config = config;
+        this.appId = appId == null ? "" : appId;
+    }
+
+    @Override
+    public boolean isConnected() {
+        // 官方栈的连接状态由 ws 客户端维护；这里只要客户端对象在就认为可尝试发送
+        return api != null;
+    }
+
+    // ------------------------------------------------------------------ //
+    // OneBot 动作 → 官方 API
+    // ------------------------------------------------------------------ //
+
+    @Override
+    public JsonObject sendGroupMessage(String groupId, List<Segment> segments) {
+        String openid = resolveOpenid(groupId);
+        if (openid == null) {
+            return failed("群 " + groupId + " 未映射到官方 openid（用 #绑群 指定槽位）");
+        }
+        String content = toOfficialContent(segments, true);
+        JsonObject resp = api.sendGroupMessage(openid, content, takeMessageId(), nextSeq());
+        logResult("群消息", groupId, resp);
+        return ok(resp);
+    }
+
+    @Override
+    public JsonObject sendPrivateMessage(String userId, List<Segment> segments) {
+        String openid = resolveOpenid(userId);
+        if (openid == null) {
+            return failed("用户 " + userId + " 未映射到官方 openid");
+        }
+        String content = toOfficialContent(segments, false);
+        JsonObject resp = api.sendUserMessage(openid, content, takeMessageId(), nextSeq());
+        logResult("私聊消息", userId, resp);
+        return ok(resp);
+    }
+
+    @Override
+    public JsonObject sendTempMessage(String groupId, String userId, List<Segment> segments) {
+        // 官方没有「群临时会话」，按私聊处理（与 gensokyo 的降级一致）
+        return sendPrivateMessage(userId, segments);
+    }
+
+    @Override
+    public JsonObject getGroupMemberList(String groupId) {
+        // 官方开放平台不提供群成员列表接口 —— 明确返回空数组而不是报错，
+        // 让上层（如 #群成员）能优雅降级
+        JsonObject out = failed("官方协议不支持群成员列表");
+        out.add("data", new JsonArray());
+        return out;
+    }
+
+    @Override
+    public JsonObject getLoginInfo() {
+        JsonObject out = new JsonObject();
+        out.addProperty("status", "ok");
+        out.addProperty("retcode", 0);
+        JsonObject data = new JsonObject();
+        // 官方只有 openid / appid，没有真实 QQ 号 —— 用 appid 作为稳定标识
+        data.addProperty("user_id", appId);
+        data.addProperty("nickname", "kele-serverlink");
+        out.add("data", data);
+        return out;
+    }
+
+    @Override
+    public JsonObject setGroupCard(String groupId, String userId, String card) {
+        return failed("官方协议不支持修改群名片");
+    }
+
+    @Override
+    public JsonObject sendGroupNotice(String groupId, String content) {
+        return failed("官方协议不支持群公告");
+    }
+
+    // ------------------------------------------------------------------ //
+    // 段 → 官方消息内容
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 把 OneBot 消息段拼成官方消息文本。
+     *
+     * <p>官方文本消息支持 {@code <@openid>} 形式的提及；这里把 at 段转成
+     * 「@显示名」（更稳，避免 openid 映射失败时整条消息发不出去）。
+     */
+    private String toOfficialContent(List<Segment> segments, boolean isGroup) {
+        StringBuilder sb = new StringBuilder();
+        for (Segment s : segments) {
+            switch (s.type) {
+                case "text":
+                    sb.append(s.getText());
+                    break;
+                case "at": {
+                    String target = s.getTarget();
+                    if ("all".equals(target)) {
+                        sb.append("@全体成员");
+                    } else {
+                        String name = target;
+                        if (idMapper != null) {
+                            String virtual = idMapper.toVirtualUser(target);
+                            if (!virtual.equals(target)) {
+                                name = virtual;
+                            }
+                        }
+                        sb.append("@").append(name).append(' ');
+                    }
+                    break;
+                }
+                case "image": {
+                    // 富媒体（msg_type=7）需要先上传再发，本版降级为可读文本；
+                    // 保留 URL 便于人工点开，比直接丢更可用
+                    String url = imageUrl(s);
+                    sb.append(url.isEmpty() ? "[图片]" : "[图片:" + url + "]");
+                    break;
+                }
+                case "face": {
+                    String desc = com.kele.serverlink.util.QQEmoji.describe(s.getFaceId());
+                    sb.append(desc == null ? "[表情]" : desc);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String imageUrl(Segment s) {
+        JsonElement e = s.data.get("url");
+        if (e != null && !e.isJsonNull()) {
+            return e.getAsString();
+        }
+        e = s.data.get("file");
+        return e == null || e.isJsonNull() ? "" : e.getAsString();
+    }
+
+    /** 配置形态 id（槽位/虚拟号/真实号）→ 官方 openid。 */
+    private String resolveOpenid(String id) {
+        if (id == null || id.isEmpty()) {
+            return null;
+        }
+        if (idMapper == null) {
+            // 没映射器时：openid 本身就是官方 id 形态（含字母/长串）就直接用
+            return id;
+        }
+        String openid = idMapper.toOpenid(id);
+        return openid == null || openid.isEmpty() ? null : openid;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 官方事件 → OneBot v11 事件
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 把一条官方 dispatch 转成 OneBot v11 事件。
+     *
+     * @param eventType 官方事件类型（GROUP_AT_MESSAGE_CREATE / C2C_MESSAGE_CREATE …）
+     * @param payload   官方 data
+     * @param eventId   官方事件 id（用于被动回复）
+     * @return OneBot 事件 JSON；非消息事件返回 {@code null}
+     */
+    public JsonObject toOneBotEvent(String eventType, JsonObject payload, String eventId) {
+        boolean isGroup = "GROUP_AT_MESSAGE_CREATE".equals(eventType)
+                || "GROUP_MESSAGE_CREATE".equals(eventType);
+        boolean isC2c = "C2C_MESSAGE_CREATE".equals(eventType);
+        if (!isGroup && !isC2c) {
+            return null;
+        }
+        String content = extractContent(payload);
+        if (content == null || content.isEmpty()) {
+            return null;
+        }
+        String groupOpenid = str(payload, "group_openid", "");
+        String userOpenid = str(payload, "author.id", "");
+        if (userOpenid.isEmpty() && payload.has("author")) {
+            JsonElement a = payload.get("author");
+            if (a.isJsonObject()) {
+                userOpenid = str(a.getAsJsonObject(), "id", "");
+            }
+        }
+        String msgId = str(payload, "id", "");
+        if (!msgId.isEmpty()) {
+            lastMessageId = msgId;
+        }
+        String nick = "";
+        if (payload.has("author") && payload.get("author").isJsonObject()) {
+            JsonObject author = payload.getAsJsonObject("author");
+            String username = str(author, "username", "");
+            nick = !username.isEmpty() ? username : str(author, "member_openid", "");
+        }
+
+        // 官方 → 配置形态：群走槽位/虚拟号，用户走虚拟号
+        String groupId = groupOpenid;
+        if (isGroup && idMapper != null) {
+            String slot = idMapper.slotOfOpenid(groupOpenid);
+            if (slot != null) {
+                groupId = slot;
+            } else {
+                List<String> slots = new java.util.ArrayList<>();
+                slots.addAll(config.getIdList("connector.QQ.permissions.group_ids"));
+                slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
+                String bound = idMapper.autoBindSlot(groupOpenid, slots);
+                groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
+            }
+        }
+        String userId = idMapper != null ? idMapper.toVirtualUser(userOpenid) : userOpenid;
+
+        // 组装 OneBot v11 事件（与外部服务端推上来的结构一致）
+        JsonObject raw = new JsonObject();
+        raw.addProperty("post_type", "message");
+        raw.addProperty("message_type", isGroup ? "group" : "private");
+        raw.addProperty("time", System.currentTimeMillis() / 1000L);
+        raw.addProperty("self_id", appId);
+        raw.addProperty("group_id", groupId);
+        raw.addProperty("user_id", userId);
+        raw.add("message", contentToSegments(content));
+        raw.addProperty("raw_message", content);
+        JsonObject sender = new JsonObject();
+        sender.addProperty("user_id", userId);
+        sender.addProperty("nickname", nick.isEmpty() ? "QQ用户" : nick);
+        sender.addProperty("card", nick);
+        raw.add("sender", sender);
+        return raw;
+    }
+
+    /**
+     * 官方纯文本 → OneBot 消息段数组。
+     *
+     * <p>官方把图片等富媒体放在 {@code attachments}，且 content 里是占位文本；
+     * 这里识别 {@code <@openid>} 形式的提及转成 at 段，其余按 text 处理。
+     */
+    private JsonArray contentToSegments(String content) {
+        JsonArray arr = new JsonArray();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("<@!?([0-9A-Za-z_\\-]+)>").matcher(content);
+        int last = 0;
+        while (m.find()) {
+            if (m.start() > last) {
+                arr.add(textSegment(content.substring(last, m.start())));
+            }
+            JsonObject at = new JsonObject();
+            at.addProperty("type", "at");
+            JsonObject d = new JsonObject();
+            d.addProperty("qq", m.group(1));
+            at.add("data", d);
+            arr.add(at);
+            last = m.end();
+        }
+        if (last < content.length()) {
+            arr.add(textSegment(content.substring(last)));
+        }
+        if (arr.isEmpty()) {
+            arr.add(textSegment(content));
+        }
+        return arr;
+    }
+
+    private static JsonObject textSegment(String text) {
+        JsonObject seg = new JsonObject();
+        seg.addProperty("type", "text");
+        JsonObject d = new JsonObject();
+        d.addProperty("text", text);
+        seg.add("data", d);
+        return seg;
+    }
+
+    private static String extractContent(JsonObject payload) {
+        if (payload.has("content")) {
+            JsonElement e = payload.get("content");
+            return e.isJsonNull() ? "" : e.getAsString();
+        }
+        if (payload.has("message")) {
+            JsonElement msg = payload.get("message");
+            if (msg.isJsonPrimitive()) {
+                return msg.getAsString();
+            }
+            if (msg.isJsonObject()) {
+                return str(msg.getAsJsonObject(), "content", "");
+            }
+        }
+        return "";
+    }
+
+    private static String str(JsonObject obj, String dotted, String def) {
+        JsonElement cur = obj;
+        for (String part : dotted.split("\\.")) {
+            if (cur == null || !cur.isJsonObject()) {
+                return def;
+            }
+            cur = cur.getAsJsonObject().get(part);
+        }
+        return cur == null || cur.isJsonNull() ? def : cur.getAsString();
+    }
+
+    // ------------------------------------------------------------------ //
+    // 响应封装
+    // ------------------------------------------------------------------ //
+
+    private static JsonObject ok(JsonObject officialResp) {
+        JsonObject out = new JsonObject();
+        out.addProperty("status", "ok");
+        out.addProperty("retcode", 0);
+        out.add("data", officialResp == null ? new JsonObject() : officialResp);
+        return out;
+    }
+
+    private static JsonObject failed(String why) {
+        JsonObject out = new JsonObject();
+        out.addProperty("status", "failed");
+        out.addProperty("retcode", 100);
+        out.addProperty("wording", why);
+        return out;
+    }
+
+    private void logResult(String kind, String target, JsonObject resp) {
+        if (resp == null) {
+            LOGGER.warn("[内置转接器] {} -> {} 无响应", kind, target);
+            return;
+        }
+        JsonObject err = resp.has("code") || resp.has("message") ? resp : null;
+        if (err != null && (resp.has("code") || resp.has("message"))) {
+            LOGGER.warn("[内置转接器] {} -> {} 官方返回: {}", kind, target, resp);
+        }
+    }
+
+    /** 取最近一条消息 id（被动回复），用后不清空（官方允许多次回复同一 msg_id）。 */
+    private String takeMessageId() {
+        return lastMessageId.isEmpty() ? null : lastMessageId;
+    }
+
+    private int nextSeq() {
+        lastMsgSeq = lastMsgSeq % 5 + 1;
+        return lastMsgSeq;
+    }
+}

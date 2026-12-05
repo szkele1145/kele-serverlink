@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *       实现连过来（需要 mod 占用一个端口，仅在用户显式配置时启用）</li>
  * </ul>
  */
-public final class OneBotClient {
+public final class OneBotClient implements com.kele.serverlink.qq.OneBotTransport {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/OneBot");
 

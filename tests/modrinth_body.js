@@ -94,8 +94,7 @@ config/keleserverlink/
 
 ## Links
 
-- Source: https://github.com/szkele1145/kele-serverlink
-- Issues: https://github.com/szkele1145/kele-serverlink/issues
+Source code and the issue tracker are linked in this project's sidebar.
 
 ---
 
