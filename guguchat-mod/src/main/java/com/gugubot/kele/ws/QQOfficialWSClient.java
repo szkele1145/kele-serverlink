@@ -73,6 +73,19 @@ public final class QQOfficialWSClient {
                 t.setDaemon(true);
                 return t;
             });
+    /**
+     * 事件处理执行器（单线程，保事件顺序）。
+     *
+     * <p>dispatch 回调链里有 REST 请求（15s 超时），不能跑在 WS 接收线程；
+     * 单线程还保证事件处理完成序与到达序一致 —— Resume 位点（ackedSeq）
+     * 的推进依赖这个顺序，并发处理会让位点回退、重连后事件重复投递。
+     */
+    private volatile java.util.concurrent.ExecutorService dispatchExecutor =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-QQWS-Dispatch");
+                t.setDaemon(true);
+                return t;
+            });
     private final HttpClient http;
 
     private final AtomicReferenceHolder socketHolder = new AtomicReferenceHolder();
@@ -149,6 +162,9 @@ public final class QQOfficialWSClient {
         ScheduledFuture<?> hb = heartbeatTask;
         if (hb != null) {
             hb.cancel(false);
+        }
+        if (dispatchExecutor != null) {
+            dispatchExecutor.shutdownNow();
         }
         WebSocket ws = socketHolder.getAndSet(null);
         if (ws != null) {
@@ -322,11 +338,25 @@ public final class QQOfficialWSClient {
             }
             startHeartbeat();
         } else if (op == QQProtocol.OP_DISPATCH) {
+            // 事件处理投递到独立单线程执行器：dispatch 回调链里有 REST 请求
+            // （超时 15s），同步跑在接收线程会让消息风暴期间的接收堆积、
+            // 心跳也发不出去（心跳任务独立调度不受影响，但 ACK 读会延迟）。
+            // 与 OneBotClient 的死锁修复同款结构；单线程保事件顺序
+            // （Resume 位点推进依赖处理完成序，乱序会让 ackedSeq 回退）。
+            if (dispatchExecutor == null || stopping.get()) {
+                return;
+            }
             try {
-                handleDispatch(data);
-            } catch (Exception e) {
-                // 鉴权/解析异常不应杀死 WS 读循环；记录后由服务端超时踢触发重连
-                LOGGER.error("[QQ官方] Dispatch 处理异常: {}", e.toString());
+                dispatchExecutor.execute(() -> {
+                    try {
+                        handleDispatch(data);
+                    } catch (Exception e) {
+                        // 鉴权/解析异常不应杀死 WS 读循环；记录后由服务端超时踢触发重连
+                        LOGGER.error("[QQ官方] Dispatch 处理异常: {}", e.toString());
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                // 执行器已关（disconnect 中），丢弃
             }
         } else if (op == QQProtocol.OP_HEARTBEAT_ACK) {
             hbAckMiss.set(0);
