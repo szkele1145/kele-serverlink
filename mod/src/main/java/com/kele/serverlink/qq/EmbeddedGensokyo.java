@@ -45,8 +45,15 @@ public final class EmbeddedGensokyo implements OneBotTransport {
     private final IdMapper idMapper;
     private final YamlConfig config;
     private final String appId;
-    /** 最近一条收到的官方消息 id（用于被动回复，避免主动消息限额）。 */
-    private volatile String lastMessageId = "";
+    /**
+     * 每个会话（群 openid / 用户 openid）最近一条消息 id，用于**被动回复**
+     * （带 msg_id 不占主动消息额度）。
+     *
+     * <p>必须按会话分开记：官方 msg_id 有生命周期且绑定会话，拿 A 群的
+     * msg_id 去回 B 群会被拒（自查发现的缺陷，原来是全局单值）。
+     */
+    private final java.util.Map<String, String> lastMsgIdBySession =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private volatile int lastMsgSeq = 1;
 
     public EmbeddedGensokyo(QQOfficialClient api, IdMapper idMapper, YamlConfig config, String appId) {
@@ -73,7 +80,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             return failed("群 " + groupId + " 未映射到官方 openid（用 #绑群 指定槽位）");
         }
         String content = toOfficialContent(segments, true);
-        JsonObject resp = api.sendGroupMessage(openid, content, takeMessageId(), nextSeq());
+        JsonObject resp = api.sendGroupMessage(openid, content, takeMessageId(openid), nextSeq());
         logResult("群消息", groupId, resp);
         return ok(resp);
     }
@@ -85,7 +92,8 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             return failed("用户 " + userId + " 未映射到官方 openid");
         }
         String content = toOfficialContent(segments, false);
-        JsonObject resp = api.sendUserMessage(openid, content, takeMessageId(), nextSeq());
+        JsonObject resp = api.sendUserMessage(openid, content,
+                takeMessageId("c2c:" + openid), nextSeq());
         logResult("私聊消息", userId, resp);
         return ok(resp);
     }
@@ -246,7 +254,9 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         }
         String msgId = str(payload, "id", "");
         if (!msgId.isEmpty()) {
-            lastMessageId = msgId;
+            // 群消息按 group_openid 记，私聊按 user openid 记
+            String sessionKey = isGroup ? groupOpenid : ("c2c:" + userOpenid);
+            lastMsgIdBySession.put(sessionKey, msgId);
         }
         String nick = "";
         if (payload.has("author") && payload.get("author").isJsonObject()) {
@@ -447,9 +457,9 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         }
     }
 
-    /** 取最近一条消息 id（被动回复），用后不清空（官方允许多次回复同一 msg_id）。 */
-    private String takeMessageId() {
-        return lastMessageId.isEmpty() ? null : lastMessageId;
+    /** 取该会话最近一条消息 id（被动回复），用后不清空（官方允许多次回复同一 msg_id）。 */
+    private String takeMessageId(String sessionKey) {
+        return lastMsgIdBySession.get(sessionKey);
     }
 
     private int nextSeq() {
