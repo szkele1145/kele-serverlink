@@ -77,6 +77,13 @@ public final class CommandSystem {
     private com.kele.serverlink.system.StartupCommands startupCommands;
     /** 配置检验。 */
     private com.kele.serverlink.system.ConfigChecker configChecker;
+    /** 活跃白名单。 */
+    private com.kele.serverlink.system.ActiveWhiteList activeWhiteList;
+
+    /** 注入活跃白名单。 */
+    public void setActiveWhiteList(com.kele.serverlink.system.ActiveWhiteList w) {
+        this.activeWhiteList = w;
+    }
 
     /** 注入启动指令。 */
     public void setStartupCommands(com.kele.serverlink.system.StartupCommands s) {
@@ -250,6 +257,22 @@ public final class CommandSystem {
             case "未绑定":
             case "unbound":
                 return handleUnbound(ctx, reply);
+            case "活跃白名单":
+            case "activewhitelist":
+                if (activeWhiteList == null) {
+                    reply.accept("活跃白名单未初始化。");
+                    return true;
+                }
+                if (!ctx.isAdmin) {
+                    reply.accept("仅管理员可管理活跃白名单。");
+                    return true;
+                }
+                reply.accept(activeWhiteList.handleCommand(args));
+                return true;
+            case "检查更新":
+            case "update":
+                reply.accept(new com.kele.serverlink.system.UpdateChecker().check().message());
+                return true;
             case "投票":
             case "vote":
                 if (voteSystem == null) {
@@ -1166,6 +1189,7 @@ public final class CommandSystem {
                 p + "投票 列表|类型|删除     群投票（发关键词发起与表决）",
                 p + "排行 在线|发言|死亡     玩家排行榜",
                 p + "未绑定                   在线未绑定玩家",
+                p + "活跃白名单 添加|删除|列表  标记活跃玩家",
                 "",
                 "「群管理」（管理员）",
                 p + "绑群 <群号>            官方模式：把当前群绑到配置槽位",

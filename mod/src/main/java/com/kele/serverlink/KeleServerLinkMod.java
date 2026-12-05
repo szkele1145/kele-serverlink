@@ -18,6 +18,7 @@ import com.kele.serverlink.system.KeyWordSystem;
 import com.kele.serverlink.system.TodoSystem;
 import com.kele.serverlink.util.ColorCodes;
 import com.kele.serverlink.vote.VoteSystem;
+import com.kele.serverlink.system.ActiveWhiteList;
 import com.kele.serverlink.system.Announcer;
 import com.kele.serverlink.system.ConfigChecker;
 import com.kele.serverlink.system.StartupCommands;
@@ -123,6 +124,11 @@ public class KeleServerLinkMod {
     private StartupCommands startupCommands;
     /** 绑定提醒的限频记录（userId → 上次提示时间）。 */
     private final java.util.Map<String, Long> boundNoticeAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 活跃白名单。 */
+    private ActiveWhiteList activeWhiteList;
+    /** 离开时间记录（用于延迟离开播报与防重连刷屏）。 */
+    private final java.util.Map<String, Long> leaveAt =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** 玩家统计（在线时长 / 发言 / 死亡）。 */
     private PlayerStats playerStats;
@@ -315,6 +321,9 @@ public class KeleServerLinkMod {
         playerStats = new PlayerStats(dataDir.resolve("stats.json"));
         playerStats.load();
 
+        activeWhiteList = new ActiveWhiteList(dataDir.resolve("active_whitelist.json"));
+        activeWhiteList.load();
+
         commandExecutor = new CommandExecutor(server);
         gameEventBroadcaster = new GameEventBroadcaster(config, this::broadcastNotice);
     }
@@ -432,6 +441,9 @@ public class KeleServerLinkMod {
         }
         if (startupCommands != null) {
             commandSystem.setStartupCommands(startupCommands);
+        }
+        if (activeWhiteList != null) {
+            commandSystem.setActiveWhiteList(activeWhiteList);
         }
         // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
         // 等系统对象保持 —— 数据都在同一个实例里）
@@ -1166,6 +1178,16 @@ public class KeleServerLinkMod {
         // 否则排行榜的在线时长会漏掉所有关闭播报的服务器
         String onlineName = player.getGameProfile().getName();
         loginTimes.put(onlineName, System.currentTimeMillis());
+        // 冷却期内的「离开→立刻重进」不播报加入（原版 player_notice 语义：
+        // 重连/闪退会刷出一串加入/离开，冷却用来压掉噪音）；同时取消待发的
+        // 延迟离开播报 —— 玩家已经回来了，不该再报他离开
+        long joinCooldownMs = config.getInt("connector.minecraft.player_notice_cooldown", 0) * 1000L;
+        if (joinCooldownMs > 0) {
+            Long leftAt = leaveAt.remove(onlineName);
+            if (leftAt != null && System.currentTimeMillis() - leftAt < joinCooldownMs) {
+                return;
+            }
+        }
         if (!config.getBoolean("connector.minecraft.player_join_notice", true)) {
             return;
         }
@@ -1198,7 +1220,31 @@ public class KeleServerLinkMod {
         if (isBotPlayer(name)) {
             return;
         }
-        String msg = "[" + name + " 离开了游戏]";
+                // ---- 延迟离开播报（player_notice_cooldown）----
+        // 冷却 > 0 时延迟播报：玩家闪退/重连时先别报，冷却结束还没回来才发；
+        // 重进时 onPlayerLogin 会取消这条待发播报（见 leaveAt.remove）。
+        long leaveCooldownMs = config.getInt("connector.minecraft.player_notice_cooldown", 0) * 1000L;
+        if (leaveCooldownMs > 0) {
+            leaveAt.put(name, System.currentTimeMillis());
+            java.util.concurrent.ScheduledExecutorService sched = voteScheduler;
+            if (sched != null) {
+                try {
+                    sched.schedule(() -> {
+                        if (leaveAt.remove(name) != null) {
+                            for (String g : noticeGroupIds()) {
+                                sendToGroup(g, "[" + name + " \u79bb\u5f00\u6e38\u620f]");
+                            }
+                        }
+                    }, leaveCooldownMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    return;
+                } catch (Exception e) {
+                    LOGGER.warn("[Kele] \u5ef6\u8fdf\u79bb\u5f00\u64ad\u62a5\u8c03\u5ea6\u5931\u8d25: {}", e.toString());
+                }
+            }
+            leaveAt.remove(name);
+        }
+
+String msg = "[" + name + " 离开了游戏]";
         for (String groupId : noticeGroupIds()) {
             sendToGroup(groupId, msg);
         }
