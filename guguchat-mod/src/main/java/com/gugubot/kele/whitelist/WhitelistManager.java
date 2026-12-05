@@ -99,21 +99,31 @@ public final class WhitelistManager {
     /**
      * 执行一条服务端命令（以控制台身份）。
      *
-     * @param command 命令（不含前导 /）
-     * @return 是否执行成功
+     * <p><b>线程约束</b>：绑定命令从 WS 接收线程进来，brigadier 执行必须
+     * 在服务器主线程（与 CommandExecutor 同款约束）—— 否则与 tick 循环
+     * 并发读写白名单文件，轻则输出错乱、重则 whitelist.json 写坏。
      */
     private boolean runCommand(String command) {
         if (server == null) {
             return false;
         }
-        try {
-            Commands commands = server.getCommands();
-            CommandSourceStack source = server.createCommandSourceStack();
-            commands.performPrefixedCommand(source, command);
-            return true;
-        } catch (Exception e) {
-            LOGGER.warn("[白名单] 执行 '{}' 失败: {}", command, e.toString());
-            return false;
+        java.util.concurrent.atomic.AtomicBoolean ok =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        Runnable task = () -> {
+            try {
+                Commands commands = server.getCommands();
+                CommandSourceStack source = server.createCommandSourceStack();
+                commands.performPrefixedCommand(source, command);
+                ok.set(true);
+            } catch (Exception e) {
+                LOGGER.warn("[白名单] 执行 '{}' 失败: {}", command, e.toString());
+            }
+        };
+        if (server.isSameThread()) {
+            task.run();
+        } else {
+            server.executeBlocking(task);
         }
+        return ok.get();
     }
 }
