@@ -65,7 +65,16 @@ public final class GameEventBroadcaster {
         LocalizedNames.ensureLoaded(player.getServer());
         String title = LocalizedNames.text(display.getTitle());
         String name = player.getGameProfile().getName();
-        broadcast(name + " 达成了成就 [" + title + "]");
+        // 非原版成就带上 mod 标识：很多 mod 的成就名是「增强」「开始」这种
+        // 短词，脱离 mod 上下文完全看不懂（用户实测：[增强] 不知道是什么）。
+        String ns = "minecraft";
+        try {
+            ns = holder.id().getNamespace();
+        } catch (Exception ignored) {
+            // id 取不到就当原版
+        }
+        String suffix = "minecraft".equals(ns) ? "" : "（" + ns + "）";
+        broadcast(name + " 达成了成就 [" + title + "]" + suffix);
     }
 
     /** 玩家死亡。 */
