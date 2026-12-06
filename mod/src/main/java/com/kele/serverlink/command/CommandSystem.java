@@ -413,7 +413,16 @@ public final class CommandSystem {
             return true;
         }
         String slot = args.split("\\s+")[0];
-        String bound = idMapper.bindSlotManually(ctx.groupId, slot);
+        // ctx.groupId 是配置形态（槽位号/虚拟号），IdMapper 里槽位表存的是
+        // openid —— 必须先归一化，否则会把虚拟号当 openid 写进槽位表，
+        // 之后所有发往该槽位的消息都报 40011028（审查发现）。
+        String openidForSlot = idMapper.toOpenid(ctx.groupId);
+        if (openidForSlot == null || openidForSlot.isEmpty()
+                || openidForSlot.equals(ctx.groupId)) {
+            String bySlot = idMapper.openidOfSlot(ctx.groupId);
+            openidForSlot = (bySlot == null || bySlot.isEmpty()) ? openidForSlot : bySlot;
+        }
+        String bound = idMapper.bindSlotManually(openidForSlot, slot);
         if (bound == null) {
             reply.accept("绑定失败：槽位 " + slot + " 已被其它群占用（用 #解绑群 先解除，或换一个空槽位）。");
             return true;
@@ -436,7 +445,14 @@ public final class CommandSystem {
             reply.accept("请在需要解绑的群里发送该命令（解绑对象是当前群）。");
             return true;
         }
-        boolean ok = idMapper.unbindSlot(ctx.groupId);
+        // 同 #绑群：先归一化成 openid（unbindSlot 内部按 openid 匹配）
+        String openidUnbind = idMapper.toOpenid(ctx.groupId);
+        if (openidUnbind == null || openidUnbind.isEmpty()
+                || openidUnbind.equals(ctx.groupId)) {
+            String bySlot2 = idMapper.openidOfSlot(ctx.groupId);
+            openidUnbind = (bySlot2 == null || bySlot2.isEmpty()) ? openidUnbind : bySlot2;
+        }
+        boolean ok = idMapper.unbindSlot(openidUnbind);
         reply.accept(ok ? "已解除当前群的槽位绑定。" : "当前群没有槽位绑定。");
         return true;
     }
@@ -829,6 +845,15 @@ public final class CommandSystem {
             }
         }
 
+        // **先取快照再解绑**：unbind 会清掉账号索引，之后再 findByAccount
+        // 必然返回 null，白名单就永远清不掉（审查发现）。查询顺序不能反。
+        java.util.List<String> namesBefore = new java.util.ArrayList<>();
+        BoundSystem.Player beforeAcc = boundSystem.findByAccount(PLATFORM_QQ, targetAccount);
+        if (beforeAcc != null) {
+            namesBefore.add(beforeAcc.name);
+            namesBefore.addAll(beforeAcc.javaName);
+            namesBefore.addAll(beforeAcc.bedrockName);
+        }
         boolean ok = boundSystem.unbind(PLATFORM_QQ, targetAccount, playerName);
         if (!ok) {
             reply.accept("未找到绑定关系。");
@@ -1377,7 +1402,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.15";
+    public static final String VERSION = "1.0.16";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。

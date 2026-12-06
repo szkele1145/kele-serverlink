@@ -63,6 +63,8 @@ public final class IdMapper {
     private final Map<String, String> groupRev = new LinkedHashMap<>();
     /** openid → 虚拟用户号。 */
     private final Map<String, String> userVirtual = new LinkedHashMap<>();
+    /** 虚拟用户号 → openid（toOpenid 反查用；无它则私聊回复全挂）。 */
+    private final Map<String, String> userRev = new LinkedHashMap<>();
     /** 真实群号槽位 → openid（自动绑定结果）。 */
     private final Map<String, String> slotBinding = new LinkedHashMap<>();
     /** 下一个可用群号计数。 */
@@ -93,6 +95,11 @@ public final class IdMapper {
                 slotBinding.clear();
                 fill(root, "group_map", groupVirtual);
                 fill(root, "user_map", userVirtual);
+            // 由正向表重建反向表（与群映射同款）
+            userRev.clear();
+            for (java.util.Map.Entry<String, String> e : userVirtual.entrySet()) {
+                userRev.put(e.getValue(), e.getKey());
+            }
                 for (Map.Entry<String, String> e : groupVirtual.entrySet()) {
                     groupRev.put(e.getValue(), e.getKey());
                 }
@@ -226,6 +233,7 @@ public final class IdMapper {
             // 用户也要冲突检测：两个 openid 撞同一虚拟号会让绑定关系互相污染
             String virtual = hashVirtual(openid, BASE_USER, USER_RANGE, userVirtual.values());
             userVirtual.put(openid, virtual);
+            userRev.put(virtual, openid);
             save();
             LOGGER.info("[ID映射] 用户 {} → 虚拟号 {}", mask(openid), virtual);
             return virtual;
@@ -245,7 +253,7 @@ public final class IdMapper {
             if (openid != null) {
                 return openid;
             }
-            openid = userVirtual.get(virtual);
+            openid = userRev.get(virtual);
             return openid == null ? virtual : openid;
         }
     }

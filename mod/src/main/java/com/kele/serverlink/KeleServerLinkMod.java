@@ -861,6 +861,12 @@ public class KeleServerLinkMod {
         if (plain.isEmpty()) {
             return;
         }
+        // ws 直连路径的正文也必须剥 § 颜色码：QQ 用户可发 §c§l 伪造游戏内
+        // 彩色“管理员”字样（onebot 路径经 toPlainText 已剥，这里补对称）
+        plain = com.kele.serverlink.util.ColorCodes.strip(plain);
+        if (plain.isEmpty()) {
+            return;
+        }
         // 群消息按监听列表过滤（group_ids / admin_group_ids）
         if (isGroup && !shouldAcceptGroupMessage(groupId)) {
             return;
@@ -1194,8 +1200,10 @@ public class KeleServerLinkMod {
         if (voteSystem != null) {
             boolean adminForVote = commandSystem != null
                     && commandSystem.isAdmin(userId, isGroup ? groupId : null);
+            // 用剥过 @ 的文本判定投票关键词：官方 content 以 @<openid> 开头，
+            // 用原文则 startsWith(“同意”) 永远不匹配 → ws 模式投票全失效
             String voteReply = voteSystem.handleKeyword(
-                    isGroup, groupId, userId, displayName, adminForVote, plain);
+                    isGroup, groupId, userId, displayName, adminForVote, commandProbe);
             if (voteReply != null) {
                 if (isGroup) {
                     sendToGroup(groupId, voteReply);
@@ -1324,8 +1332,11 @@ public class KeleServerLinkMod {
         for (String groupId : forwardGroupIds()) {
             ioFor(groupId).execute(() -> {
                 try {
-                    sendToGroup(groupId, finalMessage);
-                    sentOk.incrementAndGet();
+                    if (sendToGroup(groupId, finalMessage)) {
+                        sentOk.incrementAndGet();
+                    } else {
+                        sentFail.incrementAndGet();
+                    }
                 } catch (Exception e) {
                     sentFail.incrementAndGet();
                     LOGGER.warn("[Kele] 转发到群 {} 失败: {}", groupId, e.toString());
@@ -1465,15 +1476,15 @@ public class KeleServerLinkMod {
      * <p>走统一网关门面 —— onebot 与 ws 两种模式的发送逻辑、错误提示、
      * 失败语义完全一致（上层不区分模式）。
      */
-    private void sendToGroup(String groupId, String message) {
+    private boolean sendToGroup(String groupId, String message) {
         QQGateway gw = gateway;
         if (gw == null) {
             LOGGER.warn("[Kele] QQ 网关未初始化，消息未发送");
-            return;
+            return false;
         }
         if (!gw.isConnected()) {
             LOGGER.warn("[Kele] QQ 未连接，消息未送达群 {}", groupId);
-            return;
+            return false;
         }
         try {
             List<Segment> segs = new ArrayList<>();
@@ -1481,9 +1492,10 @@ public class KeleServerLinkMod {
             gw.sendGroupMessage(groupId, segs);
         } catch (Exception e) {
             LOGGER.warn("[Kele] 发送到群 {} 失败: {}", groupId, e.toString());
+            return false;
         }
+        return true;
     }
-
     /**
      * 发送到 QQ 用户（私聊）。
      *
@@ -1533,8 +1545,10 @@ public class KeleServerLinkMod {
             return; // 假人（Carpet /bot 等）不播报，避免刷群
         }
         String msg = "[" + name + " 加入了游戏]";
+        // 进出播报跑在 MC 主线程，sendToGroup 是阻塞 HTTP —— 同步发会卡服
+        // （与 onServerChat 同理），必须丢到 IO 线程
         for (String groupId : noticeGroupIds()) {
-            sendToGroup(groupId, msg);
+            ioFor(groupId).execute(() -> sendToGroup(groupId, msg));
         }
     }
 
@@ -1582,8 +1596,9 @@ public class KeleServerLinkMod {
         }
 
 String msg = "[" + name + " 离开了游戏]";
+        // 同加入播报：不在主线程同步发 HTTP
         for (String groupId : noticeGroupIds()) {
-            sendToGroup(groupId, msg);
+            ioFor(groupId).execute(() -> sendToGroup(groupId, msg));
         }
     }
 
