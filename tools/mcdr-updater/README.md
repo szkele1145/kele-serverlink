@@ -59,3 +59,24 @@
 - 日志前缀 `[Updater]`
 - 被限流（HTTP 403/429）→ 填 `github_token`
 - 想回退：`mods/.backup/` 里拿出旧 jar 覆盖回去
+
+
+## 关于 #mcdr 命令转发
+
+**mod 1.0.0+ 已内置该能力，本插件不再是必需品。**
+
+mod 侧的实现：#mcdr !!MCDR reload → mod 往服务器 stdout 输出一行标准玩家
+聊天格式 [HH:mm:ss] [Server thread/INFO]: <KeleBot> !!MCDR reload；MCDR 的
+GeneralReactor 会把任何「来源是服务器输出且能解析出玩家名」的行交给
+command_manager 执行，于是这条命令被当作 KeleBot 发出的 MCDR 命令执行。
+
+**只需在 MCDR 的 config/permission.yml 里授权一次：**
+
+`yaml
+KeleBot: admin
+`
+
+（名字对应 mod 配置里的 mcdr.executor_name。）
+
+本插件里的 on_info 监听 [KELE_MCDR] 标记的旧通道保留下来做向后兼容
+（老版本 mod 走这条），新版本 mod 不会触发它，两者不冲突。
