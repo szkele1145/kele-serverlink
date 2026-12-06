@@ -59,6 +59,10 @@ public final class Announcer {
     private long lastAlertAt;
     /** 最近一次告警时的 TPS（进入告警后不重复推）。 */
     private boolean alerting;
+    /** 本次卡顿开始时间（毫秒）；0 表示当前没在卡。 */
+    private long lagStartedAt;
+    /** 本次卡顿期间的最低 TPS。 */
+    private double lagMinTps = 20.0;
 
     public Announcer(YamlConfig config, Supplier<MinecraftServer> serverSupplier,
                      BiConsumer<String, String> sender) {
@@ -190,13 +194,43 @@ public final class Announcer {
         if (!lagging) {
             // 恢复正常：清累计，允许下次再报
             if (alerting) {
-                LOGGER.info("[告警] TPS 已恢复（{}）", String.format("%.2f", stats.tps));
+                long lastedSec = lagStartedAt > 0
+                        ? (System.currentTimeMillis() - lagStartedAt) / 1000 : 0;
+                double minTps = lagMinTps;
+                LOGGER.info("[告警] TPS 已恢复（{}），持续约 {}s，最低 {}",
+                        String.format("%.2f", stats.tps), lastedSec,
+                        String.format("%.2f", minTps));
+                // **恢复后补发**：卡得最狠的时候，本模组的告警线程可能也跑不动
+                // （GC/CPU 打满），那一刻发不出 QQ 消息是物理限制。恢复后补一条
+                // 总结，至少让用户知道「刚才卡了多久、最低到多少」。
+                if (lastedSec >= 5
+                        && config.getBoolean("system.lag_alert.recover_notice", true)) {
+                    String txt = String.format(
+                            "服务器卡顿已恢复\n持续约 %d 秒\n最低 TPS：%.2f\n当前 TPS：%.2f",
+                            lastedSec, minTps, stats.tps);
+                    for (String groupId : targetGroups("system.lag_alert.groups")) {
+                        try {
+                            sender.accept(groupId, txt);
+                        } catch (Exception e) {
+                            LOGGER.warn("[告警] 恢复通知发送到群 {} 失败: {}",
+                                    groupId, e.toString());
+                        }
+                    }
+                }
             }
             lagAccumulated = 0;
             alerting = false;
+            lagStartedAt = 0;
+            lagMinTps = 20.0;
             return;
         }
 
+        if (lagStartedAt == 0) {
+            lagStartedAt = System.currentTimeMillis();
+        }
+        if (stats.tps < lagMinTps) {
+            lagMinTps = stats.tps;
+        }
         lagAccumulated += 1.0;
         if (lagAccumulated < needSeconds) {
             return;

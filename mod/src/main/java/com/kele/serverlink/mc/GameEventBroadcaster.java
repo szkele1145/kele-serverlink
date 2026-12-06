@@ -61,7 +61,9 @@ public final class GameEventBroadcaster {
         if (display == null) {
             return; // 无展示信息的进度（配方解锁等）不播报
         }
-        String title = display.getTitle().getString();
+        // 服务端 locale 是 en_us，getString() 永远英文 → 先查 zh_cn
+        LocalizedNames.ensureLoaded(player.getServer());
+        String title = LocalizedNames.text(display.getTitle());
         String name = player.getGameProfile().getName();
         broadcast("[.broadcast] " + name + " 达成了成就 [" + title + "]");
     }
@@ -76,7 +78,8 @@ public final class GameEventBroadcaster {
         }
         String name = player.getGameProfile().getName();
         Component deathMsg = event.getSource().getLocalizedDeathMessage(player);
-        String text = deathMsg == null ? "" : deathMsg.getString();
+        LocalizedNames.ensureLoaded(player.getServer());
+        String text = deathMsg == null ? "" : LocalizedNames.text(deathMsg);
         // 死亡消息通常已含玩家名（"Steve 被..."），整条转发
         broadcast(text.isEmpty()
                 ? "[broadcast] " + name + " 死了"
