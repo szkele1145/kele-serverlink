@@ -108,22 +108,22 @@ public final class WsGateway implements QQGateway {
     @Override
     public void sendGroupFile(String groupId, String fileUrl, String fileName) {
         String openid = resolveOpenid(groupId);
-        // 官方只接受 URL（腾讯服务器去拉）；GitHub 地址是 302，先解析直链
-        String direct = com.kele.serverlink.util.DirectUrl.resolve(fileUrl);
-        try {
-            // fileType=4 表示「文件」
-            api.sendGroupMediaMessage(openid, 4, direct, null, null, 1, true);
-        } catch (Exception first) {
-            if (!direct.equals(fileUrl)) {
-                try {
-                    api.sendGroupMediaMessage(openid, 4, fileUrl, null, null, 1, true);
-                    return;
-                } catch (Exception second) {
-                    first = second;
-                }
+        // 官方只接受 URL（腾讯服务器去拉）；GitHub 是 302 且国内不稳 →
+        // 依次尝试「直链 → 原地址 → 加速镜像」
+        // ws 网关没有 config 引用，这里用内置默认镜像
+        java.util.List<String> candidates = com.kele.serverlink.util.DirectUrl
+                .candidates(fileUrl, "https://ghproxy.net/,https://gh-proxy.com/");
+        Exception last = null;
+        for (int i = 0; i < candidates.size(); i++) {
+            try {
+                api.sendGroupMediaMessage(openid, 4, candidates.get(i), null, null, 1, true);
+                return;
+            } catch (Exception e) {
+                last = e;
             }
-            throw new QQGatewayException("发送群文件失败: " + first.getMessage(), first);
         }
+        throw new QQGatewayException("发送群文件失败: "
+                + (last == null ? "没有可用地址" : last.getMessage()), last);
     }
 
     @Override
