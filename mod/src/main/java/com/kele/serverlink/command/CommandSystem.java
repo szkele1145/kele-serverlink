@@ -293,7 +293,8 @@ public final class CommandSystem {
                 return true;
             case "检查更新":
             case "update":
-                reply.accept(new com.kele.serverlink.system.UpdateChecker().check(config).message());
+                reply.accept(new com.kele.serverlink.system.UpdateChecker()
+                    .checkByDate(config).message());
                 return true;
             case "投票":
             case "vote":

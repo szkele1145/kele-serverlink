@@ -103,3 +103,13 @@ jar {
         ]
     }
 }
+
+// 构建时间戳：写进 META-INF/keleserverlink-build.txt，供 #检查更新 按
+// **日期**判断新版本（版本号可能重复使用，日期不会）。
+processResources {
+    def stamp = System.currentTimeMillis()
+    inputs.property('buildStamp', stamp)
+    filesMatching('META-INF/keleserverlink-build.txt') {
+        expand(buildTime: stamp)
+    }
+}
