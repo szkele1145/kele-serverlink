@@ -140,12 +140,47 @@ public class KeleServerLinkMod {
      * IO 上 —— 表现为 TPS 下跌、注入到游戏的 QQ 消息积压（用户感知为「双向
      * 都丢消息」），严重时触发服务端看门狗重启。
      */
-    private final java.util.concurrent.ExecutorService ioExecutor =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "KeleServerLink-IO");
+    /**
+     * 出站分区执行器：**同一个群的消息串行，不同群并行**。
+     *
+     * <p>为什么不能简单开多线程：官方要求同一 {@code msg_id} 的
+     * {@code msg_seq} 递增不重复，并发发同一个群会撞 seq、也会让消息乱序。
+     * 所以按 {@code groupId} 哈希固定分区到 N 个**单线程**执行器：
+     * <ul>
+     *   <li>同群 → 落到同一个执行器 → 天然串行，seq 与顺序都安全；</li>
+     *   <li>跨群 → 分布在不同执行器 → 并行提升吞吐；</li>
+     *   <li>每个执行器内部串行，也顺带避免了打爆官方频率限制。</li>
+     * </ul>
+     */
+    private final java.util.concurrent.ExecutorService[] ioExecutors =
+            createIoExecutors(4);
+
+    private static java.util.concurrent.ExecutorService[] createIoExecutors(int n) {
+        java.util.concurrent.ExecutorService[] arr =
+                new java.util.concurrent.ExecutorService[n];
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            arr[i] = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-IO-" + idx);
                 t.setDaemon(true);
                 return t;
             });
+        }
+        return arr;
+    }
+
+    /** 按群号选择执行器（同群必然同区）。 */
+    private java.util.concurrent.ExecutorService ioFor(String groupId) {
+        int idx = Math.floorMod(groupId == null ? 0 : groupId.hashCode(),
+                ioExecutors.length);
+        return ioExecutors[idx];
+    }
+
+    /** 出站发送计数（排查丢消息用）。 */
+    private final java.util.concurrent.atomic.AtomicLong sentOk =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong sentFail =
+            new java.util.concurrent.atomic.AtomicLong();
 
     /**
      * 群显示名（{@code group_names.json}，由 {@code #设置群名} 维护）。
@@ -510,6 +545,7 @@ public class KeleServerLinkMod {
         // 命令系统依赖网关 —— 网关建好后再建，两种模式的命令行为一致
         commandSystem = new CommandSystem(config, boundSystem, gateway);
         commandSystem.setGroupNames(groupNames);
+        commandSystem.setSendStats(sentOk::get, sentFail::get);
         if (whitelistManager != null) {
             commandSystem.setWhitelistManager(whitelistManager);
         }
@@ -1283,17 +1319,19 @@ public class KeleServerLinkMod {
         String sourceName = config.getString("connector.minecraft.source_name", "Minecraft");
         String message = renderChatTemplate(sourceName, senderName) + text;
 
-        // 异步发送：绝不在主线程做 HTTP（见 ioExecutor 注释）
+        // 异步发送：绝不在主线程做 HTTP；按群分区并行（同群串行）
         final String finalMessage = message;
-        ioExecutor.execute(() -> {
-            for (String groupId : forwardGroupIds()) {
+        for (String groupId : forwardGroupIds()) {
+            ioFor(groupId).execute(() -> {
                 try {
                     sendToGroup(groupId, finalMessage);
+                    sentOk.incrementAndGet();
                 } catch (Exception e) {
+                    sentFail.incrementAndGet();
                     LOGGER.warn("[Kele] 转发到群 {} 失败: {}", groupId, e.toString());
                 }
-            }
-        });
+            });
+        }
     }
 
     /**
