@@ -66,4 +66,44 @@ public final class DirectUrl {
             return url;
         }
     }
+
+    /**
+     * 生成「依次尝试」的候选 URL 列表。
+     *
+     * <p>顺序：302 直链 → 原始地址 → 各加速镜像。GitHub 在国内不稳定，
+     * 单一路径失败很常见，多试几个总能成（实测 ghproxy.net / gh-proxy.com
+     * 目前可用）。
+     *
+     * <p>镜像用法：{@code 前缀 + 原始 URL}（gh-proxy 系列的标准格式）。
+     *
+     * @param url       原始下载地址
+     * @param mirrorCsv 逗号/分号/空白分隔的镜像前缀，可为空
+     * @return 去重后的候选列表（至少含原始地址）
+     */
+    public static java.util.List<String> candidates(String url, String mirrorCsv) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (url == null || url.isEmpty()) {
+            return out;
+        }
+        String direct = resolve(url);
+        if (direct != null && !direct.isEmpty() && !direct.equals(url)) {
+            out.add(direct);
+        }
+        if (!out.contains(url)) {
+            out.add(url);
+        }
+        if (mirrorCsv != null && !mirrorCsv.isEmpty()) {
+            for (String prefix : mirrorCsv.split("[,;\\s]+")) {
+                if (prefix == null || prefix.isEmpty()) {
+                    continue;
+                }
+                String fixed = prefix.endsWith("/") ? prefix : prefix + "/";
+                String candidate = fixed + url;
+                if (!out.contains(candidate)) {
+                    out.add(candidate);
+                }
+            }
+        }
+        return out;
+    }
 }

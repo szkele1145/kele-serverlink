@@ -114,33 +114,34 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         if (openid == null || openid.isEmpty()) {
             return failed("群 " + groupId + " 未映射到官方 openid");
         }
-        // 官方只接受 URL（腾讯服务器去拉），而 GitHub 下载地址是 302 ——
-        // 先解析成直链；失败再退回原始 URL 试一次。
-        String direct = com.kele.serverlink.util.DirectUrl.resolve(fileUrl);
-        try {
-            // fileType=4 表示「文件」；srv=1 让官方服务器去拉
-            JsonObject resp = api.sendGroupMediaMessage(openid, 4, direct,
-                    null, null, 1, true);
-            logResult("群文件", groupId, resp);
-            return resp;
-        } catch (Exception first) {
-            if (!direct.equals(fileUrl)) {
-                try {
-                    LOGGER.warn("[内置转接器] 直链上传失败，改用原始 URL 重试：{}",
-                            first.toString());
-                    JsonObject resp = api.sendGroupMediaMessage(openid, 4, fileUrl,
-                            null, null, 1, true);
-                    logResult("群文件", groupId, resp);
-                    return resp;
-                } catch (Exception second) {
-                    first = second;
+        // 官方只接受 URL（腾讯服务器去拉），而 GitHub 下载地址是 302，
+        // 且国内访问不稳定 —— 依次尝试「直链 → 原地址 → 加速镜像」。
+        String mirrors = config.getString("update.download_mirror",
+                "https://ghproxy.net/,https://gh-proxy.com/");
+        java.util.List<String> candidates =
+                com.kele.serverlink.util.DirectUrl.candidates(fileUrl, mirrors);
+        Exception last = null;
+        for (int i = 0; i < candidates.size(); i++) {
+            String u = candidates.get(i);
+            try {
+                JsonObject resp = api.sendGroupMediaMessage(openid, 4, u,
+                        null, null, 1, true);
+                logResult("群文件", groupId, resp);
+                if (i > 0) {
+                    LOGGER.info("[内置转接器] 第 {} 个地址才成功（共 {} 个）",
+                            i + 1, candidates.size());
                 }
+                return resp;
+            } catch (Exception e) {
+                last = e;
+                LOGGER.warn("[内置转接器] 第 {}/{} 个地址上传失败: {}",
+                        i + 1, candidates.size(), e.toString());
             }
-            String why = "发送群文件失败: " + first.getMessage();
-            LOGGER.warn("[内置转接器] {}（fileType=4, url={}）", why, fileUrl);
-            return failed(why);
         }
-
+        String why = "发送群文件失败: "
+                + (last == null ? "没有可用地址" : last.getMessage());
+        LOGGER.warn("[内置转接器] {}（fileType=4, url={}）", why, fileUrl);
+        return failed(why);
     }
 
     public JsonObject sendPrivateMessage(String userId, List<Segment> segments) {
