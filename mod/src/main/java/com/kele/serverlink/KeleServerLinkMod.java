@@ -1289,7 +1289,7 @@ public class KeleServerLinkMod {
             try {
                 hintSched.schedule(() -> {
                     if (!replied.get()) {
-                        asyncReply(isGroup, groupId, userId, "正在处理，请稍候……");
+                        asyncReply(isGroup, groupId, userId, "正在查询，请稍候……");
                     }
                 }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
