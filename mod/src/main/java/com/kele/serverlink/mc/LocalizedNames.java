@@ -4,31 +4,35 @@ import com.google.gson.Gson;
 import com.kele.serverlink.util.KeleFileLog;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.MinecraftServer;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.regex.Matcher;
 
 /**
  * 中文翻译查询（服务端侧）。
  *
  * <p><b>为什么需要它</b>：服务端跑的是 en_us —— {@code Component.getString()}
  * 永远返回英文。成就标题、死亡消息这类「来自语言文件」的文本转发到 QQ 时
- * 就会是英文（用户反馈「成就提示是英文的」）。
+ * 就会是英文（用户反馈「成就提示是英文的」「Aubegrise was slain by Piglin」）。
  *
- * <p>MC 服务端 jar 自带 {@code assets/minecraft/lang/zh_cn.json}，这里通过
- * ResourceManager 读它，按翻译 key 查中文；查不到再回退到服务端渲染结果。
+ * <p>MC 服务端 jar 自带各 namespace 的 {@code lang/zh_cn.json}，这里通过
+ * ResourceManager 读出来，按翻译 key 查中文。
  *
- * <p>只处理**不含占位符**的条目：带 {@code %1$s} 之类的（死亡消息常常是）
- * 需要参数格式化，交给调用方回退到原渲染结果，避免把占位符直接发出去。
+ * <h2>占位符处理</h2>
+ * 死亡消息几乎都带参数（{@code %1$s was slain by %2$s}）。早期实现直接跳过
+ * 含 {@code %} 的条目 → 死亡消息永远英文。现在做**参数格式化**，并且参数
+ * 本身（如怪物名 {@code Piglin}）也递归翻译 → 「Aubegrise 被 猪灵 杀死了」。
  */
 public final class LocalizedNames {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("Localized");
     private static final Gson GSON = new Gson();
+
+    /** 递归深度上限：参数里嵌套 Component 时防止自引用死循环。 */
+    private static final int MAX_DEPTH = 4;
 
     private static volatile Map<String, String> table;
     private static volatile boolean loaded;
@@ -36,22 +40,23 @@ public final class LocalizedNames {
     private LocalizedNames() {
     }
 
-    /** 首次调用时加载 zh_cn.json；失败只影响翻译，不影响播报。 */
+    /** 首次调用时加载所有 namespace 的 zh_cn.json；失败只影响翻译。 */
     public static synchronized void ensureLoaded(MinecraftServer server) {
         if (loaded || server == null) {
             return;
         }
         loaded = true;
         try {
-            // **必须遍历所有 namespace**：原版翻译在 minecraft:lang/zh_cn.json，
-            // 而**每个 mod 的成就/物品/死亡消息**在自己 namespace 的语言文件里
-            // （modid:lang/zh_cn.json）。只读 minecraft 那个的话，mod 成就永远
-            // 是英文（用户反馈「模组的呢」）。
-            Map<ResourceLocation, Resource> found = server.getResourceManager()
-                    .listResources("lang", loc -> loc.getPath().endsWith("zh_cn.json"));
+            // 遍历所有 namespace：原版在 minecraft:lang/zh_cn.json，
+            // mod 的成就/物品在自己 namespace 的语言文件里
+            Map<net.minecraft.resources.ResourceLocation,
+                    net.minecraft.server.packs.resources.Resource> found =
+                    server.getResourceManager().listResources("lang",
+                            loc -> loc.getPath().endsWith("zh_cn.json"));
             Map<String, String> merged = new java.util.HashMap<>();
             int files = 0;
-            for (Map.Entry<ResourceLocation, Resource> entry : found.entrySet()) {
+            for (Map.Entry<net.minecraft.resources.ResourceLocation,
+                    net.minecraft.server.packs.resources.Resource> entry : found.entrySet()) {
                 try (InputStream in = entry.getValue().open()) {
                     String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                     @SuppressWarnings("unchecked")
@@ -77,38 +82,95 @@ public final class LocalizedNames {
         }
     }
 
+    /** 组件优先中文（含参数格式化），否则用服务端渲染结果。 */
+    public static String text(Component component) {
+        return text(component, 0);
+    }
+
+    private static String text(Component component, int depth) {
+        if (component == null) {
+            return "";
+        }
+        if (depth > MAX_DEPTH) {
+            return component.getString();
+        }
+        String zh = zhResolve(component, depth);
+        return zh != null ? zh : component.getString();
+    }
+
     /**
-     * 取组件的中文文本；没有可用中文时返回 {@code null}（调用方回退到原文）。
+     * 解析成中文；无法解析时返回 {@code null}（调用方回退原文）。
+     *
+     * @param depth 递归深度（参数里的 Component 会再走一遍）
      */
-    public static String zh(Component component) {
+    private static String zhResolve(Component component, int depth) {
         Map<String, String> t = table;
         if (t == null || component == null) {
             return null;
         }
-        if (component.getContents() instanceof TranslatableContents tc) {
-            String key = tc.getKey();
-            if (key == null || key.isEmpty()) {
-                return null;
-            }
-            String v = t.get(key);
-            if (v == null || v.isEmpty()) {
-                return null;
-            }
-            // 含占位符的条目需要参数格式化，这里不做（否则会把 %1$s 发出去）
-            if (v.indexOf('%') >= 0) {
-                return null;
-            }
-            return v;
+        if (!(component.getContents() instanceof TranslatableContents tc)) {
+            return null;
         }
-        return null;
+        String key = tc.getKey();
+        if (key == null || key.isEmpty()) {
+            return null;
+        }
+        String fmt = t.get(key);
+        if (fmt == null || fmt.isEmpty()) {
+            return null;
+        }
+        Object[] args = tc.getArgs();
+        if (args == null || args.length == 0) {
+            return fmt.indexOf('%') >= 0 ? null : fmt;
+        }
+        String out = format(fmt, args, depth);
+        // 格式化没干净（参数数量不匹配等）就回退原文，别把 %2$s 发出去
+        if (out == null || out.indexOf('%') >= 0) {
+            return null;
+        }
+        return out;
     }
 
-    /** 组件优先中文，否则用服务端渲染结果。 */
-    public static String text(Component component) {
-        if (component == null) {
+    /**
+     * 用 {@code args} 填充 {@code %1$s} 之类的占位符。
+     *
+     * <p>参数本身若也是 {@link Component}（死亡消息的怪物名、武器名），
+     * 递归取中文 —— 否则会得到「Aubegrise 被 Piglin 杀死了」这种半中半英。
+     */
+    private static String format(String fmt, Object[] args, int depth) {
+        String out = fmt;
+        // 先处理带序号的 %n$s
+        for (int i = 0; i < args.length; i++) {
+            String val = renderArg(args[i], depth);
+            out = out.replace("%" + (i + 1) + "$s", Matcher.quoteReplacement(val));
+        }
+        // 再按顺序处理不带序号的 %s
+        if (out.indexOf("%s") >= 0) {
+            for (Object arg : args) {
+                String val = renderArg(arg, depth);
+                int idx = out.indexOf("%s");
+                if (idx < 0) {
+                    break;
+                }
+                out = out.substring(0, idx) + val + out.substring(idx + 2);
+            }
+        }
+        return out;
+    }
+
+    /** 渲染一个参数（Component 递归翻译，其它直接 toString）。 */
+    private static String renderArg(Object arg, int depth) {
+        if (arg == null) {
             return "";
         }
-        String zh = zh(component);
-        return zh != null ? zh : component.getString();
+        if (arg instanceof Component c) {
+            return text(c, depth + 1);
+        }
+        return String.valueOf(arg);
+    }
+
+    /** 取组件的中文文本；没有可用中文时返回 {@code null}。 */
+    public static String zh(Component component) {
+        return zhResolve(component, 0);
     }
 }
