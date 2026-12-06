@@ -121,7 +121,11 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             logResult("群文件", groupId, resp);
             return resp;
         } catch (Exception e) {
-            return failed("发送群文件失败: " + e.getMessage());
+            // 官方富媒体只接受 URL（服务端去拉），不能传本地文件。
+            // 失败原因要完整记录，否则用户只看到 retcode=100 无从排查。
+            String why = "发送群文件失败: " + e.getMessage();
+            LOGGER.warn("[内置转接器] {}（fileType=4, url={}）", why, fileUrl);
+            return failed(why);
         }
     }
 
@@ -545,7 +549,10 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         JsonObject out = new JsonObject();
         out.addProperty("status", "failed");
         out.addProperty("retcode", 100);
+        // OneBot v11 习惯用 message，kz 习惯用 wording —— 两个都写，
+        // 上层无论读哪个都能拿到原因
         out.addProperty("wording", why);
+        out.addProperty("message", why);
         return out;
     }
 
