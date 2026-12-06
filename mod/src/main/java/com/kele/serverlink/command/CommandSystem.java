@@ -324,6 +324,10 @@ public final class CommandSystem {
             case "mcdr":
             case "MCDR":
                 return handleMcdr(args, ctx, reply);
+            case "拉取更新":
+            case "下载更新":
+            case "pull":
+                return handlePullUpdate(ctx, reply);
             default:
                 return false;
         }
@@ -674,6 +678,46 @@ public final class CommandSystem {
      *
      * <p>标记常量见 {@code MCDR_MARKER}，插件侧按同一字符串匹配。
      */
+    /**
+     * {@code #拉取更新} —— 把最新版模组文件发到当前群。
+     *
+     * <p>自动匹配：文件名按 keleserverlink-&lt;当前MC版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar
+     * 拼出，因此不会把别的加载器/别的游戏版本的包发进来。
+     *
+     * <p>失败回退：任何模式不支持或上传失败，都会把**下载链接**发出来，
+     * 保证用户一定拿得到。
+     */
+    private boolean handlePullUpdate(Context ctx, java.util.function.Consumer<String> reply) {
+        if (!ctx.isAdmin) {
+            reply.accept("只有管理员能拉取模组文件。");
+            return true;
+        }
+        if (!ctx.isGroup) {
+            reply.accept("这个命令只能在群里用（要把文件发到群）。");
+            return true;
+        }
+        if (gateway == null || !gateway.isConnected()) {
+            reply.accept("QQ 未连接，无法发送。");
+            return true;
+        }
+        com.kele.serverlink.system.UpdateChecker.Asset asset =
+                new com.kele.serverlink.system.UpdateChecker().latestAsset(config);
+        if (asset == null) {
+            reply.accept("取不到最新版本（网络问题）。可先用 #检查更新 看详情。");
+            return true;
+        }
+        reply.accept("正在拉取 " + asset.name() + " …");
+        try {
+            gateway.sendGroupFile(ctx.groupId, asset.url(), asset.name());
+        } catch (UnsupportedOperationException e) {
+            reply.accept("当前连接模式不支持发文件。下载链接：\\n" + asset.url());
+        } catch (Exception e) {
+            reply.accept("发文件失败：" + e.getMessage()
+                    + "\\n下载链接：\\n" + asset.url());
+        }
+        return true;
+    }
+
     private boolean handleMcdr(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (!ctx.isAdmin) {
             reply.accept("只有管理员能执行 MCDR 命令。");
@@ -1447,6 +1491,8 @@ public final class CommandSystem {
                 p + "重载配置                 热重载配置文件",
                 p + "klsl                     项目信息 / 仓库 / 免责声明",
                 p + "设置群名 <名字>          设置本群在游戏内的显示名",
+                p + "拉取更新                 下载最新模组文件发到本群",
+                p + "mcdr <命令>              转给 MCDR 执行（如 !!MCDR reload）",
                 p + "帮助                     显示本帮助");
     }
 

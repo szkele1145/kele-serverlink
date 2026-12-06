@@ -47,4 +47,26 @@ public interface OneBotTransport {
 
     /** 群公告。 */
     JsonObject sendGroupNotice(String groupId, String content);
+
+    /**
+     * 上传文件到群。
+     *
+     * <p>两个实现通道不同但语义一致：
+     * <ul>
+     *   <li>{@code OneBotClient}：发 onebot v11 的 {@code upload_group_file}
+     *       （NapCat / Lagrange 支持 file 传 URL）</li>
+     *   <li>{@code EmbeddedGensokyo}：走官方富媒体（先 upload 拿 file_info，
+     *       再发 msg_type=7）</li>
+     * </ul>
+     *
+     * <p>默认抛 {@link UnsupportedOperationException}，上层捕获后回退成
+     * 「把下载链接发到群里」，保证任何模式下用户都拿得到地址。
+     *
+     * @param groupId  群标识
+     * @param fileUrl  文件直链
+     * @param fileName 展示文件名
+     */
+    default JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
+        throw new UnsupportedOperationException("当前转接实现不支持上传群文件");
+    }
 }

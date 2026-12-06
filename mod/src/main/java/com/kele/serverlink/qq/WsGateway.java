@@ -106,6 +106,17 @@ public final class WsGateway implements QQGateway {
     }
 
     @Override
+    public void sendGroupFile(String groupId, String fileUrl, String fileName) {
+        String openid = resolveOpenid(groupId);
+        try {
+            // fileType=4 表示「文件」；官方服务器会去 fileUrl 拉取
+            api.sendGroupMediaMessage(openid, 4, fileUrl, null, null, 1, true);
+        } catch (Exception e) {
+            throw new QQGatewayException("发送群文件失败: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
     public void sendPrivateMessage(String userId, List<Segment> segments) {
         String content = toPlainText(segments);
         // userId 可能是虚拟用户号 → 翻回 openid（虚拟号即 openid 映射，

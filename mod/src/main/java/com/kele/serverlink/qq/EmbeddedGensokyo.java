@@ -101,7 +101,30 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         return ok(resp);
     }
 
+    /**
+     * 上传文件到群（官方富媒体通道）。
+     *
+     * <p>EmbeddedGensokyo 实现的是 {@link OneBotTransport}（由 OneBotGateway
+     * 包装），不是 QQGateway —— 所以这里返回 OneBot 风格的 JSON，而不是抛
+     * 网关异常。
+     */
     @Override
+    public JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
+        String openid = resolveOpenid(groupId);
+        if (openid == null || openid.isEmpty()) {
+            return failed("群 " + groupId + " 未映射到官方 openid");
+        }
+        try {
+            // fileType=4 表示「文件」；srv=1 让官方服务器去拉 fileUrl
+            JsonObject resp = api.sendGroupMediaMessage(openid, 4, fileUrl,
+                    null, null, 1, true);
+            logResult("群文件", groupId, resp);
+            return resp;
+        } catch (Exception e) {
+            return failed("发送群文件失败: " + e.getMessage());
+        }
+    }
+
     public JsonObject sendPrivateMessage(String userId, List<Segment> segments) {
         String openid = resolveOpenid(userId);
         if (openid == null) {
