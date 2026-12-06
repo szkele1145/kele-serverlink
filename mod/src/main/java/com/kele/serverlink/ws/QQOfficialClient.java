@@ -319,13 +319,11 @@ public final class QQOfficialClient {
             if (useSeq != null) {
                 payload.addProperty("msg_seq", useSeq);
             }
-        } else {
-            // msg_id 通道无货 → 尝试 event_id 备用通道
-            String eventId = replyPool.takeEvent(groupOpenid);
-            if (eventId != null && !eventId.isEmpty()) {
-                payload.addProperty("event_id", eventId);
-            }
-        }
+        } 
+        // msg_id 用尽 → 发主动消息（payload 不带回复字段）。
+        // **不用 event_id**：官方对 event_id 回复限制严格（40034027
+        // 「对应事件不能回复消息」），时效还短、失败率高。
+        // 只用 msg_id 池，这也是 gensokyo 的做法。
         return request("POST", "/v2/groups/" + groupOpenid + "/messages", payload);
     }
 
@@ -350,12 +348,8 @@ public final class QQOfficialClient {
             if (useSeq != null) {
                 payload.addProperty("msg_seq", useSeq);
             }
-        } else {
-            String eventId = replyPool.takeEvent("c2c:" + userOpenid);
-            if (eventId != null && !eventId.isEmpty()) {
-                payload.addProperty("event_id", eventId);
-            }
         }
+        // 同上：msg_id 用尽直接发主动消息，不用 event_id
         return request("POST", "/v2/users/" + userOpenid + "/messages", payload);
     }
 
@@ -445,12 +439,8 @@ public final class QQOfficialClient {
             if (useSeq != null) {
                 payload.addProperty("msg_seq", useSeq);
             }
-        } else if (useReplyPool) {
-            String eventId = replyPool.takeEvent(poolKey);
-            if (eventId != null && !eventId.isEmpty()) {
-                payload.addProperty("event_id", eventId);
-            }
         }
+        // 同上：不用 event_id 通道
         return request("POST", path, payload);
     }
 
