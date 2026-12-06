@@ -945,6 +945,8 @@ public class KeleServerLinkMod {
         // ws 直连路径的正文也必须剥 § 颜色码：QQ 用户可发 §c§l 伪造游戏内
         // 彩色“管理员”字样（onebot 路径经 toPlainText 已剥，这里补对称）
         plain = com.kele.serverlink.util.ColorCodes.strip(plain);
+        // 官方表情包的 XML 标签（<faceType=...>）不能原样进游戏
+        plain = stripOfficialTags(plain);
         if (plain.isEmpty()) {
             return;
         }
@@ -1946,6 +1948,24 @@ String msg = "[" + name + " 离开了游戏]";
      * 时才兜底（与旧插件 _image_source 同语义）。
      */
     /**
+     * 清理官方富媒体的 XML 残片。
+     *
+     * <p>官方表情包（marketface）会在 content 里塞
+     * {@code <faceType=6,faceId="0",ext="base64...">} 这种标签，
+     * 原样转发到游戏里就是一大串乱码（用户实测）。这里替换成
+     * 「[表情包]」占位；其它残缺标签直接去掉。
+     */
+    public static String stripOfficialTags(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        String s = text.replaceAll("<faceType=[^<>]*>", "[表情包]");
+        // 兜底：去掉其它 <xxx> 形式的标签（不跨越尖括号，避免误伤 <3 这类文本）
+        s = s.replaceAll("<[a-zA-Z][^<>]*>", "");
+        return s;
+    }
+
+    /**
      * 把官方消息里的 {@code attachments} 追加到正文。
      *
      * <p>官方群聊/单聊的图片、语音、视频、文件都放在 {@code attachments}
@@ -1975,6 +1995,9 @@ String msg = "[" + name + " 离开了游戏]";
                 if (chatImage && !url.isEmpty()) {
                     add.append("[[CICode,url=").append(url).append(",name=")
                             .append(filename.isEmpty() ? "图片" : filename).append("]]");
+                } else if (!url.isEmpty()) {
+                    // 可点击标记：注入层会渲染成 [图片] 按钮，点击打开浏览器
+                    add.append("\u27E6IMG\u27E7").append(url).append("\u27E6/IMG\u27E7");
                 } else {
                     add.append("[图片]");
                 }
@@ -2007,7 +2030,15 @@ String msg = "[" + name + " 离开了游戏]";
                         String name = sanitizeImageName(s, "图片");
                         sb.append("[[CICode,url=").append(url).append(",name=").append(name).append("]]");
                     } else {
-                        sb.append("[图片:").append(sanitizeImageName(s, "")).append(']');
+                        String imgUrl = imageSource(s);
+                        if (imgUrl != null && !imgUrl.isEmpty()
+                                && (imgUrl.startsWith("http://") || imgUrl.startsWith("https://"))) {
+                            // 可点击标记（注入层渲染成按钮）
+                            sb.append("\u27E6IMG\u27E7").append(imgUrl).append("\u27E6/IMG\u27E7");
+                        } else {
+                            String imgName = sanitizeImageName(s, "");
+                            sb.append(imgName.isEmpty() ? "[图片]" : "[图片:" + imgName + "]");
+                        }
                     }
                     break;
                 }

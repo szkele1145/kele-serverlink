@@ -187,8 +187,54 @@ public final class ChatInjector {
             head.withStyle(style -> style.withColor(color));
         }
         result.append(head);
-        result.append(plainText == null ? "" : plainText);
+        result.append(renderPlain(plainText));
         return result;
+    }
+
+    /** 图片占位标记：{@code \u27E6IMG\u27E7<url>\u27E6/IMG\u27E7}。 */
+    private static final java.util.regex.Pattern IMG_MARK =
+            java.util.regex.Pattern.compile("\\u27E6IMG\\u27E7(.*?)\\u27E6/IMG\\u27E7",
+                    java.util.regex.Pattern.DOTALL);
+
+    /**
+     * 把正文渲染成 Component：普通文字原样，图片标记变成**可点击**的
+     * {@code [图片]}（ClickEvent.OPEN_URL）—— 点一下打开浏览器看图。
+     */
+    private static net.minecraft.network.chat.MutableComponent renderPlain(String plainText) {
+        net.minecraft.network.chat.MutableComponent out = Component.empty();
+        if (plainText == null || plainText.isEmpty()) {
+            return out;
+        }
+        java.util.regex.Matcher m = IMG_MARK.matcher(plainText);
+        int last = 0;
+        boolean found = false;
+        while (m.find()) {
+            found = true;
+            if (m.start() > last) {
+                out.append(Component.literal(plainText.substring(last, m.start())));
+            }
+            String url = m.group(1) == null ? "" : m.group(1).trim();
+            if (url.isEmpty()) {
+                out.append(Component.literal("[图片]"));
+            } else {
+                out.append(Component.literal("[图片]").withStyle(style -> style
+                        .withColor(ChatFormatting.AQUA)
+                        .withUnderlined(true)
+                        .withClickEvent(new net.minecraft.network.chat.ClickEvent(
+                                net.minecraft.network.chat.ClickEvent.Action.OPEN_URL, url))
+                        .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
+                                net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                                Component.literal("点击打开图片\\n" + url)))));
+            }
+            last = m.end();
+        }
+        if (!found) {
+            return out.append(Component.literal(plainText));
+        }
+        if (last < plainText.length()) {
+            out.append(Component.literal(plainText.substring(last)));
+        }
+        return out;
     }
 
     /**
