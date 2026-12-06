@@ -182,6 +182,9 @@ public class KeleServerLinkMod {
     private final java.util.concurrent.atomic.AtomicLong sentFail =
             new java.util.concurrent.atomic.AtomicLong();
 
+    /** 添加定时广播的交互向导（群内多步问答，会话期间输入不转发游戏）。 */
+    private com.kele.serverlink.system.AnnounceWizard announceWizard;
+
     /**
      * 群显示名（{@code group_names.json}，由 {@code #设置群名} 维护）。
      *
@@ -326,6 +329,11 @@ public class KeleServerLinkMod {
         }, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
         // 定时广播 + 卡顿告警：与投票共用这条秒级调度（少开线程）
         announcer = new Announcer(config, () -> serverInstance, this::sendToGroup);
+        // 群内添加的条目存独立 json（写 config.yml 会抹掉用户注释）
+        java.nio.file.Path announceDir = serverInstance.getServerDirectory()
+                .resolve("config").resolve("keleserverlink");
+        announcer.setItemsFile(announceDir.resolve("announce_items.json"));
+        announceWizard = new com.kele.serverlink.system.AnnounceWizard(announcer);
 
         // 启动指令：初始化后立即执行一次（原版语义：开服自动跑）
         startupCommands = new StartupCommands(config, () -> serverInstance, () -> commandExecutor);
@@ -562,6 +570,7 @@ public class KeleServerLinkMod {
         commandSystem.setGroupNames(groupNames);
         commandSystem.setSendStats(sentOk::get, sentFail::get);
         commandSystem.setAnnouncer(announcer);
+        commandSystem.setAnnounceWizard(announceWizard);
         if (whitelistManager != null) {
             commandSystem.setWhitelistManager(whitelistManager);
         }
@@ -1131,6 +1140,21 @@ public class KeleServerLinkMod {
         // 形态不可枚举 —— 统一按「@ + 非空白串 + 空白」剥掉，再判定命令。
         String commandProbe = stripLeadingMention(plain);
         boolean isCommand = commandProbe.startsWith(commandPrefix);
+
+        // ---- 交互向导会话 ----
+        // 管理员在 #广播 添加 的多步问答中，发的任何文本都当作向导输入，
+        // **不转发进游戏**（否则会出现「2」「20:00」「周末活动」这类幽灵消息）。
+        // 放在命令判定之前：向导里也允许发 #取消 之类走正常命令？
+        // 不允许 —— 向导自己识别「9 / 取消 / 退出」。
+        if (isGroup && announceWizard != null && commandSystem != null
+                && announceWizard.inSession(groupId, userId)
+                && commandSystem.isAdmin(userId, groupId)) {
+            String wizardReply = announceWizard.input(groupId, userId, commandProbe);
+            if (wizardReply != null) {
+                asyncReply(true, groupId, userId, wizardReply);
+                return;
+            }
+        }
 
         // 控制台回显（原版 show_message_in_console / echo 系统的等价能力）：
         // 单 mod 没有「其他连接器」可转发，把 QQ 消息打到服务器控制台，
