@@ -645,14 +645,19 @@ public final class Announcer {
             }
             // 一次性条目发完就删（只删群内添加的；config.yml 里的留给用户自己改）
             if (it.at != null) {
+                // 一次性播完就从列表移除（配置来源的也移除：本次运行不再显示，
+                // 用户看到「已发」还挂在列表里会很困惑）。
+                // 配置文件本身不动；重启会按 config.yml 重新加载 —— 如果不想
+                // 再发，把那一项从 system.announce.items 里删掉即可。
+                synchronized (items) {
+                    items.remove(it);
+                }
                 if (!it.fromConfig) {
-                    synchronized (items) {
-                        items.remove(it);
-                    }
                     saveDynamic();
                     LOGGER.info("[广播] 一次性播报已发送并自动删除：{}", it.message);
                 } else {
-                    LOGGER.info("[广播] 一次性播报已发送（来自 config.yml，保留配置）");
+                    LOGGER.info("[广播] 一次性播报已发送并从列表移除（来自 config.yml，重启会重新加载）：{}",
+                            it.message);
                 }
             }
         }
