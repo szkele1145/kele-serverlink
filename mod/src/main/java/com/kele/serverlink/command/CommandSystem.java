@@ -67,6 +67,14 @@ public final class CommandSystem {
     /** 定时广播 / 卡顿告警（Announcer）。 */
     private com.kele.serverlink.system.Announcer announcer;
 
+    /** 添加定时广播的交互向导。 */
+    private com.kele.serverlink.system.AnnounceWizard announceWizard;
+
+    /** 注入向导（#广播 添加 用）。 */
+    public void setAnnounceWizard(com.kele.serverlink.system.AnnounceWizard w) {
+        this.announceWizard = w;
+    }
+
     /** 注入 Announcer（供 #广播 列表 / 立即 使用）。 */
     public void setAnnouncer(com.kele.serverlink.system.Announcer a) {
         this.announcer = a;
@@ -212,6 +220,37 @@ public final class CommandSystem {
                     || arg.equals("查看")) {
                 reply.accept(announcer == null ? "广播系统未初始化。"
                         : announcer.describe());
+                return true;
+            }
+            if (arg.equals("添加") || arg.equals("新增") || arg.equals("add")) {
+                if (!ctx.isAdmin) {
+                    reply.accept("只有管理员能添加定时广播。");
+                    return true;
+                }
+                if (announceWizard == null) {
+                    reply.accept("向导未初始化。");
+                    return true;
+                }
+                reply.accept(announceWizard.begin(ctx.groupId, ctx.userId));
+                return true;
+            }
+            if (arg.startsWith("删除") || arg.startsWith("del")) {
+                if (!ctx.isAdmin) {
+                    reply.accept("只有管理员能删除定时广播。");
+                    return true;
+                }
+                String num = arg.replaceAll("\\\\D+", "");
+                if (num.isEmpty()) {
+                    reply.accept("用法：#广播 删除 <序号>（序号见 #广播 列表）");
+                    return true;
+                }
+                reply.accept(announcer == null ? "广播系统未初始化。"
+                        : announcer.removeAt(Integer.parseInt(num)));
+                return true;
+            }
+            if (arg.equals("取消") || arg.equals("cancel")) {
+                reply.accept(announceWizard == null ? "向导未初始化。"
+                        : announceWizard.cancel(ctx.groupId, ctx.userId));
                 return true;
             }
             if (arg.startsWith("立即") || arg.startsWith("send")
