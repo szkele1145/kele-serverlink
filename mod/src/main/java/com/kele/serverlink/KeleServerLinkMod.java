@@ -133,6 +133,13 @@ public class KeleServerLinkMod {
     private boolean lastOfficialSandbox;
 
     /**
+     * 群显示名（{@code group_names.json}，由 {@code #设置群名} 维护）。
+     *
+     * <p>独立文件而非写进 config.yml：写 config.yml 会抹掉用户手写的注释。
+     */
+    private com.kele.serverlink.system.GroupNames groupNames;
+
+    /**
      * 最近一次收到群消息的群号（配置形态）。
      *
      * <p>用途：{@code forward_group_ids} 与 {@code group_ids} 都空时，
@@ -364,6 +371,7 @@ public class KeleServerLinkMod {
         playerStats = new PlayerStats(dataDir.resolve("stats.json"));
         playerStats.load();
 
+        groupNames = new com.kele.serverlink.system.GroupNames(dataDir);
         activeWhiteList = new ActiveWhiteList(dataDir.resolve("active_whitelist.json"));
         activeWhiteList.load();
 
@@ -486,6 +494,7 @@ public class KeleServerLinkMod {
         }
         // 命令系统依赖网关 —— 网关建好后再建，两种模式的命令行为一致
         commandSystem = new CommandSystem(config, boundSystem, gateway);
+        commandSystem.setGroupNames(groupNames);
         if (whitelistManager != null) {
             commandSystem.setWhitelistManager(whitelistManager);
         }
@@ -1160,29 +1169,7 @@ public class KeleServerLinkMod {
         //   2) 配虚拟号（400xxxxxx）—— 能精确命中，但用户通常不知道号是多少
         // 所以先用 groupId 直接查；查不到就把 groupId 当虚拟号反查 openid，
         // 再由 openid 找到配置的槽位号（真实群号）再查一次。
-        String groupName = groupId;
-        java.util.Map<String, Object> custom = config.getMap("connector.QQ.permissions.custom_group_name");
-        if (!custom.isEmpty()) {
-            Object v = custom.get(groupId);
-            if (v == null && idMapper != null) {
-                String openid = idMapper.toOpenid(groupId);
-                if (openid != null && !openid.isEmpty() && !openid.equals(groupId)) {
-                    String slot = idMapper.slotOfOpenid(openid);
-                    if (slot != null && !slot.isEmpty()) {
-                        v = custom.get(slot);
-                    }
-                }
-            }
-            if (v != null) {
-                String name = String.valueOf(v);
-                if (!name.isEmpty()) {
-                    groupName = name;
-                }
-            } else if (LOGGER.isDebugEnabled()) {
-                LOGGER.debug("[Kele] 群 {} 没有配置群名（custom_group_name 可加 \"{}\": 群名）",
-                        groupId, groupId);
-            }
-        }
+        String groupName = groupNameFor(groupId);
 
         // ---- 注入 MC 前检查开关 ----
         // connector.minecraft.enable=false（不注入游戏）
@@ -1347,6 +1334,46 @@ public class KeleServerLinkMod {
         } catch (Exception e) {
             return "[" + sender + "]: ";
         }
+    }
+
+    /**
+     * 解析群在游戏内显示的名字。
+     *
+     * <p>优先级：{@code group_names.json}（{@code #设置群名} 设置）→
+     * {@code custom_group_name} 配置（支持真实群号/虚拟号）→ 兜底 {@code QQ}。
+     *
+     * <p>兜底特意**不用群号**：官方模式下群号是虚拟的（400xxxxxx 之类），
+     * 显示出来既不好看也让人误以为是真实群号（用户明确反馈「群号非常假」）。
+     */
+    private String groupNameFor(String groupId) {
+        if (groupId == null || groupId.isEmpty()) {
+            return "QQ";
+        }
+        if (groupNames != null) {
+            String n = groupNames.get(groupId);
+            if (n != null && !n.isEmpty()) {
+                return n;
+            }
+        }
+        java.util.Map<String, Object> custom =
+                config.getMap("connector.QQ.permissions.custom_group_name");
+        if (!custom.isEmpty()) {
+            Object v = custom.get(groupId);
+            if (v == null && idMapper != null) {
+                // 用户按真实群号配、但收到的是虚拟号时，反查一次
+                String openid = idMapper.toOpenid(groupId);
+                if (openid != null && !openid.isEmpty() && !openid.equals(groupId)) {
+                    String slot = idMapper.slotOfOpenid(openid);
+                    if (slot != null && !slot.isEmpty()) {
+                        v = custom.get(slot);
+                    }
+                }
+            }
+            if (v != null && !String.valueOf(v).isEmpty()) {
+                return String.valueOf(v);
+            }
+        }
+        return "QQ";
     }
 
     /**

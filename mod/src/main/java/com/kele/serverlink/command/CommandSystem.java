@@ -64,6 +64,8 @@ public final class CommandSystem {
     private com.kele.serverlink.system.BanWordSystem banWordSystem;
     /** 关键词系统。 */
     private com.kele.serverlink.system.KeyWordSystem keyWordSystem;
+    /** 群显示名（group_names.json）。 */
+    private com.kele.serverlink.system.GroupNames groupNames;
     /** 待办系统。 */
     private com.kele.serverlink.system.TodoSystem todoSystem;
     /** MC 命令执行（**不需要 RCON**）。 */
@@ -122,6 +124,11 @@ public final class CommandSystem {
     /** 设置违禁词系统。 */
     public void setBanWordSystem(com.kele.serverlink.system.BanWordSystem system) {
         this.banWordSystem = system;
+    }
+
+    /** 设置群名存储。 */
+    public void setGroupNames(com.kele.serverlink.system.GroupNames names) {
+        this.groupNames = names;
     }
 
     /** 设置关键词系统。 */
@@ -217,6 +224,9 @@ public final class CommandSystem {
             case "项目信息":
                 reply.accept(projectInfoText());
                 return true;
+            case "设置群名":
+            case "群名":
+                return handleSetGroupName(args, ctx, reply);
             case "帮助":
             case "help":
                 reply.accept(helpText());
@@ -639,6 +649,52 @@ public final class CommandSystem {
      *
      * <p>管理员可代绑：{@code #绑定 @QQ号 游戏ID}。
      */
+    /**
+     * {@code #设置群名 <名字>} —— 设置当前群在游戏内的显示名。
+     *
+     * <p>为什么要这个命令：官方模式下群号是虚拟的（400xxxxxx），既不好看
+     * 也容易被误认成真实群号（用户反馈「群号非常假」）；而 {@code config.yml}
+     * 里的 custom_group_name 要用户自己查出那个虚拟号才能配。
+     * 这里直接在群里设置，存 {@code group_names.json}（不碰 config.yml，
+     * 不会抹掉手写注释）。
+     *
+     * <p>{@code #设置群名 清除} 恢复默认。
+     */
+    private boolean handleSetGroupName(String args, Context ctx,
+                                       java.util.function.Consumer<String> reply) {
+        if (!ctx.isGroup) {
+            reply.accept("这个命令只能在群里用。");
+            return true;
+        }
+        if (groupNames == null) {
+            reply.accept("群名存储未初始化。");
+            return true;
+        }
+        if (!ctx.isAdmin) {
+            reply.accept("只有管理员能改群名。");
+            return true;
+        }
+        String name = args == null ? "" : args.trim();
+        if (name.isEmpty()) {
+            String cur = groupNames.get(ctx.groupId);
+            reply.accept("当前群名：" + (cur == null ? "(未设置，显示为 QQ)" : cur)
+                    + "\n用法：#设置群名 <名字> ／ #设置群名 清除");
+            return true;
+        }
+        if ("清除".equals(name) || "clear".equalsIgnoreCase(name) || "reset".equalsIgnoreCase(name)) {
+            groupNames.set(ctx.groupId, null);
+            reply.accept("已清除群名（游戏内将显示为 QQ）。");
+            return true;
+        }
+        if (name.length() > 32) {
+            reply.accept("群名太长（最多 32 个字符）。");
+            return true;
+        }
+        groupNames.set(ctx.groupId, name);
+        reply.accept("群名已设为「" + name + "」，游戏内将显示 [" + name + "]");
+        return true;
+    }
+
     private boolean handleBind(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (!config.getBoolean("system.bound.enable", true)) {
             reply.accept("绑定系统未启用。");
@@ -1280,6 +1336,7 @@ public final class CommandSystem {
                 p + "关键词 开启|关闭         运行时开关（违禁词/待办/投票/绑定/广播/告警同）",
                 p + "重载配置                 热重载配置文件",
                 p + "klsl                     项目信息 / 仓库 / 免责声明",
+                p + "设置群名 <名字>          设置本群在游戏内的显示名",
                 p + "帮助                     显示本帮助");
     }
 
@@ -1293,7 +1350,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.7";
+    public static final String VERSION = "1.0.8";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
