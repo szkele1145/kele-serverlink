@@ -572,6 +572,7 @@ public final class YamlConfig {
                 "  # ---- 定时广播 ----",
                 "  announce:",
                 "    enable: false",
+                "    ingame: true                   # 同时用 title 指令在游戏内播报（大标题）",
                 "    groups:                        # 发到哪些群（留空 = notice→forward→group 回退）",
                 "      -",
                 "    items:                         # 每条：间隔秒数 + 内容（{online}/{max} 会替换）",

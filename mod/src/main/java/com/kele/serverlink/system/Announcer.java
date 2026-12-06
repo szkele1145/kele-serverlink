@@ -447,6 +447,33 @@ public final class Announcer {
         }
     }
 
+    /**
+     * 用 {@code title} 指令在游戏内播报。
+     *
+     * <p>走主线程（{@code server.execute}）：命令必须由服务器线程执行。
+     * 文本经 Gson 转义后拼成 JSON 组件，引号/反斜杠都安全。
+     */
+    void broadcastIngame(String text) {
+        MinecraftServer s = serverSupplier.get();
+        if (s == null || text == null || text.isEmpty()) {
+            return;
+        }
+        try {
+            com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+            o.addProperty("text", text);
+            final String cmd = "title @a title " + o;
+            s.execute(() -> {
+                try {
+                    s.getCommands().performPrefixedCommand(s.createCommandSourceStack(), cmd);
+                } catch (Exception e) {
+                    LOGGER.warn("[广播] 游戏内 title 执行失败：{}", e.toString());
+                }
+            });
+        } catch (Exception e) {
+            LOGGER.warn("[广播] 提交游戏内播报失败：{}", e.toString());
+        }
+    }
+
     /** 把条目的触发条件说成人话（给 #广播 列表 用）。 */
     static String condDesc(Item it) {
         if (it.at != null) {
@@ -552,6 +579,9 @@ public final class Announcer {
                 LOGGER.warn("[广播] 立即发送到群 {} 失败: {}", groupId, e.toString());
             }
         }
+        if (config.getBoolean("system.announce.ingame", true)) {
+            broadcastIngame(text);
+        }
         // 重置这条的计时，避免刚手动发完又立刻自动发一次
         synchronized (items) {
             it.nextDueAt = System.currentTimeMillis() + it.intervalSeconds * 1000L;
@@ -608,6 +638,10 @@ public final class Announcer {
                 } catch (Exception e) {
                     LOGGER.warn("[广播] 发送到群 {} 失败: {}", groupId, e.toString());
                 }
+            }
+            // 游戏内播报（title @a title ...）
+            if (config.getBoolean("system.announce.ingame", true)) {
+                broadcastIngame(text);
             }
             // 一次性条目发完就删（只删群内添加的；config.yml 里的留给用户自己改）
             if (it.at != null) {

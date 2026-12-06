@@ -59,7 +59,7 @@ async def handler(ws):
                 resp = {"status": "ok", "retcode": 0, "data": {"message_id": len(ACTIONS)}}
             elif action == "get_group_member_list":
                 resp = {"status": "ok", "retcode": 0,
-                        "data": [{"user_id": 10001, "card": "Admin"}, {"user_id": 10002, "card": "Steve"}]}
+                        "data": [{"user_id": 1904062621, "card": "Admin"}, {"user_id": 1904062621, "card": "Steve"}]}
             else:
                 resp = {"status": "ok", "retcode": 0, "data": None}
             resp["echo"] = echo
@@ -79,11 +79,11 @@ async def send_event(text):
     event = {
         "post_type": "message",
         "message_type": "group",
-        "group_id": 123456,
-        "user_id": 10002,
+        "group_id": 1135458138,
+        "user_id": 1904062621,
         "time": int(time.time()),
         "self_id": 10086,
-        "sender": {"user_id": 10002, "nickname": "测试用户", "card": "群名片Steve"},
+        "sender": {"user_id": 1904062621, "nickname": "测试用户", "card": "群名片Steve"},
         "message": [{"type": "text", "data": {"text": text}}],
         "raw_message": text,
     }
@@ -96,7 +96,7 @@ async def send_event(text):
             log(f"SEND FAIL: {e}")
 
 
-async def send_private(text, user_id=10001):
+async def send_private(text, user_id=1904062621):
     event = {
         "post_type": "message",
         "message_type": "private",
@@ -117,16 +117,16 @@ async def send_image():
     event = {
         "post_type": "message",
         "message_type": "group",
-        "group_id": 123456,
-        "user_id": 10002,
+        "group_id": 1135458138,
+        "user_id": 1904062621,
         "self_id": 10086,
-        "sender": {"user_id": 10002, "nickname": "测试用户", "card": "群名片Steve"},
+        "sender": {"user_id": 1904062621, "nickname": "测试用户", "card": "群名片Steve"},
         "message": [
             {"type": "text", "data": {"text": "看图 "}},
             {"type": "image", "data": {"url": "https://example.com/test.png", "summary": "[截图]"}},
-            {"type": "at", "data": {"qq": "10001"}},
+            {"type": "at", "data": {"qq": "1904062621"}},
         ],
-        "raw_message": "看图 [CQ:image,file=abc] [CQ:at,qq=10001]",
+        "raw_message": "看图 [CQ:image,file=abc] [CQ:at,qq=1904062621]",
     }
     payload = json.dumps(event, ensure_ascii=False)
     for ws in list(CONNECTED):
@@ -139,10 +139,10 @@ async def send_face(face_id):
     event = {
         "post_type": "message",
         "message_type": "group",
-        "group_id": 123456,
-        "user_id": 10002,
+        "group_id": 1135458138,
+        "user_id": 1904062621,
         "self_id": 10086,
-        "sender": {"user_id": 10002, "nickname": "测试用户", "card": "群名片Steve"},
+        "sender": {"user_id": 1904062621, "nickname": "测试用户", "card": "群名片Steve"},
         "message": [{"type": "face", "data": {"id": face_id}}],
         "raw_message": "[CQ:face,id=" + face_id + "]",
     }

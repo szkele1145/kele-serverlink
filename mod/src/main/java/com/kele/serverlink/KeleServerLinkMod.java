@@ -334,6 +334,13 @@ public class KeleServerLinkMod {
                 .resolve("config").resolve("keleserverlink");
         announcer.setItemsFile(announceDir.resolve("announce_items.json"));
         announceWizard = new com.kele.serverlink.system.AnnounceWizard(announcer);
+        // **补注入**：startConnector 里那两行执行时 announcer 还没创建
+        // （initVote 在 startConnector 之后运行），当时传进去的是 null。
+        // 这就是「#广播 报系统未初始化」的根因。
+        if (commandSystem != null) {
+            commandSystem.setAnnouncer(announcer);
+            commandSystem.setAnnounceWizard(announceWizard);
+        }
 
         // 启动指令：初始化后立即执行一次（原版语义：开服自动跑）
         startupCommands = new StartupCommands(config, () -> serverInstance, () -> commandExecutor);
