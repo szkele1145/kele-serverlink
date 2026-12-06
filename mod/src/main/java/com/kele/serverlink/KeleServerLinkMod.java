@@ -223,6 +223,9 @@ public class KeleServerLinkMod {
     /** 玩家统计（在线时长 / 发言 / 死亡）。 */
     private PlayerStats playerStats;
     /** 在线开始时间（登出时结算时长）。 */
+    /** 上次结算在线时长的时间（毫秒），用于定期落盘。 */
+    private long lastOnlineFlushAt;
+
     private final java.util.Map<String, Long> loginTimes = new java.util.concurrent.ConcurrentHashMap<>();
     /** 投票结算调度（1 秒一次）。 */
     private java.util.concurrent.ScheduledExecutorService voteScheduler;
@@ -265,6 +268,41 @@ public class KeleServerLinkMod {
         }
     }
 
+    /**
+     * 把「当前在线玩家」的时长结算到 stats，并把起点重置为现在。
+     *
+     * <p><b>为什么需要</b>：在线时长原来只在 {@code PlayerLoggedOutEvent}
+     * 里结算。服务器**崩溃 / 被强杀**时玩家不会触发 logout，`loginTimes`
+     * 里的整段时长就随进程消失（用户反馈「重启时还有玩家在线，这次时长
+     * 不计入」）。
+     *
+     * <p>定期结算把损失限制在结算间隔内（当前 1 分钟），而不是整段会话。
+     */
+    private void flushOnlineTime() {
+        long now = System.currentTimeMillis();
+        lastOnlineFlushAt = now;
+        if (playerStats == null || loginTimes.isEmpty()) {
+            return;
+        }
+        for (java.util.Map.Entry<String, Long> e : loginTimes.entrySet()) {
+            Long start = e.getValue();
+            if (start == null) {
+                continue;
+            }
+            long elapsedMs = now - start;
+            if (elapsedMs < 1000L) {
+                continue;
+            }
+            try {
+                playerStats.addOnlineSeconds(e.getKey(), elapsedMs / 1000L);
+                // 重置起点：下次只结算增量，不会重复累加
+                e.setValue(now);
+            } catch (Exception ex) {
+                LOGGER.debug("[统计] 结算 {} 在线时长失败: {}", e.getKey(), ex.toString());
+            }
+        }
+    }
+
     private void onServerStopping(ServerStoppingEvent event) {
         // 关机通知（先发再停连接器 —— 停了就发不出去了）
         if (config != null
@@ -274,6 +312,13 @@ public class KeleServerLinkMod {
             } catch (Exception e) {
                 LOGGER.warn("[Kele] 关机通知发送失败: {}", e.toString());
             }
+        }
+        // 关服兜底：把还在线的玩家时长结算掉（正常 /stop 会先踢人，
+        // 但崩溃边缘或某些 mod 场景可能没触发 logout）
+        try {
+            flushOnlineTime();
+        } catch (Exception e) {
+            LOGGER.warn("[统计] 关服结算在线时长失败: {}", e.toString());
         }
         stopVoteScheduler();
         stopConnector();
@@ -322,6 +367,10 @@ public class KeleServerLinkMod {
             try {
                 if (announcer != null) {
                     announcer.tick();
+                }
+                // 每 60 秒把在线玩家的时长落盘（防崩溃丢整段）
+                if (System.currentTimeMillis() - lastOnlineFlushAt >= 60_000L) {
+                    flushOnlineTime();
                 }
             } catch (Exception e) {
                 LOGGER.error("[广播/告警] 推进异常: {}", e.toString());
