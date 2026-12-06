@@ -624,7 +624,10 @@ public final class QQOfficialWSClient {
                 f.get(5, java.util.concurrent.TimeUnit.SECONDS);
                 return true;
             } catch (java.util.concurrent.TimeoutException e) {
-                LOGGER.warn("[QQ官方] 发送 WS 帧超时（5s 未完成），连接可能已死");
+                LOGGER.warn("[QQ官方] 发送 WS 帧超时（5s 未完成），判定半死连接，立即重连");
+                // 半死连接（TCP 未断但写不出去）以前要等心跳连续失败 3 次
+                // 才 abort，最坏拖 15 分钟假连接。超时即 abort 自愈。
+                abortSocket();
                 return false;
             } catch (java.util.concurrent.ExecutionException e) {
                 Throwable cause = e.getCause() == null ? e : e.getCause();

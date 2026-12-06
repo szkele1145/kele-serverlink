@@ -136,6 +136,10 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
 
     /** 停止连接。 */
     public void stop() {
+        // 注意：**不 shutdownNow 事件执行器**（对称 ws 模式的 disconnect）：
+        // 热重载/重连会复用同一实例，shutdownNow 会清空队列 —— 已收到未处理的
+        // QQ 消息全部丢失（审查 A2）。队列有界（4096）不会堆积爆内存；守护
+        // 线程随进程退出。
         stopping.set(true);
         connected.set(false);
         WebSocket ws = socket;
@@ -360,9 +364,17 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException e) {
-                // 执行器已关闭 —— 以前静默丢弃，导致「连接正常但消息全部
-                // 消失」完全无迹可查（真机冒烟时踩到）。必须告警。
-                LOGGER.warn("[OneBot] 事件被丢弃：事件执行器已关闭（连接仍在使用?）");
+                // 两种拒绝原因要区分（审查 A1）：「队列满」是消息洪峰/处理阻塞，
+                // 会持续丢最新消息；「执行器已关闭」是 stop 后残留事件。
+                // 不区分的话排障会被 warn 文案带偏。
+                String brief = raw == null ? "" : raw.substring(0, Math.min(120, raw.length()));
+                if (eventExecutor.isShutdown()) {
+                    LOGGER.warn("[OneBot] 事件被丢弃：执行器已关闭（stop 后残留）。事件摘要: {}",
+                            brief);
+                } else {
+                    LOGGER.warn("[OneBot] 事件队列已满（处理速度跟不上到达速度），"
+                            + "丢弃最新事件。事件摘要: {}", brief);
+                }
             }
             return;
         }
@@ -412,8 +424,17 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
         }
         try {
             synchronized (sendLock) {
-                ws.sendText(payload.toString(), true);
+                // **必须等发送完成**（与 QQOfficialWSClient.sendJson 同理）：
+                // JDK sendText 在上一帧底层未写完时再调会抛
+                // IllegalStateException —— 只加锁不等 future 是修不全的：
+                // 线程 A 发完释放锁，线程 B 立即进入仍可能撞上。
+                java.util.concurrent.CompletableFuture<WebSocket> sf =
+                        ws.sendText(payload.toString(), true);
+                sf.get(5, java.util.concurrent.TimeUnit.SECONDS);
             }
+        } catch (java.util.concurrent.TimeoutException te) {
+            pendingActions.remove(echo);
+            throw new IllegalStateException("OneBot 发送超时（5s）", te);
         } catch (Exception e) {
             pendingActions.remove(echo);
             throw new IllegalStateException("OneBot 发送失败: " + e.getMessage(), e);
