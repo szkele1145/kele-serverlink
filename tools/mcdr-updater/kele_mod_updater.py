@@ -195,25 +195,47 @@ def installed_jars(mods_dir: str, pattern: str):
 
 
 def remote_info(url: str, timeout: int):
-    """远端资产的 (Last-Modified 时间戳, Content-Length)；取不到给 0。
+    """远端资产的 (Last-Modified 时间戳, Content-Length, 内容 MD5)。
 
-    大小是判断「是否同一文件」的可靠依据：同一次构建产出的 jar，
-    上传时间必然晚于构建时间，用时间差判断会把同一文件误看成更新。
+    **必须加 cache-busting 参数**：GitHub 下载 URL 走 CDN，同名资产覆盖重传
+    后 CDN 仍可能返回旧数据（实测 API 显示 247667，HEAD 却是缓存里的 245643）。
+    加个时间戳 query 促使回源。
+
+    MD5 来自 Azure Blob 的 x-ms-blob-content-md5（Base64），是文件内容的
+    真实摘要 —— 用它判断「是不是同一个文件」，不受大小变化、上传时间、
+    CDN 缓存影响。
     """
     try:
+        import time
+        bust = url + ("&" if "?" in url else "?") + f"t={int(time.time()*1000)}"
         req = urllib.request.Request(
-            url, method="HEAD", headers={"User-Agent": "kele-mod-updater"})
+            bust, method="HEAD", headers={"User-Agent": "kele-mod-updater"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             lm = r.headers.get("Last-Modified")
             size = int(r.headers.get("Content-Length") or 0)
+            md5 = r.headers.get("x-ms-blob-content-md5")
         ts = 0.0
         if lm:
             import email.utils
             ts = email.utils.parsedate_to_datetime(lm).timestamp()
-        return ts, size
+        return ts, size, (md5.strip() if md5 else None)
     except Exception as e:
         print(f"[Updater] 取远端信息失败: {e!r}")
-        return 0.0, 0
+        return 0.0, 0, None
+
+
+def local_jar_md5(mods_dir: str, pattern: str):
+    """mods 里匹配 jar 的 MD5（Base64）；没有返回 None。"""
+    jars = installed_jars(mods_dir, pattern)
+    if not jars:
+        return None
+    try:
+        import hashlib, base64
+        p = max(jars, key=os.path.getsize)
+        with open(p, "rb") as f:
+            return base64.b64encode(hashlib.md5(f.read()).digest()).decode()
+    except Exception:
+        return None
 
 
 def local_jar_size(mods_dir: str, pattern: str) -> int:
@@ -322,25 +344,35 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> No
         # **按日期判断**（默认）：远端上传时间 vs 本地 jar 修改时间。
         # 版本号可能重复使用（都叫 v1.0.0），日期才是真相。
         if cfg.get("compare_by_date", True):
-            remote_ts, remote_size = remote_info(
+            remote_ts, remote_size, remote_md5 = remote_info(
                 asset.get("browser_download_url", ""), cfg["timeout_seconds"])
+            local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
             local_ts = newest_local_jar_time(mods_dir, cfg["asset_pattern"])
             local_size = local_jar_size(mods_dir, cfg["asset_pattern"])
 
-            # **大小优先**：大小一致基本就是同一个文件（同一次构建的产物，
-            # 上传时间必然晚于构建时间 —— 用时间差判断会误报）。
-            if remote_size > 0 and local_size > 0:
-                if remote_size == local_size:
+            # **MD5 优先**：唯一能准确回答「是不是同一个文件」的依据。
+            # 大小会被回滚欺骗（变小也可能是退回旧版），时间又受上传延迟
+            # 与 CDN 缓存影响。
+            if local_md5 and remote_md5:
+                if local_md5 == remote_md5:
                     server.logger.info(
-                        f"[Updater] 已是最新（大小一致 {local_size} 字节；"
+                        f"[Updater] 已是最新（内容一致 {local_size} 字节；"
                         f"远端 {fmt_ts(remote_ts) if remote_ts else '未知'} 上传）")
+                    return
+                server.logger.info(
+                    f"[Updater] 发现更新（内容不同 {local_size} → {remote_size} 字节，{tag}）")
+            elif local_size > 0 and remote_size > 0:
+                # 没 MD5 → 退回大小
+                if local_size == remote_size:
+                    server.logger.info(
+                        f"[Updater] 已是最新（大小一致 {local_size} 字节，无法比对内容）")
                     return
                 server.logger.info(
                     f"[Updater] 发现更新：{local_size} → {remote_size} 字节（{tag}）")
             elif remote_size > 0 and local_size <= 0:
                 server.logger.info(f"[Updater] mods 里没有匹配的 jar，开始下载 {name}")
             elif remote_ts > 0 and local_ts > 0:
-                # 拿不到大小 → 退回时间比较，容差 5 分钟
+                # 再退回时间，容差 5 分钟
                 if remote_ts > local_ts + 300:
                     server.logger.info(
                         f"[Updater] 远端更新：{fmt_ts(local_ts)} → {fmt_ts(remote_ts)}（{tag}）")
@@ -349,14 +381,9 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> No
                         f"[Updater] 已是最新（本地 {fmt_ts(local_ts)}，"
                         f"远端 {fmt_ts(remote_ts)}，5 分钟内视为同一文件）")
                     return
-            else:
-                # 什么都拿不到 → 回退文件名比较
-                if already:
-                    server.logger.info(f"[Updater] 已是最新（{name}, {tag}，无法比较）")
-                    return
-        elif already:
-            server.logger.info(f"[Updater] 已是最新（{name}, {tag}）")
-            return
+            elif already:
+                server.logger.info(f"[Updater] 已是最新（{name}, {tag}，无法比较）")
+                return
 
         server.logger.info(f"[Updater] 发现新版本 {tag} → {name}")
         if not auto:
