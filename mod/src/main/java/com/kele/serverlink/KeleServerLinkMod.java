@@ -436,8 +436,23 @@ public class KeleServerLinkMod {
      * 再回退 group_ids），与旧插件的播报目标语义一致。
      */
     private void broadcastNotice(String message) {
+        // **必须走 ioFor 分区**：成就/死亡事件在 MC 主线程触发，直接 sendToGroup
+        // 是同步 HTTP（卡主线程，最长 15s）；且与聊天转发并发发同一个群会撞
+        // msg_seq（官方要求同 msg_id 的 seq 递增，后到的小 seq 被拒 → 丢消息）。
+        // 分区执行器同群串行，一处修复同时消掉两个问题（审查 C1/B1）。
         for (String groupId : noticeGroupIds()) {
-            sendToGroup(groupId, message);
+            ioFor(groupId).execute(() -> {
+                try {
+                    if (sendToGroup(groupId, message)) {
+                        sentOk.incrementAndGet();
+                    } else {
+                        sentFail.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    sentFail.incrementAndGet();
+                    LOGGER.warn("[Kele] 播报发送到群 {} 失败: {}", groupId, e.toString());
+                }
+            });
         }
     }
 
@@ -1279,15 +1294,24 @@ public class KeleServerLinkMod {
         }
         List<Segment> segs = new ArrayList<>();
         segs.add(Segment.text(text));
-        try {
-            if (ctx.isGroup) {
-                gateway.sendGroupMessage(ctx.groupId, segs);
-            } else {
-                gateway.sendPrivateMessage(ctx.userId, segs);
+        // 命令回复也走分区执行器：事件线程直接同步发会（a）占住单线程事件
+        // 流水 15s（其后所有消息排队）；（b）与聊天转发并发发同群撞 msg_seq。
+        // 私聊 key 用 "c2c:"+userId 归入对应分区。
+        final String target = ctx.isGroup ? ctx.groupId : ("c2c:" + ctx.userId);
+        final List<Segment> segsFinal = segs;
+        ioFor(target).execute(() -> {
+            try {
+                if (ctx.isGroup) {
+                    gateway.sendGroupMessage(ctx.groupId, segsFinal);
+                } else {
+                    gateway.sendPrivateMessage(ctx.userId, segsFinal);
+                }
+                sentOk.incrementAndGet();
+            } catch (Exception e) {
+                sentFail.incrementAndGet();
+                LOGGER.warn("[Kele] 回复失败: {}", e.toString());
             }
-        } catch (Exception e) {
-            LOGGER.warn("[Kele] 回复失败: {}", e.toString());
-        }
+        });
     }
 
     // ------------------------------------------------------------------ //
@@ -1546,9 +1570,15 @@ public class KeleServerLinkMod {
         }
         String msg = "[" + name + " 加入了游戏]";
         // 进出播报跑在 MC 主线程，sendToGroup 是阻塞 HTTP —— 同步发会卡服
-        // （与 onServerChat 同理），必须丢到 IO 线程
+        // （与 onServerChat 同理），必须丢到 IO 线程；返回值接住以便统计
         for (String groupId : noticeGroupIds()) {
-            ioFor(groupId).execute(() -> sendToGroup(groupId, msg));
+            ioFor(groupId).execute(() -> {
+                if (sendToGroup(groupId, msg)) {
+                    sentOk.incrementAndGet();
+                } else {
+                    sentFail.incrementAndGet();
+                }
+            });
         }
     }
 
@@ -1596,9 +1626,15 @@ public class KeleServerLinkMod {
         }
 
 String msg = "[" + name + " 离开了游戏]";
-        // 同加入播报：不在主线程同步发 HTTP
+        // 同加入播报：不在主线程同步发 HTTP；统计接住返回值
         for (String groupId : noticeGroupIds()) {
-            ioFor(groupId).execute(() -> sendToGroup(groupId, msg));
+            ioFor(groupId).execute(() -> {
+                if (sendToGroup(groupId, msg)) {
+                    sentOk.incrementAndGet();
+                } else {
+                    sentFail.incrementAndGet();
+                }
+            });
         }
     }
 

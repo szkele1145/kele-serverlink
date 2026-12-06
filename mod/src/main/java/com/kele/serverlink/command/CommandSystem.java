@@ -422,6 +422,15 @@ public final class CommandSystem {
             String bySlot = idMapper.openidOfSlot(ctx.groupId);
             openidForSlot = (bySlot == null || bySlot.isEmpty()) ? openidForSlot : bySlot;
         }
+        // **终检**（审查确认）：两个回退都失败时 openidForSlot 仍是原文
+        // （虚拟号/槽位号）。把它写进槽位表，之后发往该槽位的消息会把
+        // 非 openid 值发给官方 → 40011028。没有真实映射就明确拒绝。
+        if (openidForSlot == null || openidForSlot.isEmpty()
+                || openidForSlot.equals(ctx.groupId)) {
+            reply.accept("当前群还没有建立官方 openid 映射（群里发一条消息即可建立），"
+                    + "稍后再试。");
+            return true;
+        }
         String bound = idMapper.bindSlotManually(openidForSlot, slot);
         if (bound == null) {
             reply.accept("绑定失败：槽位 " + slot + " 已被其它群占用（用 #解绑群 先解除，或换一个空槽位）。");
@@ -451,6 +460,11 @@ public final class CommandSystem {
                 || openidUnbind.equals(ctx.groupId)) {
             String bySlot2 = idMapper.openidOfSlot(ctx.groupId);
             openidUnbind = (bySlot2 == null || bySlot2.isEmpty()) ? openidUnbind : bySlot2;
+        }
+        if (openidUnbind == null || openidUnbind.isEmpty()
+                || openidUnbind.equals(ctx.groupId)) {
+            reply.accept("当前群没有槽位绑定。");
+            return true;
         }
         boolean ok = idMapper.unbindSlot(openidUnbind);
         reply.accept(ok ? "已解除当前群的槽位绑定。" : "当前群没有槽位绑定。");
@@ -860,22 +874,15 @@ public final class CommandSystem {
             return true;
         }
 
-        // 移白：解绑的是哪个游戏 ID 就移哪个。按账号解绑时先查出
-        // 解绑前的全部游戏名（unbind 会清掉关系，必须先取）。
+        // 移白：解绑的是哪个游戏 ID 就移哪个。按账号解绑时用解绑**前**
+        // 收集的快照 namesBefore（unbind 清掉账号索引后再查必然 null，
+        // 上一版快照收集了却没用上，白名单清不掉 —— 审查确认）。
         if (config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
             java.util.List<String> namesToRemove = new java.util.ArrayList<>();
             if (playerName != null) {
                 namesToRemove.add(playerName);
             } else {
-                // 按账号解绑：解绑前查该账号绑定的所有名字
-                BoundSystem.Player before = boundSystem.findByAccount(PLATFORM_QQ, targetAccount);
-                if (before != null) {
-                    namesToRemove.addAll(before.javaName);
-                    namesToRemove.addAll(before.bedrockName);
-                    if (namesToRemove.isEmpty() && !before.name.isEmpty()) {
-                        namesToRemove.add(before.name);
-                    }
-                }
+                namesToRemove.addAll(namesBefore);
             }
             for (String n : namesToRemove) {
                 removeFromWhitelist(n);
@@ -1402,7 +1409,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.16";
+    public static final String VERSION = "1.0.17";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
