@@ -1278,7 +1278,18 @@ public class KeleServerLinkMod {
         // 不在 CommandSystem 里用实例字段传状态）
         boolean admin = commandSystem.isAdmin(userId, isGroup ? groupId : null);
         CommandSystem.Context ctx = new CommandSystem.Context(isGroup, groupId, userId, displayName, admin);
-        commandSystem.execute(command, ctx, text -> replyTo(ctx, text));
+        boolean handled = commandSystem.execute(command, ctx, text -> replyTo(ctx, text));
+        if (!handled) {
+            // 未识别的子命令必须给反馈：以前一律静默（execute 返回 false 没人看），
+            // 用户打错一个字就完全没响应，很容易误判成「mod 挂了」。
+            String sub = command == null ? "" : command.trim();
+            if (sub.length() > 20) {
+                sub = sub.substring(0, 20) + "…";
+            }
+            asyncReply(isGroup, groupId, userId,
+                    "未知命令：" + config.getCommandPrefix() + sub + "\n发 "
+                            + config.getCommandPrefix() + "帮助 查看可用命令。");
+        }
     }
 
     /**
