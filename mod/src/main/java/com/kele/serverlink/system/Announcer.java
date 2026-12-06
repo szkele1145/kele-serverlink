@@ -54,6 +54,8 @@ public final class Announcer {
         boolean sent;
         /** true = 来自 config.yml；false = 群内命令添加（存 json）。 */
         boolean fromConfig = true;
+        /** 每月几号（1-31）；0 = 不按月。 */
+        int monthDay;
 
         Item(String message, long intervalSeconds, long nextDueAt) {
             this.message = message;
@@ -144,6 +146,10 @@ public final class Announcer {
 
     /** 当前时间是否满足该条目的星期/时间段约束。 */
     static boolean matchesSchedule(Item it, java.time.ZonedDateTime now) {
+        // 每月几号（31 号在 2 月不存在 → 该月跳过，符合直觉）
+        if (it.monthDay > 0 && now.getDayOfMonth() != it.monthDay) {
+            return false;
+        }
         if (!it.weekdays.isEmpty()
                 && !it.weekdays.contains(now.getDayOfWeek().getValue())) {
             return false;
@@ -272,13 +278,14 @@ public final class Announcer {
      * @return 添加后的序号（从 1 开始）
      */
     public int addDynamic(String message, long interval, java.time.LocalDateTime at,
-                          java.util.Set<Integer> weekdays,
+                          java.util.Set<Integer> weekdays, int monthDay,
                           java.time.LocalTime timeFrom, java.time.LocalTime timeTo) {
         long intervalSec = Math.max(10, interval);
         Item it = new Item(message, intervalSec, System.currentTimeMillis() + intervalSec * 1000L);
         it.fromConfig = false;
         it.at = at;
         it.weekdays = weekdays == null ? new java.util.HashSet<>() : weekdays;
+        it.monthDay = monthDay;
         it.timeFrom = timeFrom;
         it.timeTo = timeTo;
         if (at != null) {
@@ -361,6 +368,9 @@ public final class Announcer {
                 if (it.timeTo != null) {
                     o.addProperty("time_to", it.timeTo.toString());
                 }
+                if (it.monthDay > 0) {
+                    o.addProperty("month_day", it.monthDay);
+                }
                 o.addProperty("sent", it.sent);
                 arr.add(o);
             }
@@ -419,6 +429,9 @@ public final class Announcer {
                     if (o.has("time_to")) {
                         it.timeTo = parseTime(o.get("time_to").getAsString());
                     }
+                    if (o.has("month_day")) {
+                        it.monthDay = o.get("month_day").getAsInt();
+                    }
                     if (o.has("sent") && o.get("sent").getAsBoolean()) {
                         it.sent = true;
                     }
@@ -441,6 +454,13 @@ public final class Announcer {
                     + (it.sent ? "（已发）" : "（待发）");
         }
         StringBuilder sb = new StringBuilder();
+        if (it.monthDay > 0) {
+            sb.append("每月 ").append(it.monthDay).append(" 号");
+            if (it.timeFrom != null && it.timeTo != null) {
+                sb.append(' ').append(it.timeFrom);
+            }
+            return sb.toString();
+        }
         if (it.weekdays.isEmpty()) {
             sb.append("每 ").append(it.intervalSeconds).append(" 秒");
         } else {
@@ -587,6 +607,18 @@ public final class Announcer {
                     sender.accept(groupId, text);
                 } catch (Exception e) {
                     LOGGER.warn("[广播] 发送到群 {} 失败: {}", groupId, e.toString());
+                }
+            }
+            // 一次性条目发完就删（只删群内添加的；config.yml 里的留给用户自己改）
+            if (it.at != null) {
+                if (!it.fromConfig) {
+                    synchronized (items) {
+                        items.remove(it);
+                    }
+                    saveDynamic();
+                    LOGGER.info("[广播] 一次性播报已发送并自动删除：{}", it.message);
+                } else {
+                    LOGGER.info("[广播] 一次性播报已发送（来自 config.yml，保留配置）");
                 }
             }
         }
