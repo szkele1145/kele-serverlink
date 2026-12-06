@@ -1278,7 +1278,28 @@ public class KeleServerLinkMod {
         // 不在 CommandSystem 里用实例字段传状态）
         boolean admin = commandSystem.isAdmin(userId, isGroup ? groupId : null);
         CommandSystem.Context ctx = new CommandSystem.Context(isGroup, groupId, userId, displayName, admin);
-        boolean handled = commandSystem.execute(command, ctx, text -> replyTo(ctx, text));
+        // **延迟提示**：有些命令要等（#检查更新 走 GitHub HTTP、#执行/#绑定
+        // 要等主线程、#状态 要取登录信息），期间用户完全看不到反应会以为
+        // mod 挂了。这里起一个 1.5 秒的一次性任务：如果到点还没产生任何
+        // 回复，补一条「正在处理」。快命令在 1.5 秒内已回复，不会多发。
+        java.util.concurrent.atomic.AtomicBoolean replied =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.ScheduledExecutorService hintSched = voteScheduler;
+        if (hintSched != null) {
+            try {
+                hintSched.schedule(() -> {
+                    if (!replied.get()) {
+                        asyncReply(isGroup, groupId, userId, "正在处理，请稍候……");
+                    }
+                }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+                // 调度失败（关服中）不影响命令本身
+            }
+        }
+        boolean handled = commandSystem.execute(command, ctx, text -> {
+            replied.set(true);
+            replyTo(ctx, text);
+        });
         if (!handled) {
             // 未识别的子命令必须给反馈：以前一律静默（execute 返回 false 没人看），
             // 用户打错一个字就完全没响应，很容易误判成「mod 挂了」。
