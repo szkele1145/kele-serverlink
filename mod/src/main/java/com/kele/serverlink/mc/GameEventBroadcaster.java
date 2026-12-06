@@ -65,7 +65,7 @@ public final class GameEventBroadcaster {
         LocalizedNames.ensureLoaded(player.getServer());
         String title = LocalizedNames.text(display.getTitle());
         String name = player.getGameProfile().getName();
-        broadcast("[.broadcast] " + name + " 达成了成就 [" + title + "]");
+        broadcast(name + " 达成了成就 [" + title + "]");
     }
 
     /** 玩家死亡。 */
