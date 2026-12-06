@@ -111,6 +111,18 @@ public final class QQOfficialWSClient {
     /** 心跳代数：旧心跳任务醒来发现代数过期即退役（防双心跳并发）。 */
     private final AtomicInteger heartbeatGeneration = new AtomicInteger(0);
     private final AtomicInteger hbAckMiss = new AtomicInteger(0);
+    /** 心跳**发送**连续失败次数（与「发了但没 ACK」分开统计）。 */
+    private final AtomicInteger hbSendFail = new AtomicInteger(0);
+    /**
+     * 帧发送锁。
+     *
+     * <p>JDK {@code WebSocket.sendText} <b>不允许并发</b>：上一个 send 未完成时
+     * 再调会抛 {@code IllegalStateException("Previous send operation has not
+     * completed")}。业务消息（dispatch 线程）与心跳（heartbeat 线程）会同时
+     * 发送 —— 这个异常被当成「发送失败」直接把消息丢了（真机反馈「多条消息
+     * 短时间一起发会丢」）。这里串行化。
+     */
+    private final Object sendLock = new Object();
     private final AtomicInteger lastCloseCode = new AtomicInteger(0);
 
     private volatile String sessionId;
@@ -167,6 +179,16 @@ public final class QQOfficialWSClient {
     public void connect() {
         stopping.set(false);
         connected.set(false);
+        // 保险：若事件执行器曾被关闭（历史 disconnect 路径或异常），重建它。
+        // 否则 onMessage 里的 execute 会一直抛 RejectedExecutionException，
+        // 表现为「连上了但所有消息都不处理」。
+        if (dispatchExecutor == null || dispatchExecutor.isShutdown()) {
+            dispatchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-QQWS-Dispatch");
+                t.setDaemon(true);
+                return t;
+            });
+        }
         scheduler.execute(this::runForever);
     }
 
@@ -180,10 +202,11 @@ public final class QQOfficialWSClient {
         if (hb != null) {
             hb.cancel(false);
         }
-        if (dispatchExecutor != null) {
-            dispatchExecutor.shutdownNow();
-        }
-        heartbeatScheduler.shutdownNow();
+        // **不要 shutdown 这两个执行器**：它们是 final/volatile 的常驻资源，
+        // 而 connect() 并不会重建它们。一旦 shutdown，同一实例再次 connect 时
+        // 心跳调度与事件分发都会永远抛 RejectedExecutionException —— 表现为
+        // 「断连重连后心跳不发、消息也不处理」（真机反馈「断连重连还连不上」）。
+        // 它们是守护线程，随进程退出即可，无需在此回收。
         WebSocket ws = socketHolder.getAndSet(null);
         if (ws != null) {
             try {
@@ -223,10 +246,15 @@ public final class QQOfficialWSClient {
     private void runForever() {
         int backoff = 3;
         while (!stopping.get()) {
-            if (lastCloseCode.get() == 4014) {
-                // 能力未开通：重连必被拒，长退避等用户修配置/权限
-                LOGGER.info("[QQ官方] 60s 后重试（等待开通能力/修改配置）");
-                sleep(60_000);
+            // **取出上次的关闭码并清零**：它只对「上一次尝试」有意义。
+            // 不重置的后果：某次因 4014 断开后，即使后续已恢复，也会永远停在
+            // 退避分支里不再真正连接（真机反馈「断连后重连还连不上」）。
+            int prevClose = lastCloseCode.getAndSet(0);
+            if (prevClose == 4014) {
+                // 能力未开通/频率受限：退避递增，避免被服务端持续拒绝
+                LOGGER.info("[QQ官方] {}s 后重试（等待开通能力/降低重连频率）", backoff);
+                sleep(backoff * 1000L);
+                backoff = Math.min(backoff * 2, 300);
                 continue;
             }
             try {
@@ -556,28 +584,41 @@ public final class QQOfficialWSClient {
     // 发送控制帧
     // ------------------------------------------------------------------ //
 
+    /**
+     * 发送一帧到官方网关。
+     *
+     * <p>两个关键点（都是真机踩出来的）：
+     * <ol>
+     *   <li><b>必须等发送完成</b>：JDK 的 sendText 是异步的，失败只体现在返回的
+     *       future 上；不检查的话「帧没发出去」完全无感。</li>
+     *   <li><b>必须串行</b>：JDK 不允许并发 sendText，业务消息与心跳同时发会抛
+     *       IllegalStateException，导致消息被静默丢弃。</li>
+     * </ol>
+     */
     private boolean sendJson(JsonObject payload) {
-        WebSocket ws = socketHolder.get();
-        if (ws == null) {
-            return false;
-        }
-        try {
-            // **必须等发送完成**：JDK 的 sendText 是异步的，失败只体现在返回的
-            // future 上；不检查的话「帧没发出去」完全无感（真机验证抓到：
-            // Identify/心跳在日志里 ok=true，但服务端从未收到，因此不回 READY、
-            // 不 ACK 心跳，60 秒踢连接）。
-            String text = payload.toString();
-            java.util.concurrent.CompletableFuture<WebSocket> f = ws.sendText(text, true);
-            f.get(10, java.util.concurrent.TimeUnit.SECONDS);
-            return true;
-        } catch (java.util.concurrent.TimeoutException e) {
-            LOGGER.warn("[QQ官方] 发送 WS 帧超时（10s 未完成），连接可能已死");
-            return false;
-        } catch (Exception e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            LOGGER.warn("[QQ官方] 发送 WS 帧失败: {}: {}",
-                    cause.getClass().getName(), cause.getMessage());
-            return false;
+        synchronized (sendLock) {
+            // 锁内重新取 socket：等锁期间可能已断开或已重连
+            WebSocket ws = socketHolder.get();
+            if (ws == null) {
+                return false;
+            }
+            try {
+                String text = payload.toString();
+                java.util.concurrent.CompletableFuture<WebSocket> f = ws.sendText(text, true);
+                f.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                return true;
+            } catch (java.util.concurrent.TimeoutException e) {
+                LOGGER.warn("[QQ官方] 发送 WS 帧超时（5s 未完成），连接可能已死");
+                return false;
+            } catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                LOGGER.warn("[QQ官方] 发送 WS 帧失败: {}: {}",
+                        cause.getClass().getName(), cause.getMessage());
+                return false;
+            } catch (Exception e) {
+                LOGGER.warn("[QQ官方] 发送 WS 帧异常: {}", e.toString());
+                return false;
+            }
         }
     }
 
@@ -658,24 +699,40 @@ public final class QQOfficialWSClient {
             boolean ok = sendJson(payload);
             LOGGER.info("[QQ官方] 心跳发送 seq={} ok={}", lastSeq, ok);
             if (!ok) {
-                LOGGER.warn("[QQ官方] 心跳发送失败，连接可能已断开");
-            }
-            // 发送失败与「发出但无 ACK」统一计入失活计数：两者都说明链路
-            // 已死，累计 2 次即主动断开触发重连。
-            int miss = hbAckMiss.incrementAndGet();
-            if (miss >= 2) {
-                LOGGER.warn("[QQ官方] 心跳连续无 ACK，判定连接失活，重连");
-                hbAckMiss.set(0);
-                WebSocket ws = socketHolder.getAndSet(null);
-                if (ws != null) {
-                    try {
-                        ws.abort();
-                    } catch (Exception ignored) {
-                        // 关闭失败无所谓：重连循环会接管
-                    }
+                // 发送失败单独计数：「帧没发出去」和「发了但服务端没回 ACK」是
+                // 两种完全不同的故障。混在一起统计时，一次瞬时网络抖动就会被
+                // 放大成假掉线（真机反馈：心跳发送失败后 status 直接变未连接）。
+                int sendFail = hbSendFail.incrementAndGet();
+                LOGGER.warn("[QQ官方] 心跳发送失败（连续 {} 次）", sendFail);
+                if (sendFail >= 3) {
+                    LOGGER.warn("[QQ官方] 心跳连续发送失败，判定连接失活，重连");
+                    hbSendFail.set(0);
+                    abortSocket();
                 }
+                return;
+            }
+            hbSendFail.set(0);
+            // 发送成功才统计「有没有收到 ACK」；连续 3 次没 ACK 才重连
+            int miss = hbAckMiss.incrementAndGet();
+            if (miss >= 3) {
+                LOGGER.warn("[QQ官方] 心跳连续 {} 次无 ACK，判定连接失活，重连", miss);
+                hbAckMiss.set(0);
+                abortSocket();
             }
         }, intervalMillis, intervalMillis, TimeUnit.MILLISECONDS);
+    }
+
+    /** 主动断开当前连接（不置 stopping），由重连循环接管。 */
+    private void abortSocket() {
+        WebSocket ws = socketHolder.getAndSet(null);
+        connected.set(false);
+        if (ws != null) {
+            try {
+                ws.abort();
+            } catch (Exception ignored) {
+                // 关闭失败由重连循环兜底
+            }
+        }
     }
 
     private void scheduleReconnect() {
