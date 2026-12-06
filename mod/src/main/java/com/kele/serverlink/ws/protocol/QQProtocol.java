@@ -81,7 +81,14 @@ public final class QQProtocol {
      * （每次重连都拿旧 session 撞墙）。
      */
     public static boolean isClearSessionCode(int code) {
-        if (code == 4006 || code == 4007 || code == 4008 || code == 4009) {
+        // 4006/4007：session 已失效，Resume 必被拒 → 清掉直接 Identify。
+        //
+        // 4008（发送过快）/4009（连接过期）**不清 session**：协议上这两类
+        // 官方允许 Resume，清掉就意味着断点之后的事件永远不会补发
+        // （挂机十几分钟必现 4009，期间的群消息全丢）。
+        // 先试 Resume，若真被拒会收到 op:9 d=false —— 那条路径会清 session
+        // 再走 Identify，有明确终止条件，不会死循环。
+        if (code == 4006 || code == 4007) {
             return true;
         }
         return code >= 4900 && code <= 4913;

@@ -997,6 +997,12 @@ public class KeleServerLinkMod {
                 plain = str(msg.getAsJsonObject(), "content", "");
             }
         }
+        // **解析 attachments**（官方把图片/语音/文件放在这里，不在 content 里）：
+        // 不解析的话纯图片消息会因下面 plain.isEmpty() 被整条丢弃
+        // （审查 A3：QQ 发图游戏里完全没反应）。输出格式与 onebot 路径的
+        // toPlainText 保持一致（[图片] 或 CICode）。
+        plain = appendAttachments(plain, payload);
+
         if (plain.isEmpty()) {
             return;
         }
@@ -1143,11 +1149,7 @@ public class KeleServerLinkMod {
             String notice = banWordSystem.handle(plain);
             if (notice != null) {
                 LOGGER.info("[违禁词] 拦截群 {} 的消息: {}", groupId, notice);
-                if (isGroup) {
-                    sendToGroup(groupId, notice);
-                } else {
-                    sendToUser(userId, notice);
-                }
+                asyncReply(isGroup, groupId, userId, notice);
                 return;
             }
         }
@@ -1157,11 +1159,7 @@ public class KeleServerLinkMod {
                 && config.getBoolean("system.key_words.enable", true)) {
             String[] hit = keyWordSystem.match(plain);
             if (hit != null && !hit[1].isEmpty()) {
-                if (isGroup) {
-                    sendToGroup(groupId, hit[1]);
-                } else {
-                    sendToUser(userId, hit[1]);
-                }
+                asyncReply(isGroup, groupId, userId, hit[1]);
             }
         }
 
@@ -1500,6 +1498,34 @@ public class KeleServerLinkMod {
      * <p>走统一网关门面 —— onebot 与 ws 两种模式的发送逻辑、错误提示、
      * 失败语义完全一致（上层不区分模式）。
      */
+    /**
+     * 异步回复（按会话分区）。
+     *
+     * <p>QQ 消息处理跑在**单线程事件执行器**上，里面同步发 HTTP（最长 15s
+     * 超时）会把整条事件流水卡住 —— 其后所有群的消息排队，队列一满就开始
+     * 丢消息（审查 A1/B2）。所以事件线程里一律用本方法，把发送丢到
+     * {@code ioFor} 分区：同群/同用户 FIFO（msg_seq 与顺序都安全），跨群并行。
+     */
+    private void asyncReply(boolean isGroup, String groupId, String userId, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        String key = isGroup ? groupId : ("c2c:" + userId);
+        ioFor(key).execute(() -> {
+            try {
+                boolean ok = isGroup ? sendToGroup(groupId, text) : sendToUser(userId, text);
+                if (ok) {
+                    sentOk.incrementAndGet();
+                } else {
+                    sentFail.incrementAndGet();
+                }
+            } catch (Exception e) {
+                sentFail.incrementAndGet();
+                LOGGER.warn("[Kele] 回复发送失败: {}", e.toString());
+            }
+        });
+    }
+
     private boolean sendToGroup(String groupId, String message) {
         QQGateway gw = gateway;
         if (gw == null) {
@@ -1525,15 +1551,15 @@ public class KeleServerLinkMod {
      *
      * <p>与 {@link #sendToGroup} 一样走统一网关门面 —— 两种模式行为一致。
      */
-    private void sendToUser(String userId, String message) {
+    private boolean sendToUser(String userId, String message) {
         QQGateway gw = gateway;
         if (gw == null) {
             LOGGER.warn("[Kele] QQ 网关未初始化，消息未发送");
-            return;
+            return false;
         }
         if (!gw.isConnected()) {
             LOGGER.warn("[Kele] QQ 未连接，消息未送达用户 {}", userId);
-            return;
+            return false;
         }
         try {
             List<Segment> segs = new ArrayList<>();
@@ -1541,7 +1567,9 @@ public class KeleServerLinkMod {
             gw.sendPrivateMessage(userId, segs);
         } catch (Exception e) {
             LOGGER.warn("[Kele] 发送到用户 {} 失败: {}", userId, e.toString());
+            return false;
         }
+        return true;
     }
 
     /** 玩家进入。 */
@@ -1792,6 +1820,54 @@ String msg = "[" + name + " 离开了游戏]";
      * 能访问的地址；本地 {@code file:///} 路径只有同机客户端能读，无 url
      * 时才兜底（与旧插件 _image_source 同语义）。
      */
+    /**
+     * 把官方消息里的 {@code attachments} 追加到正文。
+     *
+     * <p>官方群聊/单聊的图片、语音、视频、文件都放在 {@code attachments}
+     * 数组里，{@code content} 可能为空 —— 不解析的话纯图片消息会被
+     * 「正文为空」判定整条丢弃（QQ 发图游戏里完全没反应）。
+     *
+     * <p>输出与 {@link #toPlainText} 的 onebot 路径保持一致：
+     * {@code chat_image} 开 → CICode（客户端装 ChatImage 可直接显示），
+     * 关 → {@code [图片]} 占位。
+     */
+    private String appendAttachments(String plain, JsonObject payload) {
+        if (payload == null || !payload.has("attachments")
+                || !payload.get("attachments").isJsonArray()) {
+            return plain;
+        }
+        boolean chatImage = config.getBoolean("connector.minecraft.chat_image", false);
+        StringBuilder add = new StringBuilder();
+        for (JsonElement el : payload.getAsJsonArray("attachments")) {
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            JsonObject a = el.getAsJsonObject();
+            String type = str(a, "content_type", "");
+            String url = str(a, "url", "");
+            String filename = str(a, "filename", "");
+            if (type.startsWith("image")) {
+                if (chatImage && !url.isEmpty()) {
+                    add.append("[[CICode,url=").append(url).append(",name=")
+                            .append(filename.isEmpty() ? "图片" : filename).append("]]");
+                } else {
+                    add.append("[图片]");
+                }
+            } else if (type.startsWith("voice") || type.startsWith("audio")) {
+                add.append("[语音]");
+            } else if (type.startsWith("video")) {
+                add.append("[视频]");
+            } else if (!type.isEmpty()) {
+                // 文件等：给个占位，避免消息被吞
+                add.append(filename.isEmpty() ? "[文件]" : "[文件:" + filename + "]");
+            }
+        }
+        if (add.length() == 0) {
+            return plain;
+        }
+        return plain.isEmpty() ? add.toString() : plain + " " + add;
+    }
+
     private String toPlainText(List<Segment> segments) {
         boolean chatImage = config.getBoolean("connector.minecraft.chat_image", false);
         StringBuilder sb = new StringBuilder();

@@ -489,8 +489,11 @@ public final class QQOfficialWSClient {
         try {
             handleDispatchInner(data, seq);
         } catch (Exception e) {
-            // 处理失败 → **不**推进 ackedSeq：该事件未被真正处理，Resume
-            // 时应当由服务端补发（若在这里也记 seq，事件就永久丢了）。
+            // 处理失败 → 不推进 ackedSeq。注意：Resume 用的是 lastSeq
+            // （收到的最大序号），所以**这个事件不会被服务端补发** ——
+            // 必须明确告警，否则会静默丢失（取舍见 sendResume 注释）。
+            LOGGER.warn("[QQ官方] 事件处理失败，且不会由服务端补发（seq={}）：{}",
+                    seq, e.toString());
             throw e;
         }
         // 处理完成才推进 Resume 位点（官方推荐做法）
@@ -669,7 +672,12 @@ public final class QQOfficialWSClient {
         d.addProperty("session_id", sessionId);
         // Resume 的 seq 用**处理完成**的位点（ackedSeq），不是收到的
         // （lastSeq）—— 否则处理失败的事件会被跳过，永久丢失。
-        int resumeSeq = ackedSeq == null ? 0 : ackedSeq;
+        // Resume 用**收到的最大序号**（官方语义：seq = 客户端最后收到的
+        // 序号，服务端补发其后的事件）。用 ackedSeq（处理完成位点）时，
+        // dispatch 队列里「已收到未处理完」的事件会被服务端重发 →
+        // 同一事件处理两次（投票双倍、命令执行两遍，审查 D1）。
+        // 代价：处理失败的事件不再补发，dispatch 失败处已加明确告警。
+        int resumeSeq = lastSeq == null ? 0 : lastSeq;
         d.addProperty("seq", resumeSeq);
 
         JsonObject payload = new JsonObject();
