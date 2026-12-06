@@ -327,6 +327,8 @@ public final class CommandSystem {
                 return handleMcdr(args, ctx, reply);
             case "拉取更新":
             case "下载更新":
+            case "检查更新并拉取":
+            case "更新并拉取":
             case "pull":
                 return handlePullUpdate(ctx, reply);
             default:
