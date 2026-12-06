@@ -63,7 +63,30 @@ public final class KeleFileLog {
         try {
             if (configDir != null) {
                 Files.createDirectories(configDir);
-                logFile = configDir.resolve("keleserverlink.log");
+                Path file = configDir.resolve("keleserverlink.log");
+                // 已初始化过（热重载/重复调用）→ 不清空，避免把本次运行的日志删掉
+                if (logFile != null) {
+                    return;
+                }
+                // **每次启动清空旧日志**：日志只反映「本次运行」，不会越积越大、
+                // 也不用手动删。排查当前问题时也不会被历史内容干扰。
+                // 同时清掉轮转出来的 .1（旧实现留下的）。
+                try {
+                    Files.deleteIfExists(file.resolveSibling(file.getFileName() + ".1"));
+                    Files.deleteIfExists(file);
+                } catch (Exception ignored) {
+                    // 删不掉（被占用）就追加，不影响功能
+                }
+                String header = "=== kele's ServerLink 日志 ===" + System.lineSeparator()
+                        + "启动：" + LocalDateTime.now().format(TS) + System.lineSeparator()
+                        + "版本：v" + com.kele.serverlink.system.UpdateChecker.CURRENT_VERSION
+                        + System.lineSeparator()
+                        + "（本文件记录本次运行；重启后会被清空重写）"
+                        + System.lineSeparator()
+                        + "============================" + System.lineSeparator();
+                Files.write(file, header.getBytes(StandardCharsets.UTF_8),
+                        StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+                logFile = file;
             }
         } catch (Exception e) {
             logFile = null;
