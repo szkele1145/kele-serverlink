@@ -192,6 +192,13 @@ public final class AnnounceWizard {
             if (at == null) {
                 return "格式不对，请按 年-月-日 时:分 回复，例如 2027-01-01 20:00（或 9 取消）：";
             }
+            if (at.isBefore(java.time.LocalDateTime.now())) {
+                // 用户很容易只写「03:55」被解析成今天凌晨（已过），
+                // 之前静默标成「已发」→ 他以为添加成功了却什么都不发。
+                return "这个时间已经过去了（现在是 "
+                        + java.time.LocalDateTime.now().toString().replace('T', ' ').substring(0, 16)
+                        + "）\n请重新输入完整时刻，或写成明天/后天的日期：";
+            }
             d.at = at;
         } else {
             LocalTime t = Announcer.parseTime(s);
