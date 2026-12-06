@@ -114,19 +114,33 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         if (openid == null || openid.isEmpty()) {
             return failed("群 " + groupId + " 未映射到官方 openid");
         }
+        // 官方只接受 URL（腾讯服务器去拉），而 GitHub 下载地址是 302 ——
+        // 先解析成直链；失败再退回原始 URL 试一次。
+        String direct = com.kele.serverlink.util.DirectUrl.resolve(fileUrl);
         try {
-            // fileType=4 表示「文件」；srv=1 让官方服务器去拉 fileUrl
-            JsonObject resp = api.sendGroupMediaMessage(openid, 4, fileUrl,
+            // fileType=4 表示「文件」；srv=1 让官方服务器去拉
+            JsonObject resp = api.sendGroupMediaMessage(openid, 4, direct,
                     null, null, 1, true);
             logResult("群文件", groupId, resp);
             return resp;
-        } catch (Exception e) {
-            // 官方富媒体只接受 URL（服务端去拉），不能传本地文件。
-            // 失败原因要完整记录，否则用户只看到 retcode=100 无从排查。
-            String why = "发送群文件失败: " + e.getMessage();
+        } catch (Exception first) {
+            if (!direct.equals(fileUrl)) {
+                try {
+                    LOGGER.warn("[内置转接器] 直链上传失败，改用原始 URL 重试：{}",
+                            first.toString());
+                    JsonObject resp = api.sendGroupMediaMessage(openid, 4, fileUrl,
+                            null, null, 1, true);
+                    logResult("群文件", groupId, resp);
+                    return resp;
+                } catch (Exception second) {
+                    first = second;
+                }
+            }
+            String why = "发送群文件失败: " + first.getMessage();
             LOGGER.warn("[内置转接器] {}（fileType=4, url={}）", why, fileUrl);
             return failed(why);
         }
+
     }
 
     public JsonObject sendPrivateMessage(String userId, List<Segment> segments) {

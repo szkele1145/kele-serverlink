@@ -108,11 +108,21 @@ public final class WsGateway implements QQGateway {
     @Override
     public void sendGroupFile(String groupId, String fileUrl, String fileName) {
         String openid = resolveOpenid(groupId);
+        // 官方只接受 URL（腾讯服务器去拉）；GitHub 地址是 302，先解析直链
+        String direct = com.kele.serverlink.util.DirectUrl.resolve(fileUrl);
         try {
-            // fileType=4 表示「文件」；官方服务器会去 fileUrl 拉取
-            api.sendGroupMediaMessage(openid, 4, fileUrl, null, null, 1, true);
-        } catch (Exception e) {
-            throw new QQGatewayException("发送群文件失败: " + e.getMessage(), e);
+            // fileType=4 表示「文件」
+            api.sendGroupMediaMessage(openid, 4, direct, null, null, 1, true);
+        } catch (Exception first) {
+            if (!direct.equals(fileUrl)) {
+                try {
+                    api.sendGroupMediaMessage(openid, 4, fileUrl, null, null, 1, true);
+                    return;
+                } catch (Exception second) {
+                    first = second;
+                }
+            }
+            throw new QQGatewayException("发送群文件失败: " + first.getMessage(), first);
         }
     }
 
