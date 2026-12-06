@@ -153,8 +153,22 @@ public final class OneBotGateway implements QQGateway {
                 || "async".equals(status) || retcode == 1) {
             return;
         }
-        String message = resp.has("message") && !resp.get("message").isJsonNull()
-                ? resp.get("message").getAsString() : "";
+        // 错误原因可能在 message，也可能在 wording（内置转接器的 failed()
+        // 只写 wording）—— 之前只读 message，导致真实原因被吞成空字符串，
+        // 用户只看到「retcode=100」根本没法排查
+        String message = "";
+        for (String key : new String[]{"message", "wording", "msg"}) {
+            if (resp.has(key) && !resp.get(key).isJsonNull()) {
+                String v = resp.get(key).getAsString();
+                if (v != null && !v.isEmpty()) {
+                    message = v;
+                    break;
+                }
+            }
+        }
+        if (message.isEmpty()) {
+            message = resp.toString();
+        }
         throw new QQGatewayException(action + " 失败 (retcode=" + retcode + "): " + message);
     }
 }
