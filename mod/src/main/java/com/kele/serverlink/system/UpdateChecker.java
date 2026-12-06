@@ -34,14 +34,14 @@ public final class UpdateChecker {
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
-    public static final String CURRENT_VERSION = "1.0.22";
+    public static final String CURRENT_VERSION = "1.0.0";
 
     private static final String REPO = "szkele1145/kele-serverlink";
     private static final String WEB_LATEST = "https://github.com/" + REPO + "/releases/latest";
     private static final String API_LATEST =
             "https://api.github.com/repos/" + REPO + "/releases/latest";
 
-    /** 从重定向后的 URL 里取 tag：{@code /releases/tag/v1.0.22}。 */
+    /** 从重定向后的 URL 里取 tag：{@code /releases/tag/v1.0.0}。 */
     private static final Pattern TAG_IN_URL = Pattern.compile("/tag/([^/?#]+)");
     /** 从 API JSON 里取 tag_name。 */
     private static final Pattern TAG_IN_JSON =
