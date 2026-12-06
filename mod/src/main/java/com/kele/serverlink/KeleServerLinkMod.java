@@ -133,6 +133,21 @@ public class KeleServerLinkMod {
     private boolean lastOfficialSandbox;
 
     /**
+     * 出站 IO 线程池（MC→QQ 的 HTTP 发送）。
+     *
+     * <p><b>为什么必须异步</b>：{@code ServerChatEvent} 在**主线程**触发，而
+     * 往 QQ 发消息是 HTTP 请求（几百毫秒到几秒）。同步发会把主线程卡在网络
+     * IO 上 —— 表现为 TPS 下跌、注入到游戏的 QQ 消息积压（用户感知为「双向
+     * 都丢消息」），严重时触发服务端看门狗重启。
+     */
+    private final java.util.concurrent.ExecutorService ioExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "KeleServerLink-IO");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /**
      * 群显示名（{@code group_names.json}，由 {@code #设置群名} 维护）。
      *
      * <p>独立文件而非写进 config.yml：写 config.yml 会抹掉用户手写的注释。
@@ -1268,9 +1283,17 @@ public class KeleServerLinkMod {
         String sourceName = config.getString("connector.minecraft.source_name", "Minecraft");
         String message = renderChatTemplate(sourceName, senderName) + text;
 
-        for (String groupId : forwardGroupIds()) {
-            sendToGroup(groupId, message);
-        }
+        // 异步发送：绝不在主线程做 HTTP（见 ioExecutor 注释）
+        final String finalMessage = message;
+        ioExecutor.execute(() -> {
+            for (String groupId : forwardGroupIds()) {
+                try {
+                    sendToGroup(groupId, finalMessage);
+                } catch (Exception e) {
+                    LOGGER.warn("[Kele] 转发到群 {} 失败: {}", groupId, e.toString());
+                }
+            }
+        });
     }
 
     /**
