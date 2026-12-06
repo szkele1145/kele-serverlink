@@ -1284,11 +1284,17 @@ public class KeleServerLinkMod {
         // 回复，补一条「正在处理」。快命令在 1.5 秒内已回复，不会多发。
         java.util.concurrent.atomic.AtomicBoolean replied =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        java.util.concurrent.atomic.AtomicBoolean finished =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.concurrent.ScheduledExecutorService hintSched = voteScheduler;
         if (hintSched != null) {
             try {
                 hintSched.schedule(() -> {
-                    if (!replied.get()) {
+                    // 只有「命令还没结束」才提示：未知命令是同步回复的，
+                    // 之前只判断 replied，导致先回「未知命令」再补一条
+                    // 「正在查询」（真机看到的怪现象）。
+                    if (!replied.get() && !finished.get()) {
                         asyncReply(isGroup, groupId, userId, "正在查询，请稍候……");
                     }
                 }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -1296,10 +1302,16 @@ public class KeleServerLinkMod {
                 // 调度失败（关服中）不影响命令本身
             }
         }
-        boolean handled = commandSystem.execute(command, ctx, text -> {
-            replied.set(true);
-            replyTo(ctx, text);
-        });
+        boolean handled;
+        try {
+            handled = commandSystem.execute(command, ctx, text -> {
+                replied.set(true);
+                replyTo(ctx, text);
+            });
+        } finally {
+            // 命令处理结束（无论快慢）→ 定时器不再补「正在查询」
+            finished.set(true);
+        }
         if (!handled) {
             // 未识别的子命令必须给反馈：以前一律静默（execute 返回 false 没人看），
             // 用户打错一个字就完全没响应，很容易误判成「mod 挂了」。
