@@ -134,8 +134,11 @@ public final class QQReplyPool {
                     }
                     continue; // 继续找次新的
                 }
-                int seq = info.seq;
-                info.seq = seq + 1;
+                // **msg_seq 必须从 1 开始**（官方取值 1-5）。Entry.seq 是
+                // 「已用次数」，默认 0；之前直接把 0 当 seq 发出去，官方会
+                // 拒绝第一条被动回复（自查发现的缺陷）。
+                int seq = info.seq + 1;
+                info.seq = seq;
                 for (String m : toDrop) {
                     pool.remove(m);
                 }

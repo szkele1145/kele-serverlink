@@ -943,6 +943,13 @@ public final class CommandSystem {
                 sb.append("（失败详情见日志 [发送] 行）");
             }
         }
+        // 接收侧统计：QQ→MC 方向是否有消息在注入前就丢了
+        com.kele.serverlink.mc.ChatInjector.Stats inj =
+                com.kele.serverlink.mc.ChatInjector.getStats();
+        if (inj.totalMessages > 0) {
+            sb.append("\n· QQ→MC：收到 ").append(inj.totalMessages)
+                    .append(" 条，累计投递 ").append(inj.totalDelivered).append(" 人次");
+        }
         // MC 侧内存直读（免 RCON）—— 与 #玩家列表/#TPS 同源
         if (server != null) {
             sb.append("\n· 在线玩家：").append(com.kele.serverlink.mc.ServerQuery.onlineCount(server))
@@ -1370,7 +1377,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.11";
+    public static final String VERSION = "1.0.12";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
