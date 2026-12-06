@@ -305,7 +305,16 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         raw.addProperty("self_id", appId);
         raw.addProperty("group_id", groupId);
         raw.addProperty("user_id", userId);
-        raw.add("message", contentToSegments(content));
+        // 官方把图片/语音/文件放在 attachments（content 可能只有一个 @），
+        // 不解析的话纯图片消息转出来的 message 段为空 → 下游丢弃
+        JsonArray segs = contentToSegments(content);
+        JsonArray attSegs = attachmentsToSegments(payload);
+        if (attSegs != null) {
+            for (JsonElement e : attSegs) {
+                segs.add(e);
+            }
+        }
+        raw.add("message", segs);
         raw.addProperty("raw_message", content);
         JsonObject sender = new JsonObject();
         sender.addProperty("user_id", userId);
@@ -379,6 +388,61 @@ public final class EmbeddedGensokyo implements OneBotTransport {
      * <p>官方把图片等富媒体放在 {@code attachments}，且 content 里是占位文本；
      * 这里识别 {@code <@openid>} 形式的提及转成 at 段，其余按 text 处理。
      */
+    /**
+     * 官方 {@code attachments} → OneBot v11 message 段。
+     *
+     * <p>图片转 {@code image} 段（file/url 都填，下游 toPlainText 会渲染成
+     * {@code [图片]} 或 CICode）；语音/视频/文件降级为文本段，避免消息被吞。
+     *
+     * @return 转换结果；没有 attachments 时返回 {@code null}
+     */
+    private JsonArray attachmentsToSegments(JsonObject payload) {
+        if (payload == null || !payload.has("attachments")
+                || !payload.get("attachments").isJsonArray()) {
+            return null;
+        }
+        JsonArray out = new JsonArray();
+        for (JsonElement el : payload.getAsJsonArray("attachments")) {
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            JsonObject a = el.getAsJsonObject();
+            String type = str(a, "content_type", "");
+            String url = str(a, "url", "");
+            String filename = str(a, "filename", "");
+            if (type.startsWith("image")) {
+                JsonObject seg = new JsonObject();
+                seg.addProperty("type", "image");
+                JsonObject data = new JsonObject();
+                data.addProperty("file", url.isEmpty() ? filename : url);
+                if (!url.isEmpty()) {
+                    data.addProperty("url", url);
+                }
+                if (!filename.isEmpty()) {
+                    data.addProperty("name", filename);
+                }
+                seg.add("data", data);
+                out.add(seg);
+            } else if (type.startsWith("voice") || type.startsWith("audio")
+                    || type.startsWith("video")) {
+                JsonObject seg = new JsonObject();
+                seg.addProperty("type", "text");
+                JsonObject data = new JsonObject();
+                data.addProperty("text", type.startsWith("video") ? "[视频]" : "[语音]");
+                seg.add("data", data);
+                out.add(seg);
+            } else if (!type.isEmpty()) {
+                JsonObject seg = new JsonObject();
+                seg.addProperty("type", "text");
+                JsonObject data = new JsonObject();
+                data.addProperty("text", filename.isEmpty() ? "[文件]" : "[文件:" + filename + "]");
+                seg.add("data", data);
+                out.add(seg);
+            }
+        }
+        return out.size() == 0 ? null : out;
+    }
+
     private JsonArray contentToSegments(String content) {
         JsonArray arr = new JsonArray();
         java.util.regex.Matcher m = java.util.regex.Pattern
