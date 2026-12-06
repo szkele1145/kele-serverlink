@@ -62,6 +62,13 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
 
     private final String url;
     private final String accessToken;
+    /**
+     * 帧发送锁：JDK WebSocket.sendText 不允许并发（上一帧未完成再调会抛
+     * IllegalStateException）。onebot 模式下游戏转发（IO 线程）与命令回复
+     * （事件线程）会同时 send —— 异常被当成发送失败，消息直接丢
+     * （与 QQOfficialWSClient.sendJson 同款问题，那边已修）。
+     */
+    private final Object sendLock = new Object();
     private final int reconnectSeconds;
     private final EventListener eventListener;
     private final StateListener stateListener;
@@ -404,7 +411,9 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
             throw new IllegalStateException("OneBot 未连接");
         }
         try {
-            ws.sendText(payload.toString(), true);
+            synchronized (sendLock) {
+                ws.sendText(payload.toString(), true);
+            }
         } catch (Exception e) {
             pendingActions.remove(echo);
             throw new IllegalStateException("OneBot 发送失败: " + e.getMessage(), e);

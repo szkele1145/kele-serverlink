@@ -336,6 +336,19 @@ public final class QQOfficialWSClient {
                     }
                 })
                 .get();
+        // **握手窗口检查**：buildAsync 最长 15s，期间 disconnect() 只能 abort
+        // holder 里已有的 socket。若这里不检查 stopping，握手成功后旧连接会
+        // 装进 holder 继续收事件 → 与重连后的新连接并存 → 官方踢旧连接 →
+        // 「掉线→重连→再掉线」循环（真机现象）。
+        if (stopping.get()) {
+            LOGGER.info("[QQ官方] 握手完成但已请求停止，关闭连接");
+            try {
+                ws.abort();
+            } catch (Exception ignored) {
+            }
+            closed.countDown();
+            return;
+        }
         socketHolder.set(ws);
         closed.await();
     }
@@ -405,10 +418,24 @@ public final class QQOfficialWSClient {
             if (dispatchExecutor == null || stopping.get()) {
                 return;
             }
+            // **收到即记 seq**（接收线程）：心跳的 d 要「客户端收到的最新 s」。
+            // 之前在 handleDispatch（处理线程）里记，队列一堵 lastSeq 就落后
+            // 于真实接收进度 → 官方认为客户端掉线 → op:7 强制重连 → 循环。
+            Integer seqNow = null;
+            if (data.has("s") && data.get("s").isJsonPrimitive()) {
+                try {
+                    seqNow = data.get("s").getAsInt();
+                } catch (Exception ignored) {
+                }
+            }
+            if (seqNow != null) {
+                lastSeq = seqNow;
+            }
+            final Integer seqForHandle = seqNow;
             try {
                 dispatchExecutor.execute(() -> {
                     try {
-                        handleDispatch(data);
+                        handleDispatch(data, seqForHandle);
                     } catch (Exception e) {
                         // 鉴权/解析异常不应杀死 WS 读循环；记录后由服务端超时踢触发重连
                         LOGGER.error("[QQ官方] Dispatch 处理异常: {}", e.toString());
@@ -457,19 +484,8 @@ public final class QQOfficialWSClient {
         return v.equals("false") || v.equals("0");
     }
 
-    private void handleDispatch(JsonObject data) throws Exception {
-        Integer seq = null;
-        if (data.has("s") && data.get("s").isJsonPrimitive()) {
-            try {
-                seq = data.get("s").getAsInt();
-            } catch (Exception ignored) {
-                seq = null;
-            }
-        }
-        // 收到即记录：心跳包 d 要求「客户端收到的最新 s」，与是否处理完无关
-        if (seq != null) {
-            lastSeq = seq;
-        }
+    /** 处理事件（seq 已在接收线程记入 lastSeq，这里只负责业务与 ackedSeq）。 */
+    private void handleDispatch(JsonObject data, Integer seq) throws Exception {
         try {
             handleDispatchInner(data, seq);
         } catch (Exception e) {
