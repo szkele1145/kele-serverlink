@@ -64,6 +64,14 @@ public final class CommandSystem {
     private com.kele.serverlink.system.BanWordSystem banWordSystem;
     /** 关键词系统。 */
     private com.kele.serverlink.system.KeyWordSystem keyWordSystem;
+    /** 定时广播 / 卡顿告警（Announcer）。 */
+    private com.kele.serverlink.system.Announcer announcer;
+
+    /** 注入 Announcer（供 #广播 列表 / 立即 使用）。 */
+    public void setAnnouncer(com.kele.serverlink.system.Announcer a) {
+        this.announcer = a;
+    }
+
     /** 群显示名（group_names.json）。 */
     private com.kele.serverlink.system.GroupNames groupNames;
     /** 待办系统。 */
@@ -194,6 +202,39 @@ public final class CommandSystem {
         int space = cmd.indexOf(' ');
         String sub = space < 0 ? cmd : cmd.substring(0, space);
         String args = space < 0 ? "" : cmd.substring(space + 1).trim();
+
+        // ---- 定时广播（#广播 列表 / #广播 立即 [序号]）----
+        // 必须在 handleSystemSwitch 之前拦截，否则「列表/立即」会被当成
+        // 非法的开启/关闭参数。
+        if ("广播".equals(sub) || "定时消息".equals(sub)) {
+            String arg = args == null ? "" : args.trim();
+            if (arg.isEmpty() || arg.equals("列表") || arg.equals("list")
+                    || arg.equals("查看")) {
+                reply.accept(announcer == null ? "广播系统未初始化。"
+                        : announcer.describe());
+                return true;
+            }
+            if (arg.startsWith("立即") || arg.startsWith("send")
+                    || arg.startsWith("现在")) {
+                if (!ctx.isAdmin) {
+                    reply.accept("只有管理员能手动触发广播。");
+                    return true;
+                }
+                String num = arg.replaceAll("\\D+", "");
+                int idx = 1;
+                if (!num.isEmpty()) {
+                    try {
+                        idx = Integer.parseInt(num);
+                    } catch (NumberFormatException ignored) {
+                        idx = 1;
+                    }
+                }
+                reply.accept(announcer == null ? "广播系统未初始化。"
+                        : announcer.triggerNow(idx));
+                return true;
+            }
+            // 其它参数（开启/关闭）交给下面的开关逻辑
+        }
 
         // ---- 系统开关命令（原版每个系统都支持「<系统名> 开启/关闭」）----
         String switchReply = handleSystemSwitch(sub, args, ctx);
@@ -1490,6 +1531,7 @@ public final class CommandSystem {
                 p + "状态                     连接与运行状态",
                 p + "配置检验                 检查配置项是否可用",
                 p + "启动指令 列表|执行       开服自动执行的命令",
+                p + "广播 列表|立即 [序号]    查看定时消息 / 立即发一条",
                 p + "关键词 开启|关闭         运行时开关（违禁词/待办/投票/绑定/广播/告警同）",
                 p + "重载配置                 热重载配置文件",
                 p + "klsl                     项目信息 / 仓库 / 免责声明",

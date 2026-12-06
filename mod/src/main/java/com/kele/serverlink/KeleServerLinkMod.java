@@ -561,6 +561,7 @@ public class KeleServerLinkMod {
         commandSystem = new CommandSystem(config, boundSystem, gateway);
         commandSystem.setGroupNames(groupNames);
         commandSystem.setSendStats(sentOk::get, sentFail::get);
+        commandSystem.setAnnouncer(announcer);
         if (whitelistManager != null) {
             commandSystem.setWhitelistManager(whitelistManager);
         }

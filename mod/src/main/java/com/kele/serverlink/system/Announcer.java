@@ -43,11 +43,118 @@ public final class Announcer {
         final long intervalSeconds;
         long nextDueAt;
 
+        /** 只在这些星期发（1=周一 … 7=周日）；空 = 每天。 */
+        java.util.Set<Integer> weekdays = new java.util.HashSet<>();
+        /** 每天只在这个时间段内发（含 from，不含 to）；null = 全天。 */
+        java.time.LocalTime timeFrom;
+        java.time.LocalTime timeTo;
+        /** 一次性播报的时刻；非 null 时忽略 interval，到点发一次。 */
+        java.time.LocalDateTime at;
+        /** 一次性是否已发过。 */
+        boolean sent;
+
         Item(String message, long intervalSeconds, long nextDueAt) {
             this.message = message;
             this.intervalSeconds = intervalSeconds;
             this.nextDueAt = nextDueAt;
         }
+    }
+
+    /** 解析星期列表：支持 sat/sun、周六/周日、6/7。 */
+    static java.util.Set<Integer> parseWeekdays(Object raw) {
+        java.util.Set<Integer> out = new java.util.HashSet<>();
+        if (raw == null) {
+            return out;
+        }
+        java.util.List<?> list;
+        if (raw instanceof List) {
+            list = (List<?>) raw;
+        } else {
+            list = java.util.Arrays.asList(String.valueOf(raw).split("[,;\\s]+"));
+        }
+        for (Object o : list) {
+            String s = String.valueOf(o).trim().toLowerCase();
+            if (!s.isEmpty()) {
+                int d = weekdayOf(s);
+                if (d > 0) {
+                    out.add(d);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 单个星期标识 → 1..7；认不出返回 -1。 */
+    static int weekdayOf(String s) {
+        switch (s) {
+            case "mon": case "monday": case "周一": case "星期一": case "1":
+                return 1;
+            case "tue": case "tuesday": case "周二": case "星期二": case "2":
+                return 2;
+            case "wed": case "wednesday": case "周三": case "星期三": case "3":
+                return 3;
+            case "thu": case "thursday": case "周四": case "星期四": case "4":
+                return 4;
+            case "fri": case "friday": case "周五": case "星期五": case "5":
+                return 5;
+            case "sat": case "saturday": case "周六": case "星期六": case "6":
+                return 6;
+            case "sun": case "sunday": case "周日": case "星期日": case "星期天": case "7":
+                return 7;
+            default:
+                return -1;
+        }
+    }
+
+    /** 解析 "20:00" 这类时间；失败返回 null。 */
+    static java.time.LocalTime parseTime(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = String.valueOf(raw).trim();
+        try {
+            if (s.contains(":")) {
+                String[] p = s.split(":");
+                return java.time.LocalTime.of(
+                        Integer.parseInt(p[0].trim()), Integer.parseInt(p[1].trim()));
+            }
+            return java.time.LocalTime.of(Integer.parseInt(s), 0);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 解析 "2027-01-01 00:00"；失败返回 null。 */
+    static java.time.LocalDateTime parseDateTime(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = String.valueOf(raw).trim().replace('T', ' ');
+        try {
+            if (s.length() <= 10) {
+                return java.time.LocalDate.parse(s).atStartOfDay();
+            }
+            return java.time.LocalDateTime.parse(s.replace(' ', 'T'));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 当前时间是否满足该条目的星期/时间段约束。 */
+    static boolean matchesSchedule(Item it, java.time.ZonedDateTime now) {
+        if (!it.weekdays.isEmpty()
+                && !it.weekdays.contains(now.getDayOfWeek().getValue())) {
+            return false;
+        }
+        if (it.timeFrom == null || it.timeTo == null) {
+            return true;
+        }
+        java.time.LocalTime t = now.toLocalTime();
+        if (it.timeFrom.isBefore(it.timeTo)) {
+            return !t.isBefore(it.timeFrom) && t.isBefore(it.timeTo);
+        }
+        // 跨午夜，如 22:00–02:00
+        return !t.isBefore(it.timeFrom) || t.isBefore(it.timeTo);
     }
 
     private final List<Item> items = new ArrayList<>();
@@ -99,7 +206,18 @@ public final class Announcer {
                         interval = 10;
                     }
                     // 首次在 interval 之后播（不要在开服瞬间刷一条）
-                    items.add(new Item(String.valueOf(msg), interval, now + interval * 1000L));
+                    // 条件字段（都可选）：weekdays / time_from+time_to / at（一次性）
+                    Item item = new Item(String.valueOf(msg), interval,
+                            now + interval * 1000L);
+                    item.weekdays = parseWeekdays(m.get("weekdays"));
+                    item.timeFrom = parseTime(m.get("time_from"));
+                    item.timeTo = parseTime(m.get("time_to"));
+                    item.at = parseDateTime(m.get("at"));
+                    // 一性性的首次计时用不到，置 0 表示「还没发」
+                    if (item.at != null) {
+                        item.nextDueAt = 0L;
+                    }
+                    items.add(item);
                 }
             }
         }
@@ -117,6 +235,111 @@ public final class Announcer {
     public void tick() {
         tickAnnounce();
         tickLagAlert();
+    }
+
+    /** 把条目的触发条件说成人话（给 #广播 列表 用）。 */
+    static String condDesc(Item it) {
+        if (it.at != null) {
+            return "一次性 " + it.at.toString().replace('T', ' ')
+                    + (it.sent ? "（已发）" : "（待发）");
+        }
+        StringBuilder sb = new StringBuilder();
+        if (it.weekdays.isEmpty()) {
+            sb.append("每 ").append(it.intervalSeconds).append(" 秒");
+        } else {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            String[] wd = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+            for (int d = 1; d <= 7; d++) {
+                if (it.weekdays.contains(d)) {
+                    names.add(wd[d]);
+                }
+            }
+            sb.append(String.join("/", names)).append(" 每 ")
+                    .append(it.intervalSeconds).append(" 秒");
+        }
+        if (it.timeFrom != null && it.timeTo != null) {
+            sb.append("，仅在 ").append(it.timeFrom).append("-").append(it.timeTo);
+        }
+        return sb.toString();
+    }
+
+    /** 列出当前配置的定时消息（给 {@code #广播 列表} 用）。 */
+    public String describe() {
+        StringBuilder sb = new StringBuilder();
+        boolean enabled = config.getBoolean("system.announce.enable", false);
+        sb.append("定时广播：").append(enabled ? "已开启" : "已关闭").append('\n');
+        java.util.List<String> groups = targetGroups("system.announce.groups");
+        sb.append("目标群：").append(groups.isEmpty() ? "（未指定，回退通知/转发群）"
+                : String.join(", ", groups)).append('\n');
+        java.util.List<Item> snapshot;
+        synchronized (items) {
+            snapshot = new ArrayList<>(items);
+        }
+        if (snapshot.isEmpty()) {
+            sb.append("\n还没有配置任何定时消息。\n")
+                    .append("在 config.yml 的 system.announce.items 里加，例如：\n")
+                    .append("  system:\n")
+                    .append("    announce:\n")
+                    .append("      enable: true\n")
+                    .append("      items:\n")
+                    .append("        - interval: 1800\n")
+                    .append("          message: \"服务器在线 {online}/{max} 人，欢迎加入！\"");
+            return sb.toString();
+        }
+        sb.append("共 ").append(snapshot.size()).append(" 条：\n");
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < snapshot.size(); i++) {
+            Item it = snapshot.get(i);
+            long remain = Math.max(0, it.nextDueAt - now) / 1000L;
+            String text = it.message.length() > 60
+                    ? it.message.substring(0, 60) + "…" : it.message;
+            sb.append(i + 1).append(". ").append(condDesc(it))
+                    .append("（约 ").append(remain).append(" 秒后） ")
+                    .append(text).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * 立即发送第 {@code index} 条定时消息（下标从 1 开始）。
+     */
+    public String triggerNow(int index) {
+        java.util.List<Item> snapshot;
+        synchronized (items) {
+            snapshot = new ArrayList<>(items);
+        }
+        if (snapshot.isEmpty()) {
+            return "还没有配置任何定时消息（见 system.announce.items）。";
+        }
+        int idx = index - 1;
+        if (idx < 0 || idx >= snapshot.size()) {
+            return "序号超范围：共 " + snapshot.size() + " 条。";
+        }
+        Item it = snapshot.get(idx);
+        int online = 0;
+        int max = 0;
+        MinecraftServer server = serverSupplier.get();
+        if (server != null) {
+            online = ServerQuery.onlineCount(server);
+            max = ServerQuery.maxPlayers(server);
+        }
+        String text = it.message
+                .replace("{online}", String.valueOf(online))
+                .replace("{max}", String.valueOf(max));
+        int sent = 0;
+        for (String groupId : targetGroups("system.announce.groups")) {
+            try {
+                sender.accept(groupId, text);
+                sent++;
+            } catch (Exception e) {
+                LOGGER.warn("[广播] 立即发送到群 {} 失败: {}", groupId, e.toString());
+            }
+        }
+        // 重置这条的计时，避免刚手动发完又立刻自动发一次
+        synchronized (items) {
+            it.nextDueAt = System.currentTimeMillis() + it.intervalSeconds * 1000L;
+        }
+        return "已发送第 " + index + " 条到 " + sent + " 个群：" + text;
     }
 
     // ------------------------------------------------------------------ //
@@ -138,7 +361,20 @@ public final class Announcer {
         List<Item> due;
         synchronized (items) {
             due = new ArrayList<>();
+            java.time.ZonedDateTime nowZ = java.time.ZonedDateTime.now();
             for (Item it : items) {
+                // 一次性：到点发一次，发过就永久跳过
+                if (it.at != null) {
+                    if (!it.sent && !nowZ.toLocalDateTime().isBefore(it.at)) {
+                        due.add(it);
+                        it.sent = true;
+                    }
+                    continue;
+                }
+                // 星期 / 时间段不满足 → 本次跳过（不重置计时，条件恢复后按原节奏发）
+                if (!matchesSchedule(it, nowZ)) {
+                    continue;
+                }
                 if (now >= it.nextDueAt) {
                     due.add(it);
                     it.nextDueAt = now + it.intervalSeconds * 1000L;
