@@ -293,7 +293,7 @@ public final class CommandSystem {
                 return true;
             case "检查更新":
             case "update":
-                reply.accept(new com.kele.serverlink.system.UpdateChecker().check().message());
+                reply.accept(new com.kele.serverlink.system.UpdateChecker().check(config).message());
                 return true;
             case "投票":
             case "vote":
@@ -1411,7 +1411,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.21";
+    public static final String VERSION = "1.0.22";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。

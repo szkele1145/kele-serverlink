@@ -1,8 +1,7 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.util.KeleFileLog;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,65 +18,163 @@ import java.util.regex.Pattern;
  * 「有没有新版本」的明确答案。**只查不下载**：mod 自动替换自身风险太高，
  * 让用户自己决定何时更新。
  *
- * <p>网络失败一律返回可读原因（而不是抛异常）—— 被墙/无网的环境下
- * 这条命令应该给出「无法检查」而不是刷堆栈。
+ * <h2>为什么不直接用 GitHub API</h2>
+ * 匿名调用 {@code api.github.com} 只有 60 次/小时，很容易 403（用户实测
+ * 「检查更新一直 403」）；而且部分网络环境下 API 域名会被阻断。
+ *
+ * <p>更稳的做法是读**网页重定向**：{@code github.com/{repo}/releases/latest}
+ * 会 302 到 {@code .../releases/tag/vX.Y.Z}，跟随重定向后从最终 URL 就能
+ * 取到最新 tag —— 不消耗 API 额度、不需要 token。
+ *
+ * <p>顺序：先网页（无限制），失败再退 API（可选 token / 镜像提额度）。
+ * 两者都失败时给出可读原因，而不是抛栈。
  */
 public final class UpdateChecker {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
-    public static final String CURRENT_VERSION = "1.0.21";
+    public static final String CURRENT_VERSION = "1.0.22";
 
-    private static final String API = "https://api.github.com/repos/szkele1145/kele-serverlink/releases/latest";
-    private static final Pattern TAG = Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+    private static final String REPO = "szkele1145/kele-serverlink";
+    private static final String WEB_LATEST = "https://github.com/" + REPO + "/releases/latest";
+    private static final String API_LATEST =
+            "https://api.github.com/repos/" + REPO + "/releases/latest";
+
+    /** 从重定向后的 URL 里取 tag：{@code /releases/tag/v1.0.22}。 */
+    private static final Pattern TAG_IN_URL = Pattern.compile("/tag/([^/?#]+)");
+    /** 从 API JSON 里取 tag_name。 */
+    private static final Pattern TAG_IN_JSON =
+            Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
 
     /** 结果。 */
     public record Result(boolean ok, String message) {
     }
 
-    /**
-     * 同步检查（调用方在 QQ 事件线程，超时 6 秒）。
-     *
-     * <p>为什么同步：这是一条**用户主动触发**的命令，异步返回需要另建
-     * 消息路由；6 秒内阻塞事件线程可接受（同一时间不会有别的消息洪峰）。
-     */
+    /** 兼容旧调用（不带配置）。 */
     public Result check() {
+        return check(null);
+    }
+
+    /**
+     * 同步检查。
+     *
+     * @param config 用于读取 {@code update.github_token} /
+     *               {@code update.api_mirror}（可为 {@code null}）
+     */
+    public Result check(YamlConfig config) {
+        HttpClient http;
         try {
-            HttpClient http = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(4))
+            http = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    // **必须跟随重定向**：默认是 NEVER，不跟随就拿不到最终 tag
+                    .followRedirects(HttpClient.Redirect.NORMAL)
                     .build();
-            HttpRequest req = HttpRequest.newBuilder(URI.create(API))
-                    .timeout(Duration.ofSeconds(6))
-                    .header("Accept", "application/vnd.github+json")
+        } catch (Exception e) {
+            return new Result(false, "无法创建 HTTP 客户端：" + e.getClass().getSimpleName());
+        }
+
+        // 1) 网页重定向（不消耗 API 额度，最稳）
+        String webTag = tagViaWeb(http);
+        if (webTag != null) {
+            return buildResult(webTag);
+        }
+
+        // 2) 回退 GitHub API（可配 token 提额度、或换镜像）
+        String apiTag = tagViaApi(http, config);
+        if (apiTag != null) {
+            return buildResult(apiTag);
+        }
+
+        return new Result(false,
+                "无法检查更新（网页与 API 都没取到版本号）。\n"
+                        + "常见原因：网络无法访问 GitHub、或 API 被限流。\n"
+                        + "可在配置里填 update.github_token 或 update.api_mirror 后重试。\n"
+                        + "当前版本：v" + CURRENT_VERSION);
+    }
+
+    /**
+     * 通过网页重定向取最新 tag。
+     *
+     * <p>{@code /releases/latest} 在仓库有 Release 时 302 到
+     * {@code /releases/tag/<tag>}，跟随之后 {@code resp.uri()} 就是最终地址。
+     * 仓库没有 Release 时会跳到 {@code /releases}（不含 /tag/）→ 返回 null。
+     */
+    private String tagViaWeb(HttpClient http) {
+        try {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(WEB_LATEST))
+                    .timeout(Duration.ofSeconds(8))
                     .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
                     .GET()
                     .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() == 404) {
-                return new Result(false, "仓库还没有发布 Release。\n当前版本：v" + CURRENT_VERSION);
+            HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
+            String finalUrl = resp.uri().toString();
+            Matcher m = TAG_IN_URL.matcher(finalUrl);
+            if (m.find()) {
+                String tag = m.group(1).trim();
+                if (!tag.isEmpty()) {
+                    LOGGER.debug("[更新检查] 网页重定向取到 tag={}", tag);
+                    return tag;
+                }
+            }
+            LOGGER.debug("[更新检查] 网页重定向未取到 tag（status={}, url={}）",
+                    resp.statusCode(), finalUrl);
+            return null;
+        } catch (Exception e) {
+            LOGGER.debug("[更新检查] 网页方式失败: {}", e.toString());
+            return null;
+        }
+    }
+
+    /** 回退：GitHub API（支持 token 与镜像）。 */
+    private String tagViaApi(HttpClient http, YamlConfig config) {
+        String token = config == null ? "" : config.getString("update.github_token", "");
+        String mirror = config == null ? "" : config.getString("update.api_mirror", "");
+        String base = (mirror == null || mirror.isEmpty()) ? API_LATEST : mirror;
+        try {
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base))
+                    .timeout(Duration.ofSeconds(8))
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
+                    .GET();
+            if (token != null && !token.isEmpty()) {
+                b.header("Authorization", "token " + token.trim());
+            }
+            HttpResponse<String> resp = http.send(b.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() == 403 || resp.statusCode() == 429) {
+                LOGGER.debug("[更新检查] API 限流（{}），可配 update.github_token", resp.statusCode());
+                return null;
             }
             if (resp.statusCode() != 200) {
-                return new Result(false, "检查失败：GitHub 返回 HTTP " + resp.statusCode());
+                LOGGER.debug("[更新检查] API 返回 {}", resp.statusCode());
+                return null;
             }
-            Matcher m = TAG.matcher(resp.body());
+            Matcher m = TAG_IN_JSON.matcher(resp.body());
             if (!m.find()) {
-                return new Result(false, "检查失败：返回内容里没有 tag_name");
+                return null;
             }
-            String latest = m.group(1).trim();
-            String latestNum = latest.startsWith("v") ? latest.substring(1) : latest;
-            if (latestNum.equals(CURRENT_VERSION)) {
-                return new Result(true, "已是最新版本：v" + CURRENT_VERSION);
-            }
-            if (compare(latestNum, CURRENT_VERSION) > 0) {
-                return new Result(true, "发现新版本：" + latest + "（当前 v" + CURRENT_VERSION + "）\n"
-                        + "https://github.com/szkele1145/kele-serverlink/releases/latest");
-            }
-            return new Result(true, "当前版本 v" + CURRENT_VERSION + " 比远端 " + latest + " 更新");
+            String tag = m.group(1).trim();
+            LOGGER.debug("[更新检查] API 取到 tag={}", tag);
+            return tag;
         } catch (Exception e) {
-            LOGGER.debug("[更新检查] 失败: {}", e.toString());
-            return new Result(false, "无法检查更新（网络不可用或超时）：" + e.getClass().getSimpleName());
+            LOGGER.debug("[更新检查] API 方式失败: {}", e.toString());
+            return null;
         }
+    }
+
+    /** 版本比较与文案。 */
+    private Result buildResult(String latest) {
+        String latestNum = latest.startsWith("v") || latest.startsWith("V")
+                ? latest.substring(1) : latest;
+        if (latestNum.equals(CURRENT_VERSION)) {
+            return new Result(true, "已是最新版本：v" + CURRENT_VERSION);
+        }
+        if (compare(latestNum, CURRENT_VERSION) > 0) {
+            return new Result(true, "发现新版本：" + latest + "（当前 v" + CURRENT_VERSION + "）\n"
+                    + "https://github.com/" + REPO + "/releases/latest");
+        }
+        return new Result(true, "当前版本 v" + CURRENT_VERSION + " 比远端 " + latest + " 更新");
     }
 
     /**
