@@ -312,6 +312,8 @@ public final class CommandSystem {
                 return handleUnbindGroup(args, ctx, reply);
             case "玩家列表":
             case "在线玩家":
+            case "在线":
+            case "online":
                 return handlePlayerList(ctx, reply);
             case "TPS":
             case "tps":
@@ -1370,7 +1372,7 @@ public final class CommandSystem {
                 p + "我是谁                   查看自己的标识与绑定",
                 "",
                 "「服务器查询」（无需 RCON）",
-                p + "玩家列表                 查看在线玩家",
+                p + "在线 / 玩家列表          查看在线玩家",
                 p + "TPS                      查看服务器性能",
                 "",
                 "「群内协作」",
@@ -1409,7 +1411,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.18";
+    public static final String VERSION = "1.0.19";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
