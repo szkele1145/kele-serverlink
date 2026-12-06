@@ -463,6 +463,17 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
     }
 
     /** 发送私聊消息。 */
+    @Override
+    public JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
+        JsonObject params = new JsonObject();
+        params.addProperty("group_id", groupId);
+        params.addProperty("file", fileUrl);
+        params.addProperty("name", fileName == null || fileName.isEmpty()
+                ? "keleserverlink.jar" : fileName);
+        // 上传可能慢，给 60s（默认 15s 会误判超时）
+        return callAction("upload_group_file", params, 60);
+    }
+
     public JsonObject sendPrivateMessage(String userId, List<Segment> segments) {
         JsonObject params = new JsonObject();
         params.addProperty("user_id", userId);

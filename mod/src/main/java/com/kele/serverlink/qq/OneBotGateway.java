@@ -53,6 +53,19 @@ public final class OneBotGateway implements QQGateway {
     }
 
     @Override
+    public void sendGroupFile(String groupId, String fileUrl, String fileName) {
+        // 走转接层：external 模式发 upload_group_file，embedded 模式走官方富媒体
+        try {
+            com.google.gson.JsonObject resp = client.uploadGroupFile(groupId, fileUrl, fileName);
+            checkResponse(resp, "upload_group_file");
+        } catch (UnsupportedOperationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QQGatewayException("发送群文件失败: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
     public void sendPrivateMessage(String userId, List<Segment> segments) {
         try {
             JsonObject resp = client.sendPrivateMessage(userId, segments);

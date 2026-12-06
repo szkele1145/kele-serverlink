@@ -58,6 +58,27 @@ public interface QQGateway {
     void sendPrivateMessage(String userId, List<Segment> segments);
 
     /**
+     * 发文件到群。
+     *
+     * <p>两种模式的通道不同，但语义一致：
+     * <ul>
+     *   <li>OneBot：{@code upload_group_file}（NapCat / Lagrange 支持 URL）</li>
+     *   <li>官方：富媒体接口（先 upload 拿 file_info，再发 msg_type=7）</li>
+     * </ul>
+     *
+     * <p>默认实现直接抛 {@link UnsupportedOperationException} —— 上层捕获后
+     * 回退成「把下载链接发出来」，保证任何模式下用户都能拿到文件地址。
+     *
+     * @param groupId  群标识
+     * @param fileUrl  文件直链（官方是让服务器去拉，所以必须是可公开访问的 URL）
+     * @param fileName 展示用文件名
+     * @throws QQGatewayException 发送失败
+     */
+    default void sendGroupFile(String groupId, String fileUrl, String fileName) {
+        throw new UnsupportedOperationException("当前连接模式不支持发送文件");
+    }
+
+    /**
      * 获取群成员列表。
      *
      * @param groupId 群标识
