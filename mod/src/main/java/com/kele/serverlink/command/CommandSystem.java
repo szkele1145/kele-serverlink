@@ -126,6 +126,17 @@ public final class CommandSystem {
         this.banWordSystem = system;
     }
 
+    /** 出站发送统计（成功数 / 失败数），由主类注入。 */
+    private java.util.function.LongSupplier sentOkSupplier;
+    private java.util.function.LongSupplier sentFailSupplier;
+
+    /** 注入出站发送统计（供 #状态 展示，排查丢消息）。 */
+    public void setSendStats(java.util.function.LongSupplier ok,
+                             java.util.function.LongSupplier fail) {
+        this.sentOkSupplier = ok;
+        this.sentFailSupplier = fail;
+    }
+
     /** 设置群名存储。 */
     public void setGroupNames(com.kele.serverlink.system.GroupNames names) {
         this.groupNames = names;
@@ -923,6 +934,15 @@ public final class CommandSystem {
             }
         }
         sb.append("\n· 绑定玩家数：").append(boundSystem.size());
+        if (sentOkSupplier != null) {
+            long okCount = sentOkSupplier.getAsLong();
+            long failCount = sentFailSupplier == null ? 0 : sentFailSupplier.getAsLong();
+            sb.append("\n· 出站发送：成功 ").append(okCount)
+                    .append(" / 失败 ").append(failCount);
+            if (failCount > 0) {
+                sb.append("（失败详情见日志 [发送] 行）");
+            }
+        }
         // MC 侧内存直读（免 RCON）—— 与 #玩家列表/#TPS 同源
         if (server != null) {
             sb.append("\n· 在线玩家：").append(com.kele.serverlink.mc.ServerQuery.onlineCount(server))
@@ -1350,7 +1370,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.9";
+    public static final String VERSION = "1.0.10";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
