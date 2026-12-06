@@ -321,6 +321,9 @@ public final class CommandSystem {
             case "执行":
             case "execute":
                 return handleExecute(args, ctx, reply);
+            case "mcdr":
+            case "MCDR":
+                return handleMcdr(args, ctx, reply);
             default:
                 return false;
         }
@@ -661,6 +664,52 @@ public final class CommandSystem {
     }
 
     /** 远程执行 MC 命令。 */
+    /**
+     * {@code #mcdr <命令>} —— 把命令交给 MCDR 执行（需要配套 MCDR 插件）。
+     *
+     * <p>mod 跑在 MC 服务端进程里，MCDR 是另一个 Python 进程，两者没有 IPC。
+     * 可行链路：mod 把命令**写进服务器控制台输出**（带标记），MCDR 插件监听
+     * 输出（on_info）看到标记后用 {@code server.execute()} 把命令送回 MCDR
+     * 的命令解析器 —— 于是 {@code !!MCDR reload} 这类 MCDR 命令就能生效。
+     *
+     * <p>标记常量见 {@code MCDR_MARKER}，插件侧按同一字符串匹配。
+     */
+    private boolean handleMcdr(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (!ctx.isAdmin) {
+            reply.accept("只有管理员能执行 MCDR 命令。");
+            return true;
+        }
+        if (!config.getBoolean("mcdr.enable", true)) {
+            reply.accept("MCDR 转发未启用（配置 mcdr.enable）。");
+            return true;
+        }
+        if (args == null || args.trim().isEmpty()) {
+            reply.accept("用法：#mcdr <命令>\\n"
+                    + "示例：#mcdr !!MCDR reload\\n"
+                    + "      #mcdr !!qb make 备份\\n"
+                    + "要求：MCDR 的 permission.yml 里把 " 
+                    + config.getString("mcdr.executor_name", "KeleBot") + " 设为 admin");
+            return true;
+        }
+        String cmd = args.trim();
+        String name = config.getString("mcdr.executor_name", "KeleBot");
+        // **单 mod 实现**：MCDR 的 GeneralReactor 会对「来源是服务器 stdout 且能
+        // 解析出 player」的每一行调用 execute_command —— 只要输出一行标准玩家
+        // 聊天格式，MCDR 就把它当作该玩家发的 MCDR 命令执行。
+        //
+        // 格式必须精确：[HH:mm:ss] [Server thread/INFO]: <名字> 命令
+        // （已验证：多一段 [KeleServerLink] 之类的日志前缀就解析失败）
+        // 所以这里用 System.out 裸输出，不能用 LOGGER（会加模块前缀）。
+        String time = java.time.LocalTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
+        System.out.println("[" + time + "] [Server thread/INFO]: <" + name + "> " + cmd);
+        reply.accept("已转给 MCDR：" + cmd);
+        return true;
+    }
+
+    /** MCDR 转发标记（与 kelе_mod_updater 插件里的正则保持一致）。 */
+    public static final String MCDR_MARKER = "[KELE_MCDR]";
+
     private boolean handleExecute(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (commandExecutor == null) {
             reply.accept("命令执行器未初始化。");
