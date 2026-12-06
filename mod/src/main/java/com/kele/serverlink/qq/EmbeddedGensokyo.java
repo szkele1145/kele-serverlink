@@ -298,6 +298,12 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         if (content == null || content.isEmpty()) {
             return null;
         }
+        // 官方表情包的 XML 标签（<faceType=6,faceId=...,ext=...>）不能原样
+        // 进游戏 —— 会变成一大串乱码（用户实测）。替换成 [表情包]。
+        content = com.kele.serverlink.KeleServerLinkMod.stripOfficialTags(content);
+        if (content == null || content.isEmpty()) {
+            return null;
+        }
         // 官方把「@机器人」渲染成 @<openid>（32 位十六进制）放在消息开头 ——
         // 不剥掉的话整条消息变成 "@C66... #状态"，不以命令前缀开头，
         // 所有命令都会失效（真机验证抓到）。
