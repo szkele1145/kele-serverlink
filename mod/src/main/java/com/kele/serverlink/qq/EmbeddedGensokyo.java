@@ -91,12 +91,12 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             return failed("群 " + groupId + " 未映射到官方 openid（用 #绑群 指定槽位）");
         }
         String content = toOfficialContent(segments, true);
-        String replyMsgId = takeMessageId(openid);
-        Integer replySeq = nextSeqFor(openid, replyMsgId);
-        if (replySeq == null) {
-            replyMsgId = null;   // 被动回复次数用尽 → 主动消息
-        }
-        JsonObject resp = api.sendGroupMessage(openid, content, replyMsgId, replySeq);
+        // **交给 QQReplyPool 池化**（gensokyo 的做法）：
+        // 每条收到的消息都被 add 进池，发送时 take 出一个「还没用满 5 次」的
+        // msg_id，各自 seq 从 1 开始 —— 连发再多条也不会撞官方的单 msg_id
+        // 上限。旧实现固定用「最近一条 msg_id」，连发 5 条后只能转主动消息
+        // （有配额），这才是「短时间多条丢消息」的真正来源。
+        JsonObject resp = api.sendGroupMessage(openid, content, null, null);
         logResult("群消息", groupId, resp);
         return ok(resp);
     }
@@ -108,13 +108,8 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             return failed("用户 " + userId + " 未映射到官方 openid");
         }
         String content = toOfficialContent(segments, false);
-        String c2cKey = "c2c:" + openid;
-        String replyMsgId = takeMessageId(c2cKey);
-        Integer replySeq = nextSeqFor(c2cKey, replyMsgId);
-        if (replySeq == null) {
-            replyMsgId = null;
-        }
-        JsonObject resp = api.sendUserMessage(openid, content, replyMsgId, replySeq);
+        // 同上：交给 QQReplyPool 池化（key 为 "c2c:" + openid，与投递处一致）
+        JsonObject resp = api.sendUserMessage(openid, content, null, null);
         logResult("私聊消息", userId, resp);
         return ok(resp);
     }
