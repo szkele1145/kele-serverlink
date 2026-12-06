@@ -537,9 +537,13 @@ public final class Announcer {
             long remain = Math.max(0, it.nextDueAt - now) / 1000L;
             String text = it.message.length() > 60
                     ? it.message.substring(0, 60) + "…" : it.message;
-            sb.append(i + 1).append(". ").append(condDesc(it))
-                    .append("（约 ").append(remain).append(" 秒后） ")
-                    .append(text).append('\n');
+            sb.append(i + 1).append(". ").append(condDesc(it));
+            // 倒计时只对「按间隔」类有意义：一次性条的 nextDueAt 恒为 0，
+            // 定时类（每天/每周/每月）在等时间窗口，算出「约 0 秒后」都很怪
+            if (it.at == null && it.timeFrom == null && remain > 0) {
+                sb.append("（约 ").append(remain).append(" 秒后）");
+            }
+            sb.append(' ').append(text).append('\n');
         }
         return sb.toString().trim();
     }
