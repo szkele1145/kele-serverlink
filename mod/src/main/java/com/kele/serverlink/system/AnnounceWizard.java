@@ -39,6 +39,7 @@ public final class AnnounceWizard {
     private static final int STEP_TYPE = 1;
     private static final int STEP_TIME = 2;
     private static final int STEP_WEEKDAY = 3;
+    private static final int STEP_MONTHDAY = 6;
     private static final int STEP_INTERVAL = 4;
     private static final int STEP_CONTENT = 5;
 
@@ -57,6 +58,7 @@ public final class AnnounceWizard {
         LocalTime time;
         Set<Integer> weekdays = new HashSet<>();
         long interval = 600;
+        int monthDay;
         String message = "";
         long updatedAt = System.currentTimeMillis();
     }
@@ -99,7 +101,8 @@ public final class AnnounceWizard {
                 + "1. 一次性（指定日期时间，只发一次）\n"
                 + "2. 每天（每天指定时间）\n"
                 + "3. 每周（指定星期 + 时间）\n"
-                + "4. 按间隔（每隔 N 秒）\n"
+                + "4. 每月（指定几号 + 时间）\n"
+                + "5. 按间隔（每隔 N 秒）\n"
                 + "9. 取消";
     }
 
@@ -133,6 +136,8 @@ public final class AnnounceWizard {
                     return handleTime(d, k, s);
                 case STEP_WEEKDAY:
                     return handleWeekday(d, k, s);
+                case STEP_MONTHDAY:
+                    return handleMonthDay(d, k, s);
                 case STEP_INTERVAL:
                     return handleInterval(d, k, s);
                 case STEP_CONTENT:
@@ -155,20 +160,26 @@ public final class AnnounceWizard {
             case "2": type = 2; break;
             case "3": type = 3; break;
             case "4": type = 4; break;
+            case "5": type = 5; break;
             default:
-                return "请回复 1-4（或 9 取消）：\n" + firstQuestion();
+                return "请回复 1-5（或 9 取消）：\n" + firstQuestion();
         }
         d.type = type;
         switch (type) {
             case 1:
                 d.step = STEP_TIME;
-                return "请输入**执行时刻**，格式 2027-01-01 00:00：";
+                return "请输入**执行时刻**（完整年月日时分）\n"
+                        + "格式：年-月-日 时:分，例如 2027-01-01 20:00\n"
+                        + "只写年月日（如 2027-01-01）则默认 00:00";
             case 2:
                 d.step = STEP_TIME;
                 return "请输入**每天的播报时间**，格式 20:00：";
             case 3:
                 d.step = STEP_WEEKDAY;
                 return "请输入**星期**（可多个），例如 sat,sun 或 周六,周日 或 6,7：";
+            case 4:
+                d.step = STEP_MONTHDAY;
+                return "请输入**每月几号**（1-31，如 15）：";
             default:
                 d.step = STEP_INTERVAL;
                 return "请输入**间隔秒数**，例如 1800（30 分钟）：";
@@ -179,7 +190,7 @@ public final class AnnounceWizard {
         if (d.type == 1) {
             LocalDateTime at = Announcer.parseDateTime(s);
             if (at == null) {
-                return "时间格式不对，请按 2027-01-01 00:00 回复（或 9 取消）：";
+                return "格式不对，请按 年-月-日 时:分 回复，例如 2027-01-01 20:00（或 9 取消）：";
             }
             d.at = at;
         } else {
@@ -199,6 +210,21 @@ public final class AnnounceWizard {
             return "没认出星期，请用 sat,sun / 周六,周日 / 6,7 这种写法（或 9 取消）：";
         }
         d.weekdays = wd;
+        d.step = STEP_TIME;
+        return "请输入**播报时间**，格式 20:00：";
+    }
+
+    private String handleMonthDay(Draft d, String k, String s) {
+        int day;
+        try {
+            day = Integer.parseInt(s.replaceAll("[^0-9]", ""));
+        } catch (Exception e) {
+            return "请输入 1-31 的数字（或 9 取消）：";
+        }
+        if (day < 1 || day > 31) {
+            return "每月几号要在 1-31 之间，请重新输入（或 9 取消）：";
+        }
+        d.monthDay = day;
         d.step = STEP_TIME;
         return "请输入**播报时间**，格式 20:00：";
     }
@@ -235,15 +261,21 @@ public final class AnnounceWizard {
         LocalTime from = null;
         LocalTime to = null;
         long interval = d.interval;
-        if (d.type == 2 || d.type == 3) {
-            // 每天/每周：把指定时间当成「只在那一刻附近播」——用时间窗口
-            // 表达：允许该分钟内触发一次，间隔取 24h/7d
+        if (d.type == 2 || d.type == 3 || d.type == 4) {
+            // 每天/每周/每月：把指定时间当成「只在那一刻附近播」——用时间窗口
+            // 表达（该分钟内触发一次），间隔取对应周期兜底。
             from = d.time;
             to = d.time.plusMinutes(1);
-            interval = d.type == 2 ? 24 * 3600L : 7 * 24 * 3600L;
+            if (d.type == 2) {
+                interval = 24 * 3600L;
+            } else if (d.type == 3) {
+                interval = 7 * 24 * 3600L;
+            } else {
+                interval = 31L * 24 * 3600L;
+            }
         }
         int index = announcer.addDynamic(d.message, interval, d.at,
-                d.weekdays, from, to);
+                d.weekdays, d.type == 4 ? d.monthDay : 0, from, to);
         StringBuilder sb = new StringBuilder("已添加定时广播（第 ").append(index).append(" 条）：\n");
         sb.append("条件：");
         if (d.at != null) {
@@ -251,8 +283,10 @@ public final class AnnounceWizard {
         } else if (d.type == 2) {
             sb.append("每天 ").append(d.time);
         } else if (d.type == 3) {
-            sb.append("每周 ").append(d.weekdays.toString().replaceAll("[\\\\[\\\\]]", ""))
+            sb.append("每周 ").append(d.weekdays.toString().replaceAll("[\\[\\]]", ""))
                     .append(" 的 ").append(d.time);
+        } else if (d.type == 4) {
+            sb.append("每月 ").append(d.monthDay).append(" 号 ").append(d.time);
         } else {
             sb.append("每 ").append(interval).append(" 秒");
         }
