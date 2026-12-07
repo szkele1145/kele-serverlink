@@ -1144,6 +1144,14 @@ public final class CommandSystem {
             }
         }
         sb.append("\n· 绑定玩家数：").append(boundSystem.size());
+        // TPS / 卡顿告警诊断：用户反馈「TPS 警告不生效」时靠这一段定位
+        if (announcer != null) {
+            try {
+                sb.append("\n").append(announcer.lagStatus());
+            } catch (Exception ignored) {
+                // 诊断失败不影响状态输出
+            }
+        }
         if (sentOkSupplier != null) {
             long okCount = sentOkSupplier.getAsLong();
             long failCount = sentFailSupplier == null ? 0 : sentFailSupplier.getAsLong();
