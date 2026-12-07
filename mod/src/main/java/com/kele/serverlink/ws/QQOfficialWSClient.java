@@ -106,6 +106,20 @@ public final class QQOfficialWSClient {
     private final HttpClient http;
 
     private final AtomicReferenceHolder socketHolder = new AtomicReferenceHolder();
+
+    /**
+     * 「请尽快重连」标志。
+     *
+     * <p>为什么不能只靠 {@code ws.abort()}：JDK 的 WebSocket 在 abort 时
+     * **不保证**回调 onClose/onError。connectOnce 里的 {@code closed.await()}
+     * 就永远等不到 countDown —— 外层 runForever 的重连循环也跟着永远卡住。
+     * 真机表现：op:7 之后 4 小时一直发心跳失败、一次都没重连。
+     *
+     * <p>现在 connectOnce 用带超时的 await 轮询这个标志，超时就自己 abort
+     * 并返回，让 runForever 走下一轮。
+     */
+    private final java.util.concurrent.atomic.AtomicBoolean reconnectRequested =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private final AtomicBoolean stopping = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
     /** 心跳代数：旧心跳任务醒来发现代数过期即退役（防双心跳并发）。 */
@@ -350,8 +364,39 @@ public final class QQOfficialWSClient {
             return;
         }
         socketHolder.set(ws);
-        closed.await();
+        // **不能无超时死等**：JDK WebSocket 的 abort() 不保证触发
+        // onClose/onError（真机：op:7 后 4 小时卡在这里，一次都没重连）。
+        // 改为「每 15 秒醒一次」，检查停止/重连请求，必要时自己 abort 并返回。
+        while (true) {
+            try {
+                if (closed.await(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                    return;   // 正常关闭
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                ws.abort();
+                return;
+            }
+            if (stopping.get()) {
+                LOGGER.info("[QQ官方] 等待期间收到停止请求，关闭连接");
+                try {
+                    ws.abort();
+                } catch (Exception ignored) {
+                }
+                return;
+            }
+            if (reconnectRequested.getAndSet(false)) {
+                LOGGER.info("[QQ官方] 收到重连请求，主动结束本次连接");
+                try {
+                    ws.abort();
+                } catch (Exception ignored) {
+                }
+                return;
+            }
+        }
     }
+
+
 
     // ------------------------------------------------------------------ //
     // 消息处理
@@ -751,6 +796,9 @@ public final class QQOfficialWSClient {
 
     /** 主动断开当前连接（不置 stopping），由重连循环接管。 */
     private void abortSocket() {
+        // 与 scheduleReconnect 一致：置重连标志，否则 connectOnce
+        // 的超时轮询看不出「需要重连」，会白等 15 秒才醒
+        reconnectRequested.set(true);
         WebSocket ws = socketHolder.getAndSet(null);
         connected.set(false);
         if (ws != null) {
@@ -763,6 +811,8 @@ public final class QQOfficialWSClient {
     }
 
     private void scheduleReconnect() {
+        // 先置标志：即使 abort 后回调不触发，connectOnce 的轮询也会退出
+        reconnectRequested.set(true);
         WebSocket ws = socketHolder.getAndSet(null);
         if (ws != null) {
             try {
