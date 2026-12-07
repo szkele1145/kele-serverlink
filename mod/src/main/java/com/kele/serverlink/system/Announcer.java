@@ -475,6 +475,38 @@ public final class Announcer {
     }
 
     /** 把条目的触发条件说成人话（给 #广播 列表 用）。 */
+    /**
+     * 卡顿告警的诊断信息（给 #状态 用）。
+     *
+     * <p>用户反馈「TPS 警告不生效」时，靠这一段就能区分：
+     * 「告警没开」/「TPS 没真掉下去」/「目标群没配」。
+     */
+    public String lagStatus() {
+        StringBuilder sb = new StringBuilder();
+        boolean hasKey = config.contains("system.lag_alert.enable");
+        boolean on = !hasKey || config.getBoolean("system.lag_alert.enable", true);
+        double thr = config.getDouble("system.lag_alert.tps_threshold", 17.0);
+        double msThr = config.getDouble("system.lag_alert.tick_ms_threshold", 100.0);
+        sb.append("· 卡顿告警：").append(on ? "已开启" : "已关闭")
+                .append("，阈值 ").append(String.format("%.1f", thr)).append(" TPS")
+                .append(" 或 ").append(String.format("%.0f", msThr)).append(" ms/tick，持续 ")
+                .append(config.getInt("system.lag_alert.sustain_seconds", 2)).append(" 秒触发");
+        if (!hasKey) {
+            sb.append("（配置未写 enable，默认开启）");
+        }
+        MinecraftServer server = serverSupplier.get();
+        if (server != null) {
+            ServerQuery.TickStats ts = ServerQuery.tickStats(server);
+            sb.append("\n· 当前 TPS：")
+                    .append(ts.samples > 0 ? String.format("%.2f", ts.tps) : "无数据")
+                    .append("（平均 ").append(String.format("%.2f", ts.averageMs)).append(" ms/tick）");
+        }
+        java.util.List<String> groups = targetGroups("system.lag_alert.groups");
+        sb.append("\n· 告警目标群：")
+                .append(groups.isEmpty() ? "（未配置）" : String.join(", ", groups));
+        return sb.toString();
+    }
+
     static String condDesc(Item it) {
         if (it.at != null) {
             return "一次性 " + it.at.toString().replace('T', ' ')
@@ -672,22 +704,43 @@ public final class Announcer {
     // ------------------------------------------------------------------ //
 
     private void tickLagAlert() {
-        if (!config.getBoolean("system.lag_alert.enable", false)) {
+        // **默认开启**（用户反馈「TPS 警告不生效」）：
+        //   - 原来默认 false → 绝大多数用户根本没开过
+        //   - 且判断用 getBoolean(path, false)：配置里显式写 enable: false
+        //     和「根本没这个键」是**同一个结果**，无法区分
+        // 现在改成：
+        //   - 配置里**没有** enable 键 → 默认开启
+        //   - 配置里写了 enable: true  → 开启
+        //   - 配置里写了 enable: false → 尊重用户（他主动关的）
+        // 纯内存生效，不写 config.yml（save() 会用 MiniYaml 重写整个文件、
+        // 抹掉用户手写的注释）。
+        if (!config.contains("system.lag_alert.enable")) {
+            // 缺省 → 开启
+        } else if (!config.getBoolean("system.lag_alert.enable", true)) {
             return;
         }
         MinecraftServer server = serverSupplier.get();
         if (server == null) {
             return;
         }
-        double threshold = config.getDouble("system.lag_alert.tps_threshold", 15.0);
-        // 阈值钳制：>=20 永远不会触发，<=0 则永远触发 —— 都给安全边界
+        // TPS 阈值：默认 17（20 是满速，17 已经明显掉档）
+        double rawThreshold = config.getDouble("system.lag_alert.tps_threshold", 17.0);
+        double threshold = rawThreshold;
+        // 阈值钳制：>=20 永远不会触发（TPS 上限就是 20），<=0 则永远触发
+        // —— 都给安全边界。显示时用 rawThreshold，让用户看到自己配的值。
         if (threshold <= 0) {
             threshold = 1.0;
         }
         if (threshold > 20) {
             threshold = 20;
         }
-        int needSeconds = config.getInt("system.lag_alert.sustain_seconds", 10);
+        // 单 tick 耗时阈值：默认 100ms（超过 50ms 的两倍，tick 必然在堆积）
+        double msThreshold = config.getDouble("system.lag_alert.tick_ms_threshold", 100.0);
+        if (msThreshold <= 0) {
+            msThreshold = 100.0;
+        }
+        // 持续多久才算卡顿：默认 2 秒
+        int needSeconds = config.getInt("system.lag_alert.sustain_seconds", 2);
         if (needSeconds < 1) {
             needSeconds = 1;
         }
@@ -697,7 +750,13 @@ public final class Announcer {
         if (stats.samples == 0) {
             return;
         }
-        boolean lagging = stats.isLagging() && stats.tps < threshold;
+        // **两个条件任一满足即算卡顿**：
+        //   1) TPS 低于阈值（默认 17）
+        //   2) 平均每 tick 耗时超过阈值（默认 100ms）
+        // 只看 TPS 的话，遇到「单 tick 巨慢但平均被稀释」的情况会漏判；
+        // 只看耗时的话，短时抖动又会误报。两个一起看更稳。
+        boolean lagging = stats.samples > 0
+                && (stats.tps < threshold || stats.averageMs > msThreshold);
 
         if (!lagging) {
             // 恢复正常：清累计，允许下次再报
@@ -750,9 +809,11 @@ public final class Announcer {
         lastAlertAt = now;
         alerting = true;
         String text = String.format(
-                "【卡顿告警】TPS 低于阈值\n当前 TPS：%.2f（阈值 %.1f）\n平均每 tick：%.2f ms\n样本：%d",
-                stats.tps, threshold, stats.averageMs, stats.samples);
-        LOGGER.warn("[告警] TPS {} 低于阈值 {}，推送告警", String.format("%.2f", stats.tps), threshold);
+                "【卡顿告警】服务器卡顿\n当前 TPS：%.2f（阈值 %.1f）\n平均每 tick：%.2f ms（阈值 %.0f ms）\n样本：%d",
+                stats.tps, rawThreshold, stats.averageMs, msThreshold, stats.samples);
+        LOGGER.warn("[告警] TPS {}（阈值 {}）/ 平均 tick {}ms（阈值 {}ms），推送告警",
+                String.format("%.2f", stats.tps), rawThreshold,
+                String.format("%.2f", stats.averageMs), msThreshold);
         for (String groupId : targetGroups("system.lag_alert.groups")) {
             try {
                 sender.accept(groupId, text);
