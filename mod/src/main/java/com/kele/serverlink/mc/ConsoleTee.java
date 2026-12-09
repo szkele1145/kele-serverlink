@@ -58,6 +58,24 @@ public final class ConsoleTee {
         return original != null ? original : System.out;
     }
 
+    /**
+     * 直写**进程裸 stdout**（绕过 NeoForge 日志包装 + ConsoleTee 的 Tee）。
+     *
+     * <p><b>为什么需要</b>：MCDR 的 VanillaHandler 只认精确格式
+     * {@code [HH:mm:ss] [Server thread/INFO]: <Name> cmd}（行首对齐）。
+     * NeoForge 会把 {@code System.out} 包装进日志系统，输出变成
+     * {@code [STDOUT/]: [类:方法:行号]: [HH:mm:ss] ...} —— MCDR 解析不出
+     * player，命令根本不执行（真机：日志里出现 handleMcdr 行号前缀，
+     * updater 完全没反应）。
+     *
+     * <p>用 {@link java.io.FileDescriptor#out} 直接构造 PrintStream，
+     * 写到操作系统 stdout，不带任何包装。
+     */
+    public static PrintStream rawOut() {
+        return new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out),
+                true, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private static final class TeeStream extends java.io.OutputStream {
         private final StringBuilder buf = new StringBuilder(256);
 

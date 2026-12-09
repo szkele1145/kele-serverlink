@@ -945,7 +945,11 @@ public final class CommandSystem {
         // 所有插件的输出都会流经 ConsoleTee。命令发出后开 10 秒捕获窗，
         // 期间的控制台输出发回发起群 —— 通用方案，任何插件无需适配。
         startMcdrCapture(ctx.groupId);
-        System.out.println("[" + time + "] [Server thread/INFO]: <" + name + "> " + cmd);
+        // **直写裸 stdout**：System.out 被 NeoForge 包进日志系统（会加
+        // [STDOUT/]: [类:方法:行号] 前缀），MCDR 的 VanillaHandler 精确匹配
+        // 行首格式 → 解析不出 player，命令根本不执行（真机踩过）。
+        com.kele.serverlink.mc.ConsoleTee.rawOut()
+                .println("[" + time + "] [Server thread/INFO]: <" + name + "> " + cmd);
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
@@ -1866,7 +1870,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.2hotfix2";
+    public static final String VERSION = "1.0.2hotfix3";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
