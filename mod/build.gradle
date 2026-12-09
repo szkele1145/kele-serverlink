@@ -37,7 +37,7 @@ buildscript {
 apply plugin: 'java'
 apply plugin: 'net.neoforged.moddev'
 
-version = '1.0.2hotfix'
+version = '1.0.2hotfix2'
 group = 'com.kele.serverlink'
 
 base {
