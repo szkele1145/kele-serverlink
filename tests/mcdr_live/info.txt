@@ -1,0 +1,1 @@
+content='' player=None is_player=False is_user=True src=<InfoSource.CONSOLE: 1>

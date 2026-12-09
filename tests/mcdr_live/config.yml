@@ -1,0 +1,60 @@
+language: zh_cn
+start_command: '"C:/Users/一只屑/AppData/Local/Python/pythoncore-3.14-64/python.exe" "F:/vibe coding工程/gugubot-qq-ws/tests/mcdr_live/fake_server.py"'
+handler: vanilla
+advanced_console: false
+working_directory: server
+encoding: utf8
+decoding: utf8
+environment:
+environment_inherit: true
+rcon:
+  enable: false
+  address: 127.0.0.1
+  port: 25575
+  password: password
+
+
+# =========================================
+# |          Plugin Configuration         |
+# =========================================
+
+
+# The list of directory path where MCDR will search for plugins to load
+# Example: "path/to/my/plugin/directory"
+plugin_directories:
+- plugins
+
+
+# The cache TTL of a fetched plugin catalogue meta
+# MCDR will keep using the cached meta within its TTL for the following catalogue plugin operations
+catalogue_meta_cache_ttl: 1200
+catalogue_meta_fetch_timeout: 15
+catalogue_meta_url:
+plugin_download_url:
+plugin_download_timeout: 15
+plugin_pip_install_extra_args:
+check_update: true
+http_proxy:
+https_proxy:
+telemetry: true
+disable_console_thread: false
+disable_console_color: false
+custom_handlers:
+custom_info_reactors:
+watchdog_threshold: 10
+handler_detection: true
+debug:
+  all: false
+  mcdr: false
+  process: false
+  handler: false
+  reactor: false
+  plugin: false
+  permission: false
+  command: false
+  task_executor: false
+  telemetry: false
+
+
+# Write server outputs to the MCDR log file in addition to the console
+write_server_output_to_log_file: false
