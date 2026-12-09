@@ -967,9 +967,41 @@ public final class CommandSystem {
         // 差异就是少了 [minecraft/MinecraftServer] 这一段 —— forge_handler
         // 实际运行认的是带这段的格式（真机：带这段的真实玩家命令有反应，
         // 不带的那段没反应）。用在线玩家名进一步保证权限/在线检查通过。
-        com.kele.serverlink.mc.ConsoleTee.rawOut()
-                .println("[" + time + "] [Server thread/INFO] [minecraft/MinecraftServer]: <"
-                        + execName + "> " + cmd);
+        // **没有在线玩家时**（用户人在外地、服务器空着）：execName 还是
+        // executor_name（如 KeleBot），MCDR 认为他离线 → QB 这类插件检查
+        // 「玩家是否在线」会拒绝回档命令。先伪造一条玩家加入日志让 MCDR
+        // 把他加进在线列表，命令执行完再伪造离开行清理。
+        // （已用真 MCDR 2.16 ForgeHandler 验证 join 行能解析出 player）
+        final String fName = execName;
+        final String fCmd = cmd;
+        final String fTime = time;
+        boolean needFakeJoin = server != null && com.kele.serverlink.mc.ServerQuery
+                .onlinePlayers(server).isEmpty();
+        final boolean fNeedJoin = needFakeJoin;
+        // 异步串行输出，避免阻塞 QQ 事件线程：join → (150ms) → cmd → (2s) → leave
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try {
+                if (fNeedJoin) {
+                    com.kele.serverlink.mc.ConsoleTee.rawOut().println(
+                            "[" + fTime + "] [Server thread/INFO] [minecraft/MinecraftServer]: "
+                                    + fName + "[/127.0.0.1:25565] logged in with entity id 9999 at (0.0, 64.0, 0.0)");
+                    Thread.sleep(150);
+                }
+                com.kele.serverlink.mc.ConsoleTee.rawOut().println(
+                        "[" + fTime + "] [Server thread/INFO] [minecraft/MinecraftServer]: <"
+                                + fName + "> " + fCmd);
+                if (fNeedJoin) {
+                    Thread.sleep(2000);
+                    String t2 = java.time.LocalTime.now()
+                            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
+                    com.kele.serverlink.mc.ConsoleTee.rawOut().println(
+                            "[" + t2 + "] [Server thread/INFO] [minecraft/MinecraftServer]: "
+                                    + fName + " left the game");
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        });
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
@@ -1890,7 +1922,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.2hotfix4";
+    public static final String VERSION = "1.0.2hotfix5";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
