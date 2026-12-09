@@ -82,9 +82,56 @@ public final class CommandSystem {
      *
      * <p>按群保存而不是全局：同一个 bot 服务多个群时，不同群可能需要
      * 不同语言。游戏内 {@code /kele language} 改的是全局默认语言。
+     *
+     * <p><b>持久化</b>：存进 {@code config.yml}（{@code Kele.language} 与
+     * {@code Kele.group_languages}），重启后保留（用户要求）。
+     * 现在可以安全写 config.yml —— v1.0.2 起有配置迁移机制：值会被保留，
+     * 注释会自动更新到新版说明。
      */
     private final java.util.Map<String, String> groupLanguages =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 从 config.yml 加载各群语言（启动时调用一次）。
+     *
+     * <p>存 {@code Kele.group_languages}（群号 → 语言代码）。
+     */
+    public void loadLanguagesFromConfig() {
+        try {
+            Object raw = config.getRaw("Kele.group_languages", null);
+            if (!(raw instanceof java.util.Map)) {
+                return;
+            }
+            int n = 0;
+            for (java.util.Map.Entry<?, ?> e : ((java.util.Map<?, ?>) raw).entrySet()) {
+                String v = String.valueOf(e.getValue());
+                if (!v.isEmpty() && com.kele.serverlink.util.Lang.available().contains(v)) {
+                    groupLanguages.put(String.valueOf(e.getKey()), v);
+                    n++;
+                }
+            }
+            if (n > 0) {
+                LOGGER.info("[语言] 已加载 {} 个群的语言设置", n);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("[语言] 读取群语言设置失败（已忽略）：{}", e.toString());
+        }
+    }
+
+    /** 读一个配置项（供主类接语言持久化用）。 */
+    public String configString(String path, String def) {
+        return config.getString(path, def);
+    }
+
+    /** 写一个配置项并保存（供主类接语言持久化用）。 */
+    public void setConfigString(String path, String value) {
+        config.set(path, value);
+        try {
+            config.save();
+        } catch (Exception e) {
+            LOGGER.warn("[配置] 保存 {} 失败：{}", path, e.toString());
+        }
+    }
 
     /** 取该群的语言（没有则用全局默认）。 */
     public String langOf(String groupId) {
@@ -94,10 +141,32 @@ public final class CommandSystem {
         return groupLanguages.getOrDefault(groupId, com.kele.serverlink.util.Lang.current());
     }
 
-    /** 设置该群的语言。 */
+    /** 设置该群的语言（并写进 config.yml 持久化）。 */
     public void setGroupLanguage(String groupId, String lang) {
-        if (groupId != null && !groupId.isEmpty()) {
-            groupLanguages.put(groupId, lang);
+        if (groupId == null || groupId.isEmpty() || lang == null || lang.isEmpty()) {
+            return;
+        }
+        groupLanguages.put(groupId, lang);
+        saveLanguages();
+    }
+
+    /**
+     * 把各群语言写进 config.yml。
+     *
+     * <p>用 {@code config.set(...)} + {@code config.save()}。save() 会用
+     * MiniYaml 重写整个文件（丢注释）—— 但 v1.0.2 起有迁移机制：下次启动
+     * 会用新模板重建并把值带回，注释自动更新到新版说明。
+     */
+    private void saveLanguages() {
+        try {
+            java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<String, String> e : groupLanguages.entrySet()) {
+                map.put(e.getKey(), e.getValue());
+            }
+            config.set("Kele.group_languages", map);
+            config.save();
+        } catch (Exception e) {
+            LOGGER.warn("[语言] 保存群语言设置失败：{}", e.toString());
         }
     }
 
