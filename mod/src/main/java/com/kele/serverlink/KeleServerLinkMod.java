@@ -391,6 +391,17 @@ public class KeleServerLinkMod {
         if (commandSystem != null) {
             commandSystem.setAnnouncer(announcer);
             commandSystem.setAnnounceWizard(announceWizard);
+        // 语言持久化：各群语言存独立文件（不动 config.yml，避免抹掉用户注释）
+        java.nio.file.Path langDir = serverInstance.getServerDirectory()
+                .resolve("config").resolve("keleserverlink");
+        // 语言持久化到 config.yml（Kele.language / Kele.group_languages）
+        commandSystem.loadLanguagesFromConfig();
+        com.kele.serverlink.util.Lang.setPersistGetter(
+                () -> commandSystem.configString("Kele.language", ""));
+        com.kele.serverlink.util.Lang.setPersistHook(() -> {
+            commandSystem.setConfigString("Kele.language",
+                    com.kele.serverlink.util.Lang.current());
+        });
         }
 
         // 启动指令：初始化后立即执行一次（原版语义：开服自动跑）

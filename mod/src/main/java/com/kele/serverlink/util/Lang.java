@@ -107,6 +107,53 @@ public final class Lang {
     }
 
     /**
+     * 全局默认语言的持久化回调（由 CommandSystem 接到 config.yml 上）。
+     *
+     * <p>存 {@code Kele.language}。用 config.yml 而不是独立文件：v1.0.2 起
+     * 有配置迁移机制，值会被保留、注释自动更新到新版说明。
+     */
+    private static volatile Runnable persistHook;
+
+    /** 设置持久化回调（保存全局语言）。 */
+    public static void setPersistHook(Runnable hook) {
+        persistHook = hook;
+        if (hook != null) {
+            loadPersisted();
+        }
+    }
+
+    /** 读取保存过的全局语言（由回调提供）。 */
+    private static void loadPersisted() {
+        try {
+            String saved = persistGetter == null ? null : persistGetter.get();
+            if (saved != null && !saved.isEmpty() && BUILTIN.containsKey(saved)) {
+                current = saved;
+            }
+        } catch (Exception e) {
+            LOGGER.warn("[语言] 读取全局语言失败（已忽略）：{}", e.toString());
+        }
+    }
+
+    /** 读取保存过的全局语言的取值器。 */
+    private static volatile java.util.function.Supplier<String> persistGetter;
+
+    /** 设置读取全局语言的取值器。 */
+    public static void setPersistGetter(java.util.function.Supplier<String> getter) {
+        persistGetter = getter;
+    }
+
+    /** 保存全局语言。 */
+    private static void savePersisted() {
+        try {
+            if (persistHook != null) {
+                persistHook.run();
+            }
+        } catch (Exception e) {
+            LOGGER.warn("[语言] 保存全局语言失败：{}", e.toString());
+        }
+    }
+
+    /**
      * 切换全局语言。
      *
      * @param lang 语言代码（如 en_us / zh_cn）
@@ -121,6 +168,7 @@ public final class Lang {
             return t("cmd.lang.unsupported", lang, String.join(", ", available()));
         }
         current = code;
+        savePersisted();
         return t("cmd.lang.switched", code);
     }
 
