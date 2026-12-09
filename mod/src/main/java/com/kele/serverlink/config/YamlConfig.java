@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 配置文件（YAML 子集）读写与访问。
@@ -27,6 +28,10 @@ import java.util.Map;
  * </ul>
  */
 public final class YamlConfig {
+    /** 日志（配置补齐等）。 */
+    private static final com.kele.serverlink.util.KeleFileLog LOGGER =
+            com.kele.serverlink.util.KeleFileLog.get("YamlConfig");
+
 
     private final Path file;
     private Map<String, Object> root = new LinkedHashMap<>();
@@ -61,7 +66,94 @@ public final class YamlConfig {
         }
         String text = Files.readString(file, StandardCharsets.UTF_8);
         root = MiniYaml.parse(text);
+        // 配置迁移：模组更新后把用户配置值迁到新模板（MD5 缓存防重复）。
+        // 完全隔离：任何异常都只记日志，不影响 mod 启动。
+        try {
+            migrateIfNeeded(text);
+        } catch (Throwable e) {
+            LOGGER.warn("[配置] 迁移失败，已跳过（不影响启动）：{}", e.toString());
+        }
         lastModified = Files.getLastModifiedTime(file).toMillis();
+    }
+
+    /**
+     * 配置迁移（模组更新后的无感切换）：
+     *
+     * <p><b>流程（用户方案）</b>：
+     * <ol>
+     *   <li>旧配置解析成树（解析不了就跳过，绝不碰用户文件）</li>
+     *   <li>取新版默认模板的 MD5，与 {@code .template.md5} 缓存比对；
+     *       一致 → 模板没变，什么都不做（防止重复改写）</li>
+     *   <li>不一致 → 用 {@link ConfigDiff#mergeText} 生成新配置：
+     *       骨架 = 新模板（注释更新到新版说明），值 = 旧配置的值</li>
+     *   <li>写回前备份 .bak；写回后把新模板的 MD5 存入缓存</li>
+     * </ol>
+     *
+     * <p><b>为什么用 MD5 缓存</b>：模板里带版本号等会变的内容，如果每次启动
+     * 都「合并 → 写回」，即使内容没变也会动文件（mtime 变、用户困惑）。
+     * MD5 相同 = 模板没升级 = 跳过，一次迁移只发生一次。
+     */
+    private void migrateIfNeeded(String userText) {
+        try {
+            String defYaml = defaultConfigYaml();
+            String newMd5 = md5Hex(defYaml);
+            Path md5File = file.resolveSibling(file.getFileName() + ".template.md5");
+
+            // 1) 模板没变 → 跳过（防止重复修改）
+            if (Files.exists(md5File)) {
+                String cached = Files.readString(md5File, StandardCharsets.UTF_8).trim();
+                if (cached.equals(newMd5)) {
+                    return;
+                }
+            }
+
+            // 2) 解析旧配置；解析失败绝不碰用户文件
+            Map<String, Object> oldRoot;
+            try {
+                oldRoot = MiniYaml.parse(userText);
+            } catch (Exception e) {
+                LOGGER.warn("[配置] 现有配置格式无法解析，跳过配置迁移（原文件未改动）");
+                // 仍要更新缓存，避免每次启动都报一遍
+                Files.writeString(md5File, newMd5, StandardCharsets.UTF_8);
+                return;
+            }
+
+            // 3) 生成合并文本（骨架=新模板，值=旧配置）
+            String merged = ConfigDiff.mergeText(defYaml, oldRoot);
+            if (merged == null || merged.trim().isEmpty()) {
+                return;
+            }
+
+            // 4) 备份 + 写回 + 记录新 MD5
+            try {
+                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"),
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (Exception ignored) {
+                // 备份失败不阻断迁移
+            }
+            Files.writeString(file, merged, StandardCharsets.UTF_8);
+            Files.writeString(md5File, newMd5, StandardCharsets.UTF_8);
+            root = MiniYaml.parse(merged);
+            lastModified = Files.getLastModifiedTime(file).toMillis();
+            LOGGER.info("[配置] 模组配置模板已更新，用户的配置值已迁移到新格式（原文件备份为 .bak）");
+        } catch (Exception e) {
+            LOGGER.warn("[配置] 迁移失败，沿用现有配置（不影响启动）：{}", e.toString());
+        }
+    }
+
+    /** 字符串 MD5 → 32 位小写十六进制。 */
+    private static String md5Hex(String s) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(s.hashCode());
+        }
     }
 
     /**
