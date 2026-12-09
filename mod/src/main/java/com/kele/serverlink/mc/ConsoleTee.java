@@ -1,0 +1,109 @@
+package com.kele.serverlink.mc;
+
+import com.kele.serverlink.util.KeleFileLog;
+
+import java.io.PrintStream;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.function.Consumer;
+
+/**
+ * 控制台输出监听：重定向 {@link System#out}，把服务器（含 MCDR）打印的
+ * 每一行喂给监听器。
+ *
+ * <p><b>为什么需要</b>：{@code #mcdr !!klsl update} 的执行结果只在 MCDR
+ * 控制台 —— 任何插件用 {@code src.reply()} 回复给伪造的 {@code <KeleBot>}
+ * 控制台玩家，文本都落在控制台。mod 自己重定向 System.out 就能抓到**所有**
+ * 插件的输出，不需要每个插件单独适配（用户指出的正确方案）。
+ *
+ * <p><b>线程安全</b>：写日志的线程不固定（MCDR 工作线程 / 服务器主线程），
+ * 这里用 synchronized 保护状态字段；监听器回调在调用线程执行（轻量）。
+ */
+public final class ConsoleTee {
+
+    private static final KeleFileLog LOGGER = KeleFileLog.get("ConsoleTee");
+    private static final DateTimeFormatter TS =
+            DateTimeFormatter.ofPattern("HH:mm:ss");
+
+    private static volatile boolean installed;
+    private static PrintStream original;
+
+    /** 当前监听器（null = 不转发）。 */
+    private static volatile Consumer<String> listener;
+
+    private ConsoleTee() {
+    }
+
+    /**
+     * 安装（幂等）：把 System.out 换成 Tee 流。
+     */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        original = System.out;
+        PrintStream tee = new PrintStream(new TeeStream(), true, java.nio.charset.StandardCharsets.UTF_8);
+        System.setOut(tee);
+        installed = true;
+        LOGGER.info("[控制台] 已接管 System.out（MCDR/插件输出可监听）");
+    }
+
+    /** 设置监听器（null = 停止转发，但 Tee 仍保留）。 */
+    public static void setListener(Consumer<String> l) {
+        listener = l;
+    }
+
+    /** 原始 System.out（少数地方需要直写时用）。 */
+    public static PrintStream original() {
+        return original != null ? original : System.out;
+    }
+
+    private static final class TeeStream extends java.io.OutputStream {
+        private final StringBuilder buf = new StringBuilder(256);
+
+        @Override
+        public void write(int b) {
+            char c = (char) (b & 0xFF);
+            if (c == '\n') {
+                flushLine();
+            } else if (c != '\r') {
+                buf.append(c);
+                if (buf.length() > 8000) {
+                    // 超长行保护：直接截断输出
+                    flushLine();
+                }
+            }
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            for (int i = 0; i < len; i++) {
+                write(b[off + i]);
+            }
+        }
+
+        @Override
+        public void flush() {
+            flushLine();
+        }
+
+        private void flushLine() {
+            if (buf.length() == 0) {
+                return;
+            }
+            String line = buf.toString();
+            buf.setLength(0);
+            Consumer<String> l = listener;
+            if (l != null) {
+                try {
+                    l.accept(line);
+                } catch (Exception e) {
+                    // 监听器异常不影响控制台本身
+                }
+            }
+            if (original != null) {
+                original.println(line);
+            }
+        }
+    }
+}
