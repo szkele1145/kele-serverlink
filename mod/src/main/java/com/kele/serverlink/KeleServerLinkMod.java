@@ -39,6 +39,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
@@ -1870,25 +1871,47 @@ String msg = "[" + name + " 离开了游戏]";
                 .requires(src -> src.hasPermission(2))
                 .executes(ctx -> {
                     ctx.getSource().sendSuccess(() -> Component.literal(
-                            "kele's ServerLink v" + com.kele.serverlink.command.CommandSystem.VERSION
-                                    + " —— /kele help 查看命令"), false);
+                            com.kele.serverlink.util.Lang.t(
+                                    com.kele.serverlink.util.Lang.current(), "kele.version",
+                                    com.kele.serverlink.command.CommandSystem.VERSION)), false);
                     return 1;
                 });
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("help").executes(ctx -> {
                     String v = com.kele.serverlink.command.CommandSystem.VERSION;
+                    String L = com.kele.serverlink.util.Lang.current();
                     ctx.getSource().sendSuccess(() -> Component.literal(String.join("\n",
-                            "kele's ServerLink v" + v,
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.header", v),
                             "",
-                            "/kele         显示版本",
-                            "/kele help    本帮助",
-                            "/kele reload  重载配置（热重载，等价于群里 #重载配置）",
-                            "/kele status  连接与运行状态",
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.ver"),
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.help"),
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.reload"),
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.status"),
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.lang"),
                             "",
-                            "QQ 群内命令：发送 #帮助 查看")), false);
+                            com.kele.serverlink.util.Lang.t(L, "kele.help.qq"))), false);
                     return 1;
                 }));
+
+        // /kele language <code> —— 切换全局默认语言（群内用 #语言）
+        root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
+                .<net.minecraft.commands.CommandSourceStack>literal("language")
+                .executes(ctx -> {
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                            com.kele.serverlink.util.Lang.setLanguage("")), false);
+                    return 1;
+                })
+                .then(com.mojang.brigadier.builder.RequiredArgumentBuilder
+                        .<net.minecraft.commands.CommandSourceStack, String>argument(
+                                "lang",
+                                com.mojang.brigadier.arguments.StringArgumentType.word())
+                        .executes(ctx -> {
+                            String code = StringArgumentType.getString(ctx, "lang");
+                            ctx.getSource().sendSuccess(() -> Component.literal(
+                                    com.kele.serverlink.util.Lang.setLanguage(code)), false);
+                            return 1;
+                        })));
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("reload").executes(ctx -> {
