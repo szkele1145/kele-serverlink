@@ -1,5 +1,7 @@
 package com.kele.serverlink.util;
 
+import com.kele.serverlink.util.Lang;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -77,11 +79,11 @@ public final class KeleFileLog {
                 } catch (Exception ignored) {
                     // 删不掉（被占用）就追加，不影响功能
                 }
-                String header = "=== kele's ServerLink 日志 ===" + System.lineSeparator()
-                        + "启动：" + LocalDateTime.now().format(TS) + System.lineSeparator()
-                        + "版本：v" + com.kele.serverlink.system.UpdateChecker.CURRENT_VERSION
+                String header = Lang.t("k.aefcbd9e37") + System.lineSeparator()
+                        + Lang.t("k.684e29ba3d") + LocalDateTime.now().format(TS) + System.lineSeparator()
+                        + Lang.t("k.e8ef15facd") + com.kele.serverlink.system.UpdateChecker.CURRENT_VERSION
                         + System.lineSeparator()
-                        + "（本文件记录本次运行；重启后会被清空重写）"
+                        + Lang.t("k.c633cf57af")
                         + System.lineSeparator()
                         + "============================" + System.lineSeparator();
                 Files.write(file, header.getBytes(StandardCharsets.UTF_8),
@@ -203,7 +205,7 @@ public final class KeleFileLog {
             }
         }
         if (thrown != null) {
-            sb.append(System.lineSeparator()).append("    异常: ")
+            sb.append(System.lineSeparator()).append(Lang.t("k.aa2fea888b"))
                     .append(thrown.getClass().getName()).append(": ").append(thrown.getMessage());
             StackTraceElement[] st = thrown.getStackTrace();
             for (int k = 0; k < Math.min(st.length, 8); k++) {
@@ -217,7 +219,7 @@ public final class KeleFileLog {
         try {
             return String.valueOf(o);
         } catch (Exception e) {
-            return "<toString 失败>";
+            return Lang.t("k.119a304aa8");
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.util.KeleFileLog;
 
 import java.time.LocalDateTime;
@@ -93,17 +95,17 @@ public final class AnnounceWizard {
     /** 取消向导。 */
     public String cancel(String groupId, String userId) {
         Draft removed = drafts.remove(key(groupId, userId));
-        return removed == null ? "当前没有进行中的添加流程。" : "已取消添加。";
+        return removed == null ? Lang.t("k.564fc95fd7") : Lang.t("k.5921ffccad");
     }
 
     private static String firstQuestion() {
-        return "添加定时广播 —— 请选择循环类型（回复数字）：\n"
-                + "1. 一次性（指定日期时间，只发一次）\n"
-                + "2. 每天（每天指定时间）\n"
-                + "3. 每周（指定星期 + 时间）\n"
-                + "4. 每月（指定几号 + 时间）\n"
-                + "5. 按间隔（每隔 N 秒）\n"
-                + "9. 取消";
+        return Lang.t("k.34071ce0bb")
+                + Lang.t("k.a2b6f04809")
+                + Lang.t("k.55d8496848")
+                + Lang.t("k.b68dd49654")
+                + Lang.t("k.b88bd18bfc")
+                + Lang.t("k.a6142a5300")
+                + Lang.t("k.59dd196f2f");
     }
 
     /**
@@ -123,10 +125,10 @@ public final class AnnounceWizard {
         }
         d.updatedAt = System.currentTimeMillis();
         String s = text == null ? "" : text.trim();
-        if (s.equals("9") || s.equalsIgnoreCase("取消")
+        if (s.equals("9") || s.equalsIgnoreCase(Lang.t("k.cbf42093a8"))
                 || s.equalsIgnoreCase("cancel") || s.equals("退出")) {
             drafts.remove(k);
-            return "已取消添加。";
+            return Lang.t("k.5921ffccad");
         }
         try {
             switch (d.step) {
@@ -144,12 +146,12 @@ public final class AnnounceWizard {
                     return handleContent(d, k, s);
                 default:
                     drafts.remove(k);
-                    return "状态异常，已重置。请重新发 #广播 添加。";
+                    return Lang.t("k.2ac1595635");
             }
         } catch (Exception e) {
             LOGGER.warn("[向导] 处理输入失败：{}", e.toString());
             drafts.remove(k);
-            return "输入有误，已退出添加流程。请重新发 #广播 添加。";
+            return Lang.t("k.161a39f428");
         }
     }
 
@@ -162,27 +164,27 @@ public final class AnnounceWizard {
             case "4": type = 4; break;
             case "5": type = 5; break;
             default:
-                return "请回复 1-5（或 9 取消）：\n" + firstQuestion();
+                return Lang.t("k.2412c0bab1") + firstQuestion();
         }
         d.type = type;
         switch (type) {
             case 1:
                 d.step = STEP_TIME;
-                return "请输入**执行时刻**（完整年月日时分）\n"
-                        + "格式：年-月-日 时:分，例如 2027-01-01 20:00\n"
-                        + "只写年月日（如 2027-01-01）则默认 00:00";
+                return Lang.t("k.06d34e07f3")
+                        + Lang.t("k.5e35317fcc")
+                        + Lang.t("k.1e1a19d58d");
             case 2:
                 d.step = STEP_TIME;
-                return "请输入**每天的播报时间**，格式 20:00：";
+                return Lang.t("k.37c3809a9b");
             case 3:
                 d.step = STEP_WEEKDAY;
-                return "请输入**星期**（可多个），例如 sat,sun 或 周六,周日 或 6,7：";
+                return Lang.t("k.8be45ded68");
             case 4:
                 d.step = STEP_MONTHDAY;
-                return "请输入**每月几号**（1-31，如 15）：";
+                return Lang.t("k.1f127465d4");
             default:
                 d.step = STEP_INTERVAL;
-                return "请输入**间隔秒数**，例如 1800（30 分钟）：";
+                return Lang.t("k.41cefe68af");
         }
     }
 
@@ -190,20 +192,20 @@ public final class AnnounceWizard {
         if (d.type == 1) {
             LocalDateTime at = Announcer.parseDateTime(s);
             if (at == null) {
-                return "格式不对，请按 年-月-日 时:分 回复，例如 2027-01-01 20:00（或 9 取消）：";
+                return Lang.t("k.e602c5563b");
             }
             if (at.isBefore(java.time.LocalDateTime.now())) {
                 // 用户很容易只写「03:55」被解析成今天凌晨（已过），
                 // 之前静默标成「已发」→ 他以为添加成功了却什么都不发。
-                return "这个时间已经过去了（现在是 "
+                return Lang.t("k.bc1ace4745")
                         + java.time.LocalDateTime.now().toString().replace('T', ' ').substring(0, 16)
-                        + "）\n请重新输入完整时刻，或写成明天/后天的日期：";
+                        + Lang.t("k.db77e43346");
             }
             d.at = at;
         } else {
             LocalTime t = Announcer.parseTime(s);
             if (t == null) {
-                return "时间格式不对，请按 20:00 回复（或 9 取消）：";
+                return Lang.t("k.f6e5c9347c");
             }
             d.time = t;
         }
@@ -214,11 +216,11 @@ public final class AnnounceWizard {
     private String handleWeekday(Draft d, String k, String s) {
         Set<Integer> wd = Announcer.parseWeekdays(s);
         if (wd.isEmpty()) {
-            return "没认出星期，请用 sat,sun / 周六,周日 / 6,7 这种写法（或 9 取消）：";
+            return Lang.t("k.7cb813c610");
         }
         d.weekdays = wd;
         d.step = STEP_TIME;
-        return "请输入**播报时间**，格式 20:00：";
+        return Lang.t("k.3c267e6407");
     }
 
     private String handleMonthDay(Draft d, String k, String s) {
@@ -226,14 +228,14 @@ public final class AnnounceWizard {
         try {
             day = Integer.parseInt(s.replaceAll("[^0-9]", ""));
         } catch (Exception e) {
-            return "请输入 1-31 的数字（或 9 取消）：";
+            return Lang.t("k.45001b6703");
         }
         if (day < 1 || day > 31) {
-            return "每月几号要在 1-31 之间，请重新输入（或 9 取消）：";
+            return Lang.t("k.8a4b5cae65");
         }
         d.monthDay = day;
         d.step = STEP_TIME;
-        return "请输入**播报时间**，格式 20:00：";
+        return Lang.t("k.3c267e6407");
     }
 
     private String handleInterval(Draft d, String k, String s) {
@@ -241,10 +243,10 @@ public final class AnnounceWizard {
         try {
             sec = Long.parseLong(s.replaceAll("[^0-9]", ""));
         } catch (Exception e) {
-            return "请输入数字秒数，例如 1800（或 9 取消）：";
+            return Lang.t("k.8fe7d9dc41");
         }
         if (sec < 10) {
-            return "间隔至少 10 秒，请重新输入（或 9 取消）：";
+            return Lang.t("k.297c6239a4");
         }
         d.interval = sec;
         d.step = STEP_CONTENT;
@@ -252,15 +254,15 @@ public final class AnnounceWizard {
     }
 
     private static String askContent() {
-        return "请输入**播报内容**（支持 {online} / {max} 占位符）：";
+        return Lang.t("k.e9dc11bc73");
     }
 
     private String handleContent(Draft d, String k, String s) {
         if (s.isEmpty()) {
-            return "内容不能为空，请重新输入（或 9 取消）：";
+            return Lang.t("k.c89a5b90c1");
         }
         if (s.length() > 500) {
-            return "内容太长（最多 500 字），请精简后重新发送（或 9 取消）：";
+            return Lang.t("k.158aeeed2d");
         }
         d.message = s;
         drafts.remove(k);
@@ -283,22 +285,22 @@ public final class AnnounceWizard {
         }
         int index = announcer.addDynamic(d.message, interval, d.at,
                 d.weekdays, d.type == 4 ? d.monthDay : 0, from, to);
-        StringBuilder sb = new StringBuilder("已添加定时广播（第 ").append(index).append(" 条）：\n");
-        sb.append("条件：");
+        StringBuilder sb = new StringBuilder(Lang.t("k.e4cf25d453")).append(index).append(Lang.t("k.2b13f4f675"));
+        sb.append(Lang.t("k.dba4ed7cb6"));
         if (d.at != null) {
-            sb.append("一次性 ").append(d.at.toString().replace('T', ' '));
+            sb.append(Lang.t("k.49b9cce263")).append(d.at.toString().replace('T', ' '));
         } else if (d.type == 2) {
-            sb.append("每天 ").append(d.time);
+            sb.append(Lang.t("k.273fdca04c")).append(d.time);
         } else if (d.type == 3) {
-            sb.append("每周 ").append(d.weekdays.toString().replaceAll("[\\[\\]]", ""))
-                    .append(" 的 ").append(d.time);
+            sb.append(Lang.t("k.d59ff61022")).append(d.weekdays.toString().replaceAll("[\\[\\]]", ""))
+                    .append(Lang.t("k.3d460f8ffa")).append(d.time);
         } else if (d.type == 4) {
-            sb.append("每月 ").append(d.monthDay).append(" 号 ").append(d.time);
+            sb.append(Lang.t("k.1b1ad26d99")).append(d.monthDay).append(Lang.t("k.cd894db206")).append(d.time);
         } else {
-            sb.append("每 ").append(interval).append(" 秒");
+            sb.append(Lang.t("k.7a7497e6bf")).append(interval).append(Lang.t("k.ab02a5a162"));
         }
-        sb.append("\n内容：").append(d.message);
-        sb.append("\n发 #广播 列表 查看全部。");
+        sb.append(Lang.t("k.ed1c76f073")).append(d.message);
+        sb.append(Lang.t("k.5f6080383c"));
         return sb.toString();
     }
 }

@@ -3,6 +3,7 @@ package com.kele.serverlink.system;
 import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.mc.CommandExecutor;
+import com.kele.serverlink.util.Lang;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,16 +55,16 @@ public final class StartupCommands {
      */
     public String executeAll() {
         if (!enabled()) {
-            return "启动指令未启用（system.startup_command.enable = false）。";
+            return Lang.t("k.f4b323fe67");
         }
         List<String> list = commands();
         if (list.isEmpty()) {
-            return "没有配置启动指令。";
+            return Lang.t("k.33ad9a8ea8");
         }
         MinecraftServer server = serverSupplier.get();
         CommandExecutor executor = executorSupplier.get();
         if (server == null || executor == null) {
-            return "服务器或命令执行器未就绪。";
+            return Lang.t("k.b235ccce2a");
         }
         int ok = 0;
         int fail = 0;
@@ -75,16 +76,16 @@ public final class StartupCommands {
                 String out = executor.executeAndCapture(cmd, 4000);
                 ok++;
                 LOGGER.info("[启动指令] 执行成功: {} -> {}", cmd,
-                        out == null || out.isEmpty() ? "(无输出)" : out.strip());
+                        out == null || out.isEmpty() ? Lang.t("k.0db70862bf") : out.strip());
             } catch (Exception e) {
                 fail++;
                 failures.add(cmd + " (" + e.getMessage() + ")");
                 LOGGER.warn("[启动指令] 执行失败: {} -> {}", cmd, e.toString());
             }
         }
-        StringBuilder sb = new StringBuilder("启动指令执行完成：成功 ").append(ok);
+        StringBuilder sb = new StringBuilder(Lang.t("k.60680d2b78")).append(ok);
         if (fail > 0) {
-            sb.append("，失败 ").append(fail).append('\n');
+            sb.append(Lang.t("k.234d9bfe23")).append(fail).append('\n');
             for (String f : failures) {
                 sb.append("· ").append(f).append('\n');
             }
@@ -98,10 +99,10 @@ public final class StartupCommands {
         if (arg.isEmpty() || arg.equals("列表") || arg.equals("list")) {
             List<String> list = commands();
             if (list.isEmpty()) {
-                return "没有配置启动指令。\n配置项：system.startup_command.commands";
+                return Lang.t("k.c9269f9d8f");
             }
-            StringBuilder sb = new StringBuilder("启动指令（")
-                    .append(enabled() ? "已启用" : "未启用").append("）：\n");
+            StringBuilder sb = new StringBuilder(Lang.t("k.e1c6422e84"))
+                    .append(enabled() ? Lang.t("k.392cd8a681") : Lang.t("k.7861b78de6")).append("）：\n");
             int i = 1;
             for (String c : list) {
                 sb.append(i++).append(". ").append(c).append('\n');
@@ -110,10 +111,10 @@ public final class StartupCommands {
         }
         if (arg.equals("执行") || arg.equals("run")) {
             if (!isAdmin) {
-                return "仅管理员可执行启动指令。";
+                return Lang.t("k.d16071791f");
             }
             return executeAll();
         }
-        return "用法：#启动指令 [列表|执行]";
+        return Lang.t("k.b56ecccb5f");
     }
 }

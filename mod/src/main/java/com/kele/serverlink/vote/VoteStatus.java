@@ -1,5 +1,7 @@
 package com.kele.serverlink.vote;
 
+import com.kele.serverlink.util.Lang;
+
 /**
  * 投票状态。
  *
@@ -8,17 +10,17 @@ package com.kele.serverlink.vote;
  */
 public enum VoteStatus {
     /** 进行中。 */
-    PENDING("进行中"),
+    PENDING(Lang.t("k.57854b5e7f")),
     /** 通过。 */
-    PASSED("通过"),
+    PASSED(Lang.t("k.9a566f23fb")),
     /** 否决（剩余票数已不可能达到通过线）。 */
-    REJECTED("否决"),
+    REJECTED(Lang.t("k.8c636ab66b")),
     /** 被管理员取消。 */
-    CANCELLED("取消"),
+    CANCELLED(Lang.t("k.18d16df5cb")),
     /** 超时。 */
-    TIMEOUT("超时"),
+    TIMEOUT(Lang.t("k.e3c1d426e7")),
     /** 通过但执行回调失败。 */
-    ERROR("执行失败");
+    ERROR(Lang.t("k.f6e0fbf3a0"));
 
     private final String label;
 

@@ -7,6 +7,7 @@ import net.minecraft.advancements.DisplayInfo;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import com.kele.serverlink.util.Lang;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.player.AdvancementEvent;
 import org.slf4j.Logger;
@@ -74,7 +75,7 @@ public final class GameEventBroadcaster {
             // id 取不到就当原版
         }
         String suffix = "minecraft".equals(ns) ? "" : "（" + ns + "）";
-        broadcast(name + " 达成了成就 [" + title + "]" + suffix);
+        broadcast(name + Lang.t("k.145f4d8b80") + title + "]" + suffix);
     }
 
     /** 玩家死亡。 */
@@ -91,7 +92,7 @@ public final class GameEventBroadcaster {
         String text = deathMsg == null ? "" : LocalizedNames.text(deathMsg);
         // 死亡消息通常已含玩家名（"Steve 被..."），整条转发
         broadcast(text.isEmpty()
-                ? "[broadcast] " + name + " 死了"
+                ? "[broadcast] " + name + Lang.t("k.020e8cdcb4")
                 : text);
     }
 

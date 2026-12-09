@@ -1,5 +1,7 @@
 package com.kele.serverlink.qq;
 
+import com.kele.serverlink.util.Lang;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -88,7 +90,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
     public JsonObject sendGroupMessage(String groupId, List<Segment> segments) {
         String openid = resolveOpenid(groupId);
         if (openid == null) {
-            return failed("群 " + groupId + " 未映射到官方 openid（用 #绑群 指定槽位）");
+            return failed(Lang.t("k.4a40a2717c") + groupId + Lang.t("k.4f1f3ec38d"));
         }
         String content = toOfficialContent(segments, true);
         // **交给 QQReplyPool 池化**（gensokyo 的做法）：
@@ -97,7 +99,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         // 上限。旧实现固定用「最近一条 msg_id」，连发 5 条后只能转主动消息
         // （有配额），这才是「短时间多条丢消息」的真正来源。
         JsonObject resp = api.sendGroupMessage(openid, content, null, null);
-        logResult("群消息", groupId, resp);
+        logResult(Lang.t("k.0c9890b80b"), groupId, resp);
         return ok(resp);
     }
 
@@ -112,7 +114,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
     public JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
         String openid = resolveOpenid(groupId);
         if (openid == null || openid.isEmpty()) {
-            return failed("群 " + groupId + " 未映射到官方 openid");
+            return failed(Lang.t("k.4a40a2717c") + groupId + Lang.t("k.78d3777a80"));
         }
         // 官方只接受 URL（腾讯服务器去拉），而 GitHub 下载地址是 302，
         // 且国内访问不稳定 —— 依次尝试「直链 → 原地址 → 加速镜像」。
@@ -126,7 +128,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             try {
                 JsonObject resp = api.sendGroupMediaMessage(openid, 4, u,
                         null, null, 1, true);
-                logResult("群文件", groupId, resp);
+                logResult(Lang.t("k.56acdad467"), groupId, resp);
                 if (i > 0) {
                     LOGGER.info("[内置转接器] 第 {} 个地址才成功（共 {} 个）",
                             i + 1, candidates.size());
@@ -138,8 +140,8 @@ public final class EmbeddedGensokyo implements OneBotTransport {
                         i + 1, candidates.size(), e.toString());
             }
         }
-        String why = "发送群文件失败: "
-                + (last == null ? "没有可用地址" : last.getMessage());
+        String why = Lang.t("k.c7c1d84d94")
+                + (last == null ? Lang.t("k.7ac4200fd2") : last.getMessage());
         LOGGER.warn("[内置转接器] {}（fileType=4, url={}）", why, fileUrl);
         return failed(why);
     }
@@ -147,12 +149,12 @@ public final class EmbeddedGensokyo implements OneBotTransport {
     public JsonObject sendPrivateMessage(String userId, List<Segment> segments) {
         String openid = resolveOpenid(userId);
         if (openid == null) {
-            return failed("用户 " + userId + " 未映射到官方 openid");
+            return failed(Lang.t("k.fdd9c08d97") + userId + Lang.t("k.78d3777a80"));
         }
         String content = toOfficialContent(segments, false);
         // 同上：交给 QQReplyPool 池化（key 为 "c2c:" + openid，与投递处一致）
         JsonObject resp = api.sendUserMessage(openid, content, null, null);
-        logResult("私聊消息", userId, resp);
+        logResult(Lang.t("k.092a84114b"), userId, resp);
         return ok(resp);
     }
 
@@ -166,7 +168,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
     public JsonObject getGroupMemberList(String groupId) {
         // 官方开放平台不提供群成员列表接口 —— 明确返回空数组而不是报错，
         // 让上层（如 #群成员）能优雅降级
-        JsonObject out = failed("官方协议不支持群成员列表");
+        JsonObject out = failed(Lang.t("k.e883a27f40"));
         out.add("data", new JsonArray());
         return out;
     }
@@ -186,12 +188,12 @@ public final class EmbeddedGensokyo implements OneBotTransport {
 
     @Override
     public JsonObject setGroupCard(String groupId, String userId, String card) {
-        return failed("官方协议不支持修改群名片");
+        return failed(Lang.t("k.689e96bc48"));
     }
 
     @Override
     public JsonObject sendGroupNotice(String groupId, String content) {
-        return failed("官方协议不支持群公告");
+        return failed(Lang.t("k.70beb5b207"));
     }
 
     // ------------------------------------------------------------------ //
@@ -214,7 +216,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
                 case "at": {
                     String target = s.getTarget();
                     if ("all".equals(target)) {
-                        sb.append("@全体成员");
+                        sb.append(Lang.t("k.7dbd0e4678"));
                     } else {
                         String name = target;
                         if (idMapper != null) {
@@ -231,12 +233,12 @@ public final class EmbeddedGensokyo implements OneBotTransport {
                     // 富媒体（msg_type=7）需要先上传再发，本版降级为可读文本；
                     // 保留 URL 便于人工点开，比直接丢更可用
                     String url = imageUrl(s);
-                    sb.append(url.isEmpty() ? "[图片]" : "[图片:" + url + "]");
+                    sb.append(url.isEmpty() ? Lang.t("k.d3e539d4a2") : Lang.t("k.8906cbd29f") + url + "]");
                     break;
                 }
                 case "face": {
                     String desc = com.kele.serverlink.util.QQEmoji.describe(s.getFaceId());
-                    sb.append(desc == null ? "[表情]" : desc);
+                    sb.append(desc == null ? Lang.t("k.b102696fa1") : desc);
                     break;
                 }
                 default:
@@ -366,7 +368,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         raw.addProperty("raw_message", content);
         JsonObject sender = new JsonObject();
         sender.addProperty("user_id", userId);
-        sender.addProperty("nickname", nick.isEmpty() ? "QQ用户" : nick);
+        sender.addProperty("nickname", nick.isEmpty() ? Lang.t("k.cccbf4ad6d") : nick);
         sender.addProperty("card", nick);
         raw.add("sender", sender);
         return raw;
@@ -476,14 +478,14 @@ public final class EmbeddedGensokyo implements OneBotTransport {
                 JsonObject seg = new JsonObject();
                 seg.addProperty("type", "text");
                 JsonObject data = new JsonObject();
-                data.addProperty("text", type.startsWith("video") ? "[视频]" : "[语音]");
+                data.addProperty("text", type.startsWith("video") ? Lang.t("k.45df03d120") : Lang.t("k.80ef9be99c"));
                 seg.add("data", data);
                 out.add(seg);
             } else if (!type.isEmpty()) {
                 JsonObject seg = new JsonObject();
                 seg.addProperty("type", "text");
                 JsonObject data = new JsonObject();
-                data.addProperty("text", filename.isEmpty() ? "[文件]" : "[文件:" + filename + "]");
+                data.addProperty("text", filename.isEmpty() ? Lang.t("k.6730000b09") : Lang.t("k.6682e3eef0") + filename + "]");
                 seg.add("data", data);
                 out.add(seg);
             }
@@ -624,7 +626,7 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             }
             int used = seqBySession.getOrDefault(sessionKey, 0) + 1;
             if (used > 5) {
-                LOGGER.warn("[内置转接] 同一 msg_id 已回复 5 次（官方上限），本条改发主动消息");
+                LOGGER.warn(Lang.t("k.291454814d"));
                 return null;
             }
             seqBySession.put(sessionKey, used);

@@ -1,5 +1,7 @@
 package com.kele.serverlink.command;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonObject;
 import com.kele.serverlink.config.YamlConfig;
@@ -221,6 +223,19 @@ public final class CommandSystem {
      * @return 是否已处理
      */
     public boolean execute(String command, Context ctx, java.util.function.Consumer<String> reply) {
+        // **语言上下文**：命令在 QQ 事件线程里执行（不是消息处理线程），
+        // ThreadLocal 不会自动带过来 —— 这里显式设一次，保证命令产生的
+        // 所有文案都跟随该群的语言（实测：#状态 还是中文）。
+        com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.groupId));
+        try {
+            return executeInner(command, ctx, reply);
+        } finally {
+            com.kele.serverlink.util.Lang.clearContextLanguage();
+        }
+    }
+
+    private boolean executeInner(String command, Context ctx,
+                                 java.util.function.Consumer<String> reply) {
         if (command == null) {
             return false;
         }
@@ -242,45 +257,45 @@ public final class CommandSystem {
             String arg = args == null ? "" : args.trim();
             if (arg.isEmpty() || arg.equals("列表") || arg.equals("list")
                     || arg.equals("查看")) {
-                reply.accept(announcer == null ? "广播系统未初始化。"
+                reply.accept(announcer == null ? Lang.t("k.b7ee06e9e3")
                         : announcer.describe());
                 return true;
             }
             if (arg.equals("添加") || arg.equals("新增") || arg.equals("add")) {
                 if (!ctx.isAdmin) {
-                    reply.accept("只有管理员能添加定时广播。");
+                    reply.accept(Lang.t("k.e6c07558dc"));
                     return true;
                 }
                 if (announceWizard == null) {
-                    reply.accept("向导未初始化。");
+                    reply.accept(Lang.t("k.a009843128"));
                     return true;
                 }
                 reply.accept(announceWizard.begin(ctx.groupId, ctx.userId));
                 return true;
             }
-            if (arg.startsWith("删除") || arg.startsWith("del")) {
+            if (arg.startsWith(Lang.t("k.a628eb4b6d")) || arg.startsWith("del")) {
                 if (!ctx.isAdmin) {
-                    reply.accept("只有管理员能删除定时广播。");
+                    reply.accept(Lang.t("k.e79f926b68"));
                     return true;
                 }
                 String num = arg.replaceAll("\\\\D+", "");
                 if (num.isEmpty()) {
-                    reply.accept("用法：#广播 删除 <序号>（序号见 #广播 列表）");
+                    reply.accept(Lang.t("k.e4cc6c7b85"));
                     return true;
                 }
-                reply.accept(announcer == null ? "广播系统未初始化。"
+                reply.accept(announcer == null ? Lang.t("k.b7ee06e9e3")
                         : announcer.removeAt(Integer.parseInt(num)));
                 return true;
             }
             if (arg.equals("取消") || arg.equals("cancel")) {
-                reply.accept(announceWizard == null ? "向导未初始化。"
+                reply.accept(announceWizard == null ? Lang.t("k.a009843128")
                         : announceWizard.cancel(ctx.groupId, ctx.userId));
                 return true;
             }
-            if (arg.startsWith("立即") || arg.startsWith("send")
-                    || arg.startsWith("现在")) {
+            if (arg.startsWith(Lang.t("k.8838274873")) || arg.startsWith("send")
+                    || arg.startsWith(Lang.t("k.5576e6597c"))) {
                 if (!ctx.isAdmin) {
-                    reply.accept("只有管理员能手动触发广播。");
+                    reply.accept(Lang.t("k.f369e936cd"));
                     return true;
                 }
                 String num = arg.replaceAll("\\D+", "");
@@ -292,7 +307,7 @@ public final class CommandSystem {
                         idx = 1;
                     }
                 }
-                reply.accept(announcer == null ? "广播系统未初始化。"
+                reply.accept(announcer == null ? Lang.t("k.b7ee06e9e3")
                         : announcer.triggerNow(idx));
                 return true;
             }
@@ -314,7 +329,7 @@ public final class CommandSystem {
                 && config.getBoolean("Kele.group_admin", false)
                 && !sub.equals("帮助") && !sub.equals("help")
                 && !sub.equals("klsl") && !sub.equals("项目信息")) {
-            reply.accept("本群指令仅限管理员（Kele.group_admin 已开启）。");
+            reply.accept(Lang.t("k.1f34b654b0"));
             return true;
         }
 
@@ -366,7 +381,7 @@ public final class CommandSystem {
             case "启动指令":
             case "startup":
                 if (startupCommands == null) {
-                    reply.accept("启动指令未初始化。");
+                    reply.accept(Lang.t("k.469877268c"));
                     return true;
                 }
                 reply.accept(startupCommands.handleCommand(args, ctx.isAdmin));
@@ -374,12 +389,12 @@ public final class CommandSystem {
             case "配置检验":
             case "configcheck":
                 if (configChecker == null) {
-                    reply.accept("配置检验未初始化。");
+                    reply.accept(Lang.t("k.40d6fd3b11"));
                     return true;
                 }
                 // 会暴露连接配置的存在性（appid/secret 是否填写等），限管理员
                 if (!ctx.isAdmin) {
-                    reply.accept("仅管理员可执行配置检验。");
+                    reply.accept(Lang.t("k.334cb04163"));
                     return true;
                 }
                 reply.accept(configChecker.report());
@@ -390,11 +405,11 @@ public final class CommandSystem {
             case "活跃白名单":
             case "activewhitelist":
                 if (activeWhiteList == null) {
-                    reply.accept("活跃白名单未初始化。");
+                    reply.accept(Lang.t("k.4d3094ec80"));
                     return true;
                 }
                 if (!ctx.isAdmin) {
-                    reply.accept("仅管理员可管理活跃白名单。");
+                    reply.accept(Lang.t("k.db44bf8ce7"));
                     return true;
                 }
                 reply.accept(activeWhiteList.handleCommand(args));
@@ -407,7 +422,7 @@ public final class CommandSystem {
             case "投票":
             case "vote":
                 if (voteSystem == null) {
-                    reply.accept("投票系统未初始化。");
+                    reply.accept(Lang.t("k.a13ab6c95d"));
                     return true;
                 }
                 reply.accept(voteSystem.handleCommand(args, ctx.isAdmin));
@@ -458,15 +473,15 @@ public final class CommandSystem {
      */
     private boolean handleBindGroupAuto(Context ctx, java.util.function.Consumer<String> reply) {
         if (idMapper == null) {
-            reply.accept("当前连接模式不需要群绑定（真实群号天然对应）。");
+            reply.accept(Lang.t("k.a0af78bc49"));
             return true;
         }
         if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isEmpty()) {
-            reply.accept("请在需要绑定的群里发送该命令。");
+            reply.accept(Lang.t("k.f2eba8d467"));
             return true;
         }
         if (!ctx.isAdmin) {
-            reply.accept("仅管理员可绑定群。");
+            reply.accept(Lang.t("k.3c09f617b9"));
             return true;
         }
         // 当前群标识可能是：配置槽位号 / 虚拟群号
@@ -475,14 +490,14 @@ public final class CommandSystem {
             openid = idMapper.openidOfSlot(ctx.groupId);
         }
         if (openid == null || openid.isEmpty()) {
-            reply.accept("当前群还没有建立 openid 映射。\n"
-                    + "请先在这个群里 @机器人 发一条消息，再执行 #绑定群。");
+            reply.accept(Lang.t("k.9736e67730")
+                    + Lang.t("k.a215a4cf36"));
             return true;
         }
         String slot = idMapper.slotOfOpenid(openid);
         if (slot != null) {
-            reply.accept("当前群已绑定到配置群号：" + slot + "\n"
-                    + "游戏内的 QQ 转发前缀会显示该群号的群名。");
+            reply.accept(Lang.t("k.4c1c6ddec3") + slot + "\n"
+                    + Lang.t("k.9c00580688"));
             return true;
         }
         // 未绑定：自动占一个空槽位
@@ -491,11 +506,11 @@ public final class CommandSystem {
         slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
         String bound = idMapper.autoBindSlot(openid, slots);
         if (bound == null) {
-            reply.accept("没有可用的空群号槽位。\n"
-                    + "请在 connector.QQ.permissions.group_ids 里加一个群号，再执行 #绑定群。");
+            reply.accept(Lang.t("k.1973f4fae9")
+                    + Lang.t("k.ae9f13faf5"));
             return true;
         }
-        reply.accept("绑定成功：当前群 → 配置群号 " + bound);
+        reply.accept(Lang.t("k.3aca93014f") + bound);
         return true;
     }
 
@@ -508,22 +523,22 @@ public final class CommandSystem {
      */
     private boolean handleBindGroup(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (idMapper == null) {
-            reply.accept("当前连接模式不需要群绑定（真实群号天然对应）。");
+            reply.accept(Lang.t("k.a0af78bc49"));
             return true;
         }
         if (!ctx.isAdmin) {
-            reply.accept("仅管理员可绑定群。");
+            reply.accept(Lang.t("k.3c09f617b9"));
             return true;
         }
         if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isEmpty()) {
-            reply.accept("请在需要绑定的群里发送该命令（绑定对象是当前群）。");
+            reply.accept(Lang.t("k.afd4bafd6e"));
             return true;
         }
         if (args.isEmpty()) {
             java.util.Map<String, String> bindings = idMapper.slotBindings();
-            StringBuilder sb = new StringBuilder("用法：#绑群 <配置里的群号>\n当前绑定：\n");
+            StringBuilder sb = new StringBuilder(Lang.t("k.5476ee1399"));
             if (bindings.isEmpty()) {
-                sb.append("（无）");
+                sb.append(Lang.t("k.60202b79a9"));
             } else {
                 for (java.util.Map.Entry<String, String> e : bindings.entrySet()) {
                     sb.append("· ").append(e.getKey()).append(" ← ").append(e.getValue()).append('\n');
@@ -547,31 +562,31 @@ public final class CommandSystem {
         // 非 openid 值发给官方 → 40011028。没有真实映射就明确拒绝。
         if (openidForSlot == null || openidForSlot.isEmpty()
                 || openidForSlot.equals(ctx.groupId)) {
-            reply.accept("当前群还没有建立官方 openid 映射（群里发一条消息即可建立），"
-                    + "稍后再试。");
+            reply.accept(Lang.t("k.aa63072f24")
+                    + Lang.t("k.c4b0b921a2"));
             return true;
         }
         String bound = idMapper.bindSlotManually(openidForSlot, slot);
         if (bound == null) {
-            reply.accept("绑定失败：槽位 " + slot + " 已被其它群占用（用 #解绑群 先解除，或换一个空槽位）。");
+            reply.accept(Lang.t("k.edae24525c") + slot + Lang.t("k.945f4f18b1"));
             return true;
         }
-        reply.accept("绑定成功：当前群 ← 配置槽位 " + bound);
+        reply.accept(Lang.t("k.5c562d4842") + bound);
         return true;
     }
 
     /** 解除当前群的槽位绑定：{@code #解绑群}。 */
     private boolean handleUnbindGroup(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (idMapper == null) {
-            reply.accept("当前连接模式不需要群绑定（真实群号天然对应）。");
+            reply.accept(Lang.t("k.a0af78bc49"));
             return true;
         }
         if (!ctx.isAdmin) {
-            reply.accept("仅管理员可解除群绑定。");
+            reply.accept(Lang.t("k.b3dd242763"));
             return true;
         }
         if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isEmpty()) {
-            reply.accept("请在需要解绑的群里发送该命令（解绑对象是当前群）。");
+            reply.accept(Lang.t("k.53d67ef159"));
             return true;
         }
         // 同 #绑群：先归一化成 openid（unbindSlot 内部按 openid 匹配）
@@ -583,11 +598,11 @@ public final class CommandSystem {
         }
         if (openidUnbind == null || openidUnbind.isEmpty()
                 || openidUnbind.equals(ctx.groupId)) {
-            reply.accept("当前群没有槽位绑定。");
+            reply.accept(Lang.t("k.4db50f015d"));
             return true;
         }
         boolean ok = idMapper.unbindSlot(openidUnbind);
-        reply.accept(ok ? "已解除当前群的槽位绑定。" : "当前群没有槽位绑定。");
+        reply.accept(ok ? Lang.t("k.1d0d9ad373") : Lang.t("k.4db50f015d"));
         return true;
     }
 
@@ -598,15 +613,15 @@ public final class CommandSystem {
     /** 在线玩家列表。 */
     private boolean handlePlayerList(Context ctx, java.util.function.Consumer<String> reply) {
         if (server == null) {
-            reply.accept("服务器未就绪。");
+            reply.accept(Lang.t("k.e3337854d6"));
             return true;
         }
         java.util.List<String> players = com.kele.serverlink.mc.ServerQuery.onlinePlayers(server);
         if (players.isEmpty()) {
-            reply.accept("当前没有在线玩家。");
+            reply.accept(Lang.t("k.d9f1aa0bf4"));
             return true;
         }
-        reply.accept("在线玩家（" + players.size() + "/" + com.kele.serverlink.mc.ServerQuery.maxPlayers(server) + "）：\n"
+        reply.accept(Lang.t("k.461c213a06") + players.size() + "/" + com.kele.serverlink.mc.ServerQuery.maxPlayers(server) + "）：\n"
                 + String.join("\n", players));
         return true;
     }
@@ -619,37 +634,37 @@ public final class CommandSystem {
      */
     private boolean handleRank(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (playerStats == null) {
-            reply.accept("统计系统未初始化。");
+            reply.accept(Lang.t("k.b7aebd26a9"));
             return true;
         }
         com.kele.serverlink.system.PlayerStats.Field field =
                 com.kele.serverlink.system.PlayerStats.Field.ONLINE;
         String arg = args == null ? "" : args.trim();
-        if (arg.startsWith("发言") || arg.equalsIgnoreCase("msg")) {
+        if (arg.startsWith(Lang.t("k.b4af54456f")) || arg.equalsIgnoreCase("msg")) {
             field = com.kele.serverlink.system.PlayerStats.Field.MESSAGES;
-        } else if (arg.startsWith("死亡") || arg.equalsIgnoreCase("death")) {
+        } else if (arg.startsWith(Lang.t("k.328518dd75")) || arg.equalsIgnoreCase("death")) {
             field = com.kele.serverlink.system.PlayerStats.Field.DEATHS;
-        } else if (arg.startsWith("在线") || arg.equalsIgnoreCase("online")) {
+        } else if (arg.startsWith(Lang.t("k.20a42545b0")) || arg.equalsIgnoreCase("online")) {
             field = com.kele.serverlink.system.PlayerStats.Field.ONLINE;
         } else if (!arg.isEmpty()) {
-            reply.accept("用法：#排行 [在线|发言|死亡]");
+            reply.accept(Lang.t("k.dd78afa505"));
             return true;
         }
         java.util.List<java.util.Map.Entry<String, com.kele.serverlink.system.PlayerStats.Entry>> top =
                 playerStats.top(field, 10);
         if (top.isEmpty()) {
-            reply.accept("还没有统计数据（有人进服/发言后才会记录）。");
+            reply.accept(Lang.t("k.d70331a0a4"));
             return true;
         }
-        StringBuilder sb = new StringBuilder("排行榜 · ").append(field.label())
-                .append("（前 ").append(top.size()).append(" 名）\n");
+        StringBuilder sb = new StringBuilder(Lang.t("k.b634edf3aa")).append(field.label())
+                .append(Lang.t("k.c286465f1c")).append(top.size()).append(Lang.t("k.ea16b0a29d"));
         int i = 1;
         for (java.util.Map.Entry<String, com.kele.serverlink.system.PlayerStats.Entry> e : top) {
             sb.append(i++).append(". ").append(e.getKey()).append("  ");
             switch (field) {
                 case ONLINE -> sb.append(formatDuration(e.getValue().onlineSeconds));
-                case MESSAGES -> sb.append(e.getValue().messages).append(" 条");
-                case DEATHS -> sb.append(e.getValue().deaths).append(" 次");
+                case MESSAGES -> sb.append(e.getValue().messages).append(Lang.t("k.ec192d17dd"));
+                case DEATHS -> sb.append(e.getValue().deaths).append(Lang.t("k.5a3d4e998a"));
             }
             sb.append('\n');
         }
@@ -660,20 +675,20 @@ public final class CommandSystem {
     /** 秒 → 人类可读时长。 */
     private static String formatDuration(long seconds) {
         if (seconds < 60) {
-            return seconds + " 秒";
+            return seconds + Lang.t("k.5e07edd6a0");
         }
         long m = seconds / 60;
         if (m < 60) {
-            return m + " 分钟";
+            return m + Lang.t("k.2afee6f9c9");
         }
         long h = m / 60;
         long rm = m % 60;
         if (h < 24) {
-            return rm == 0 ? (h + " 小时") : (h + " 小时 " + rm + " 分钟");
+            return rm == 0 ? (h + Lang.t("k.0c47c63984")) : (h + Lang.t("k.063b6c48cf") + rm + Lang.t("k.2afee6f9c9"));
         }
         long d = h / 24;
         long rh = h % 24;
-        return rh == 0 ? (d + " 天") : (d + " 天 " + rh + " 小时");
+        return rh == 0 ? (d + Lang.t("k.ca8057c53d")) : (d + Lang.t("k.1a7fa6732d") + rh + Lang.t("k.0c47c63984"));
     }
 
     /**
@@ -684,13 +699,13 @@ public final class CommandSystem {
      * 写盘后按开关所在系统做最小重载。
      */
     private static final java.util.Map<String, String> SWITCHABLE = java.util.Map.of(
-            "关键词", "system.key_words.enable",
-            "违禁词", "system.ban_words.enable",
-            "待办", "system.todo.enable",
-            "投票", "system.vote.enable",
-            "绑定", "system.bound.enable",
-            "广播", "system.announce.enable",
-            "告警", "system.lag_alert.enable");
+            Lang.t("k.66997deae0"), "system.key_words.enable",
+            Lang.t("k.7a042ae535"), "system.ban_words.enable",
+            Lang.t("k.3e1ce1688f"), "system.todo.enable",
+            Lang.t("k.18a0305c3d"), "system.vote.enable",
+            Lang.t("k.5c49f6eec7"), "system.bound.enable",
+            Lang.t("k.41e2559a8c"), "system.announce.enable",
+            Lang.t("k.704a88f348"), "system.lag_alert.enable");
 
     /**
      * 处理「<系统名> 开启/关闭」。
@@ -709,7 +724,7 @@ public final class CommandSystem {
             return null;
         }
         if (!ctx.isAdmin) {
-            return "仅管理员可开关系统。";
+            return Lang.t("k.b21e0912d2");
         }
         config.set(key, wantOn);
         // **不写盘**：MiniYaml.dump 不保留注释，写盘会把用户手写的分段式注释
@@ -719,8 +734,8 @@ public final class CommandSystem {
         if ("投票".equals(sub) && voteSystem != null) {
             voteSystem.reload();
         }
-        return "「" + sub + "」已" + (wantOn ? "开启" : "关闭")
-                + "（仅本次运行生效；要永久生效请改配置里的 enable）";
+        return "「" + sub + Lang.t("k.145e77c98d") + (wantOn ? Lang.t("k.7b63d9858e") : Lang.t("k.4bef1f8b50"))
+                + Lang.t("k.b9a6f3dcab");
     }
 
     /**
@@ -732,12 +747,12 @@ public final class CommandSystem {
      */
     private boolean handleUnbound(Context ctx, java.util.function.Consumer<String> reply) {
         if (server == null) {
-            reply.accept("服务器未就绪。");
+            reply.accept(Lang.t("k.e3337854d6"));
             return true;
         }
         java.util.List<String> online = com.kele.serverlink.mc.ServerQuery.onlinePlayers(server);
         if (online.isEmpty()) {
-            reply.accept("当前没有在线玩家。");
+            reply.accept(Lang.t("k.d9f1aa0bf4"));
             return true;
         }
         java.util.List<String> unbound = new java.util.ArrayList<>();
@@ -750,11 +765,11 @@ public final class CommandSystem {
             }
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("在线 ").append(online.size()).append(" 人：已绑定 ")
-                .append(bound.size()).append("，未绑定 ").append(unbound.size());
+        sb.append(Lang.t("k.4a976b532e")).append(online.size()).append(Lang.t("k.bcba450450"))
+                .append(bound.size()).append(Lang.t("k.d4af617cf7")).append(unbound.size());
         if (!unbound.isEmpty()) {
-            sb.append("\n未绑定：").append(String.join("、", unbound));
-            sb.append("\n提示他们发送 #绑定 <游戏ID>");
+            sb.append(Lang.t("k.09e93f893b")).append(String.join("、", unbound));
+            sb.append(Lang.t("k.87ca2826ab"));
         }
         reply.accept(sb.toString());
         return true;
@@ -763,17 +778,17 @@ public final class CommandSystem {
     /** TPS 查询。 */
     private boolean handleTps(Context ctx, java.util.function.Consumer<String> reply) {
         if (server == null) {
-            reply.accept("服务器未就绪。");
+            reply.accept(Lang.t("k.e3337854d6"));
             return true;
         }
         com.kele.serverlink.mc.ServerQuery.TickStats stats =
                 com.kele.serverlink.mc.ServerQuery.tickStats(server);
         if (stats.samples == 0) {
-            reply.accept("TPS 数据不足（服务器刚启动，请稍后再试）。");
+            reply.accept(Lang.t("k.163a700a18"));
             return true;
         }
         reply.accept(String.format(
-                "服务器状态：%s%nTPS：%.2f / %.0f%n平均每 tick：%.2f ms（目标 %.0f ms）%n样本：%d",
+                Lang.t("k.e1da9b3981"),
                 stats.status(), stats.tps, 20.0, stats.averageMs, stats.targetMs, stats.samples));
         return true;
     }
@@ -800,50 +815,50 @@ public final class CommandSystem {
      */
     private boolean handlePullUpdate(Context ctx, java.util.function.Consumer<String> reply) {
         if (!ctx.isAdmin) {
-            reply.accept("只有管理员能拉取模组文件。");
+            reply.accept(Lang.t("k.a3bd8f2928"));
             return true;
         }
         if (!ctx.isGroup) {
-            reply.accept("这个命令只能在群里用（要把文件发到群）。");
+            reply.accept(Lang.t("k.4f525c7d1e"));
             return true;
         }
         if (gateway == null || !gateway.isConnected()) {
-            reply.accept("QQ 未连接，无法发送。");
+            reply.accept(Lang.t("k.1abd3f87b9"));
             return true;
         }
         com.kele.serverlink.system.UpdateChecker.Asset asset =
                 new com.kele.serverlink.system.UpdateChecker().latestAsset(config);
         if (asset == null) {
-            reply.accept("取不到最新版本（网络问题）。可先用 #检查更新 看详情。");
+            reply.accept(Lang.t("k.a4aabe52da"));
             return true;
         }
-        reply.accept("正在拉取 " + asset.name() + " …");
+        reply.accept(Lang.t("k.da31938f1b") + asset.name() + " …");
         try {
             gateway.sendGroupFile(ctx.groupId, asset.url(), asset.name());
         } catch (UnsupportedOperationException e) {
-            reply.accept("当前连接模式不支持发文件。下载链接：\\n" + asset.url());
+            reply.accept(Lang.t("k.bdfc12a0cb") + asset.url());
         } catch (Exception e) {
-            reply.accept("发文件失败：" + e.getMessage()
-                    + "\\n下载链接：\\n" + asset.url());
+            reply.accept(Lang.t("k.89a4694606") + e.getMessage()
+                    + Lang.t("k.bd27684510") + asset.url());
         }
         return true;
     }
 
     private boolean handleMcdr(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (!ctx.isAdmin) {
-            reply.accept("只有管理员能执行 MCDR 命令。");
+            reply.accept(Lang.t("k.381e9b6fb3"));
             return true;
         }
         if (!config.getBoolean("mcdr.enable", true)) {
-            reply.accept("MCDR 转发未启用（配置 mcdr.enable）。");
+            reply.accept(Lang.t("k.5c02255873"));
             return true;
         }
         if (args == null || args.trim().isEmpty()) {
-            reply.accept("用法：#mcdr <命令>\\n"
-                    + "示例：#mcdr !!MCDR reload\\n"
-                    + "      #mcdr !!qb make 备份\\n"
-                    + "要求：MCDR 的 permission.yml 里把 " 
-                    + config.getString("mcdr.executor_name", "KeleBot") + " 设为 admin");
+            reply.accept(Lang.t("k.60d3f3cf4a")
+                    + Lang.t("k.fe50c4fe8a")
+                    + Lang.t("k.43ea8d83be")
+                    + Lang.t("k.169944091f") 
+                    + config.getString("mcdr.executor_name", "KeleBot") + Lang.t("k.6f080f2f3e"));
             return true;
         }
         String cmd = args.trim();
@@ -858,7 +873,7 @@ public final class CommandSystem {
         String time = java.time.LocalTime.now()
                 .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
         System.out.println("[" + time + "] [Server thread/INFO]: <" + name + "> " + cmd);
-        reply.accept("已转给 MCDR：" + cmd);
+        reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
 
@@ -867,22 +882,22 @@ public final class CommandSystem {
 
     private boolean handleExecute(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (commandExecutor == null) {
-            reply.accept("命令执行器未初始化。");
+            reply.accept(Lang.t("k.5cb674980f"));
             return true;
         }
         if (!ctx.isAdmin) {
-            reply.accept("仅管理员可执行服务器命令。");
+            reply.accept(Lang.t("k.0a218a2ed6"));
             return true;
         }
         if (args.isEmpty()) {
-            reply.accept("用法：#执行 <MC命令>");
+            reply.accept(Lang.t("k.235864fcdb"));
             return true;
         }
         String out = commandExecutor.executeAndCapture(args, 1000);
         if (out.isEmpty()) {
-            reply.accept("命令已执行（无输出）。");
+            reply.accept(Lang.t("k.9f08a58dd0"));
         } else {
-            reply.accept("命令输出：\n" + out);
+            reply.accept(Lang.t("k.5754e54426") + out);
         }
         return true;
     }
@@ -910,46 +925,46 @@ public final class CommandSystem {
     private boolean handleSetGroupName(String args, Context ctx,
                                        java.util.function.Consumer<String> reply) {
         if (!ctx.isGroup) {
-            reply.accept("这个命令只能在群里用。");
+            reply.accept(Lang.t("k.2d9b40dba7"));
             return true;
         }
         if (groupNames == null) {
-            reply.accept("群名存储未初始化。");
+            reply.accept(Lang.t("k.124e5595fa"));
             return true;
         }
         if (!ctx.isAdmin) {
-            reply.accept("只有管理员能改群名。");
+            reply.accept(Lang.t("k.6138c34799"));
             return true;
         }
         String name = args == null ? "" : args.trim();
         if (name.isEmpty()) {
             String cur = groupNames.get(ctx.groupId);
-            reply.accept("当前群名：" + (cur == null ? "(未设置，显示为 QQ)" : cur)
-                    + "\n用法：#设置群名 <名字> ／ #设置群名 清除");
+            reply.accept(Lang.t("k.bec04f6891") + (cur == null ? Lang.t("k.cf6565e87a") : cur)
+                    + Lang.t("k.7fe34f71b4"));
             return true;
         }
         if ("清除".equals(name) || "clear".equalsIgnoreCase(name) || "reset".equalsIgnoreCase(name)) {
             groupNames.set(ctx.groupId, null);
-            reply.accept("已清除群名（游戏内将显示为 QQ）。");
+            reply.accept(Lang.t("k.ea0b7137cc"));
             return true;
         }
         if (name.length() > 32) {
-            reply.accept("群名太长（最多 32 个字符）。");
+            reply.accept(Lang.t("k.f56e472fbd"));
             return true;
         }
         groupNames.set(ctx.groupId, name);
-        reply.accept("群名已设为「" + name + "」，游戏内将显示 [" + name + "]");
+        reply.accept(Lang.t("k.7d94a6661d") + name + Lang.t("k.e1548a2139") + name + "]");
         return true;
     }
 
     private boolean handleBind(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (!config.getBoolean("system.bound.enable", true)) {
-            reply.accept("绑定系统未启用。");
+            reply.accept(Lang.t("k.f85726b24e"));
             return true;
         }
         if (args.isEmpty()) {
-            reply.accept("用法：#" + "绑定 <游戏ID> [基岩]\n"
-                    + "示例：#绑定 Steve");
+            reply.accept(Lang.t("k.168d02b112") + Lang.t("k.005389d522")
+                    + Lang.t("k.118987ffa5"));
             return true;
         }
 
@@ -969,12 +984,12 @@ public final class CommandSystem {
         }
 
         if (parts.length == 0) {
-            reply.accept("用法：#绑定 <游戏ID> [基岩]");
+            reply.accept(Lang.t("k.2039882b04"));
             return true;
         }
         String playerName = parts[0];
         boolean isBedrock = parts.length > 1
-                && (parts[1].equalsIgnoreCase("基岩") || parts[1].equalsIgnoreCase("bedrock")
+                && (parts[1].equalsIgnoreCase(Lang.t("k.91abf18489")) || parts[1].equalsIgnoreCase("bedrock")
                 || parts[1].equalsIgnoreCase("be"));
 
         // 玩家名格式校验（可配置正则）
@@ -982,7 +997,7 @@ public final class CommandSystem {
         if (!pattern.isEmpty()) {
             try {
                 if (!playerName.matches(pattern)) {
-                    reply.accept("游戏ID不符合要求的格式。");
+                    reply.accept(Lang.t("k.f9a16f024a"));
                     return true;
                 }
             } catch (Exception e) {
@@ -994,7 +1009,7 @@ public final class CommandSystem {
         // 玩家名已被其他账号绑定 → 拒绝（旧插件 is_name_bound_by_other_user
         // 等价检查；同一账号重复绑同名是幂等操作，放行）
         if (boundSystem.isNameBoundByOther(playerName, PLATFORM_QQ, targetUser)) {
-            reply.accept("游戏ID「" + playerName + "」已被其他账号绑定。");
+            reply.accept(Lang.t("k.bb757d94ba") + playerName + Lang.t("k.37f7518657"));
             return true;
         }
 
@@ -1009,14 +1024,14 @@ public final class CommandSystem {
             }
             int limit = isBedrock ? maxBedrock : maxJava;
             if (limit > 0 && count >= limit) {
-                reply.accept("绑定数量已达上限（" + limit + " 个）。");
+                reply.accept(Lang.t("k.877ffb636e") + limit + Lang.t("k.f679464d28"));
                 return true;
             }
         }
 
         BoundSystem.Player player = boundSystem.bind(PLATFORM_QQ, targetUser, playerName, isBedrock);
         if (player == null) {
-            reply.accept("绑定失败。");
+            reply.accept(Lang.t("k.a3cdc0e629"));
             return true;
         }
 
@@ -1024,12 +1039,12 @@ public final class CommandSystem {
         boolean whitelistOk = addToWhitelist(playerName);
 
         StringBuilder sb = new StringBuilder();
-        sb.append("绑定成功：").append(playerName);
+        sb.append(Lang.t("k.2348e431d6")).append(playerName);
         if (!targetUser.equals(ctx.userId)) {
-            sb.append("（账号 ").append(targetUser).append("）");
+            sb.append(Lang.t("k.402e9879ea")).append(targetUser).append("）");
         }
         if (!whitelistOk && config.getBoolean("system.bound.whitelist_add_with_bound", false)) {
-            sb.append("\n注意：自动加入白名单失败（见服务器日志）。");
+            sb.append(Lang.t("k.ea53b5786a"));
         }
         reply.accept(sb.toString());
         return true;
@@ -1047,7 +1062,7 @@ public final class CommandSystem {
      */
     private boolean handleUnbind(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (!config.getBoolean("system.bound.enable", true)) {
-            reply.accept("绑定系统未启用。");
+            reply.accept(Lang.t("k.f85726b24e"));
             return true;
         }
         String rest = args.trim();
@@ -1076,7 +1091,7 @@ public final class CommandSystem {
         }
         boolean ok = boundSystem.unbind(PLATFORM_QQ, targetAccount, playerName);
         if (!ok) {
-            reply.accept("未找到绑定关系。");
+            reply.accept(Lang.t("k.01fe6205fa"));
             return true;
         }
 
@@ -1096,9 +1111,9 @@ public final class CommandSystem {
         }
 
         if (!targetAccount.equals(ctx.userId)) {
-            reply.accept("已解绑账号 " + targetAccount + " 的全部绑定。");
+            reply.accept(Lang.t("k.8bc348b7d7") + targetAccount + Lang.t("k.06484000a9"));
         } else {
-            reply.accept("解绑成功。");
+            reply.accept(Lang.t("k.f1142a51c5"));
         }
         return true;
     }
@@ -1107,15 +1122,15 @@ public final class CommandSystem {
     private boolean handleList(Context ctx, java.util.function.Consumer<String> reply) {
         BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
         if (player == null) {
-            reply.accept("你还没有绑定任何游戏ID。\n用法：#绑定 <游戏ID>");
+            reply.accept(Lang.t("k.fd4bc6595b"));
             return true;
         }
-        StringBuilder sb = new StringBuilder("你的绑定：\n");
+        StringBuilder sb = new StringBuilder(Lang.t("k.9031d5a341"));
         for (String n : player.javaName) {
             sb.append("· ").append(n).append("（Java）\n");
         }
         for (String n : player.bedrockName) {
-            sb.append("· ").append(n).append("（基岩）\n");
+            sb.append("· ").append(n).append(Lang.t("k.346db5d647"));
         }
         reply.accept(sb.toString().trim());
         return true;
@@ -1125,14 +1140,14 @@ public final class CommandSystem {
     private boolean handleWhoAmI(Context ctx, java.util.function.Consumer<String> reply) {
         BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
         StringBuilder sb = new StringBuilder();
-        sb.append("你的 QQ 标识：").append(ctx.userId);
+        sb.append(Lang.t("k.59bd3b6ed5")).append(ctx.userId);
         if (ctx.isGroup) {
-            sb.append("\n当前群：").append(ctx.groupId);
+            sb.append(Lang.t("k.339eddcc05")).append(ctx.groupId);
         }
         if (player != null) {
-            sb.append("\n已绑定：").append(player.displayName());
+            sb.append(Lang.t("k.11063068d8")).append(player.displayName());
         } else {
-            sb.append("\n未绑定任何游戏ID");
+            sb.append(Lang.t("k.ed3ca67c09"));
         }
         reply.accept(sb.toString());
         return true;
@@ -1146,32 +1161,32 @@ public final class CommandSystem {
      */
     private String connectionLabel() {
         if (gateway == null) {
-            return "未启动";
+            return Lang.t("k.032227c8c6");
         }
         String type = config.getString("connector.QQ.connection.type", "onebot");
         if ("ws".equalsIgnoreCase(type)) {
-            return "ws 直连（官方语义）";
+            return Lang.t("k.ab9e77e504");
         }
         String sub = config.getString("connector.QQ.connection.onebot.mode", "external");
         if ("embedded".equalsIgnoreCase(sub) || "builtin".equalsIgnoreCase(sub)) {
-            return "onebot（内置官方转接器）";
+            return Lang.t("k.dda50505e7");
         }
-        return "onebot（外部服务端）";
+        return Lang.t("k.06f4235264");
     }
 
     /** 状态。 */
     private boolean handleStatus(Context ctx, java.util.function.Consumer<String> reply) {
-        StringBuilder sb = new StringBuilder("kele's ServerLink 状态\n");
-        sb.append("· 连接方式：").append(connectionLabel());
-        sb.append("\n· 连接状态：")
-                .append(gateway != null && gateway.isConnected() ? "已连接 ✅" : "未连接 ❌");
+        StringBuilder sb = new StringBuilder(Lang.t("k.d104f1fa01"));
+        sb.append(Lang.t("k.47783d38a2")).append(connectionLabel());
+        sb.append(Lang.t("k.21af560243"))
+                .append(gateway != null && gateway.isConnected() ? Lang.t("k.899a74a00a") : Lang.t("k.d6c70f2f91"));
         if (gateway != null) {
             String selfId = gateway.getSelfId();
             if (!selfId.isEmpty()) {
-                sb.append("\n· 机器人标识：").append(selfId);
+                sb.append(Lang.t("k.369328444b")).append(selfId);
             }
         }
-        sb.append("\n· 绑定玩家数：").append(boundSystem.size());
+        sb.append(Lang.t("k.88cf949964")).append(boundSystem.size());
         // TPS / 卡顿告警诊断：用户反馈「TPS 警告不生效」时靠这一段定位
         if (announcer != null) {
             try {
@@ -1183,22 +1198,22 @@ public final class CommandSystem {
         if (sentOkSupplier != null) {
             long okCount = sentOkSupplier.getAsLong();
             long failCount = sentFailSupplier == null ? 0 : sentFailSupplier.getAsLong();
-            sb.append("\n· 出站发送：成功 ").append(okCount)
-                    .append(" / 失败 ").append(failCount);
+            sb.append(Lang.t("k.af0d030564")).append(okCount)
+                    .append(Lang.t("k.6efa6f6d2e")).append(failCount);
             if (failCount > 0) {
-                sb.append("（失败详情见日志 [发送] 行）");
+                sb.append(Lang.t("k.6fd8a75603"));
             }
         }
         // 接收侧统计：QQ→MC 方向是否有消息在注入前就丢了
         com.kele.serverlink.mc.ChatInjector.Stats inj =
                 com.kele.serverlink.mc.ChatInjector.getStats();
         if (inj.totalMessages > 0) {
-            sb.append("\n· QQ→MC：收到 ").append(inj.totalMessages)
-                    .append(" 条，累计投递 ").append(inj.totalDelivered).append(" 人次");
+            sb.append(Lang.t("k.63632d7f48")).append(inj.totalMessages)
+                    .append(Lang.t("k.089dbc4d95")).append(inj.totalDelivered).append(Lang.t("k.ce7b402060"));
         }
         // MC 侧内存直读（免 RCON）—— 与 #玩家列表/#TPS 同源
         if (server != null) {
-            sb.append("\n· 在线玩家：").append(com.kele.serverlink.mc.ServerQuery.onlineCount(server))
+            sb.append(Lang.t("k.cb7462b0f0")).append(com.kele.serverlink.mc.ServerQuery.onlineCount(server))
                     .append('/').append(com.kele.serverlink.mc.ServerQuery.maxPlayers(server));
             com.kele.serverlink.mc.ServerQuery.TickStats stats =
                     com.kele.serverlink.mc.ServerQuery.tickStats(server);
@@ -1209,14 +1224,14 @@ public final class CommandSystem {
         }
         // 违禁词 / 关键词 / 待办 条目数
         if (banWordSystem != null) {
-            sb.append("\n· 违禁词：").append(banWordSystem.all().size()).append(" 个");
+            sb.append(Lang.t("k.7fc43d9ccb")).append(banWordSystem.all().size()).append(Lang.t("k.cfdf7b4791"));
         }
         if (keyWordSystem != null) {
-            sb.append("\n· 关键词：").append(keyWordSystem.all().size()).append(" 个");
+            sb.append(Lang.t("k.3d7b9ead3b")).append(keyWordSystem.all().size()).append(Lang.t("k.cfdf7b4791"));
         }
         if (todoSystem != null) {
-            sb.append("\n· 待办：").append(todoSystem.pendingCount())
-                    .append(" 条未完成");
+            sb.append(Lang.t("k.416bd4b66e")).append(todoSystem.pendingCount())
+                    .append(Lang.t("k.d75094e49a"));
         }
         reply.accept(sb.toString());
         return true;
@@ -1234,42 +1249,42 @@ public final class CommandSystem {
      */
     private boolean handleBanWord(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (banWordSystem == null) {
-            reply.accept("违禁词系统未初始化。");
+            reply.accept(Lang.t("k.87e16df0c6"));
             return true;
         }
         String[] parts = args.split("\\s+", 2);
-        String action = parts.length == 0 ? "列表" : parts[0];
+        String action = parts.length == 0 ? Lang.t("k.f0f485438c") : parts[0];
         String rest = parts.length > 1 ? parts[1].trim() : "";
         switch (action) {
             case "添加":
             case "add": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#违禁词 添加 <违禁词> [理由]");
+                    reply.accept(Lang.t("k.9fcf278a48"));
                     return true;
                 }
                 String[] w = rest.split("\\s+", 2);
                 banWordSystem.add(w[0], w.length > 1 ? w[1] : "");
-                reply.accept("已添加违禁词「" + w[0] + "」");
+                reply.accept(Lang.t("k.1e95207172") + w[0] + "」");
                 return true;
             }
             case "删除":
             case "remove": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#违禁词 删除 <违禁词>");
+                    reply.accept(Lang.t("k.6fd0587bb2"));
                     return true;
                 }
                 boolean ok = banWordSystem.remove(rest.split("\\s+")[0]);
-                reply.accept(ok ? "已删除违禁词「" + rest + "」" : "未找到该违禁词。");
+                reply.accept(ok ? Lang.t("k.98ea992b49") + rest + "」" : Lang.t("k.f51c292cdf"));
                 return true;
             }
             case "列表":
             case "list": {
                 java.util.Map<String, String> all = banWordSystem.all();
                 if (all.isEmpty()) {
-                    reply.accept("暂无违禁词。");
+                    reply.accept(Lang.t("k.7eb51b3af9"));
                     return true;
                 }
-                StringBuilder sb = new StringBuilder("违禁词列表：\n");
+                StringBuilder sb = new StringBuilder(Lang.t("k.6b5d182855"));
                 for (java.util.Map.Entry<String, String> e : all.entrySet()) {
                     sb.append("· ").append(e.getKey());
                     if (e.getValue() != null && !e.getValue().isEmpty()) {
@@ -1281,7 +1296,7 @@ public final class CommandSystem {
                 return true;
             }
             default:
-                reply.accept("用法：#违禁词 添加|删除|列表 ...");
+                reply.accept(Lang.t("k.3b521801d8"));
                 return true;
         }
     }
@@ -1294,46 +1309,46 @@ public final class CommandSystem {
      */
     private boolean handleKeyWord(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (keyWordSystem == null) {
-            reply.accept("关键词系统未初始化。");
+            reply.accept(Lang.t("k.de38009d56"));
             return true;
         }
         String[] parts = args.split("\\s+", 2);
-        String action = parts.length == 0 ? "列表" : parts[0];
+        String action = parts.length == 0 ? Lang.t("k.f0f485438c") : parts[0];
         String rest = parts.length > 1 ? parts[1].trim() : "";
         switch (action) {
             case "添加":
             case "add": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#关键词 添加 <关键词> <回复内容>");
+                    reply.accept(Lang.t("k.b62e1223f6"));
                     return true;
                 }
                 String[] w = rest.split("\\s+", 2);
                 if (w.length < 2) {
-                    reply.accept("用法：#关键词 添加 <关键词> <回复内容>");
+                    reply.accept(Lang.t("k.b62e1223f6"));
                     return true;
                 }
                 keyWordSystem.add(w[0], w[1]);
-                reply.accept("已添加关键词「" + w[0] + "」");
+                reply.accept(Lang.t("k.ef4b480a73") + w[0] + "」");
                 return true;
             }
             case "删除":
             case "remove": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#关键词 删除 <关键词>");
+                    reply.accept(Lang.t("k.2f0467685f"));
                     return true;
                 }
                 boolean ok = keyWordSystem.remove(rest.split("\\s+")[0]);
-                reply.accept(ok ? "已删除关键词「" + rest + "」" : "未找到该关键词。");
+                reply.accept(ok ? Lang.t("k.9fb326616c") + rest + "」" : Lang.t("k.9e00efed3a"));
                 return true;
             }
             case "列表":
             case "list": {
                 java.util.Map<String, String> all = keyWordSystem.all();
                 if (all.isEmpty()) {
-                    reply.accept("暂无关键词。");
+                    reply.accept(Lang.t("k.db59822ed1"));
                     return true;
                 }
-                StringBuilder sb = new StringBuilder("关键词列表：\n");
+                StringBuilder sb = new StringBuilder(Lang.t("k.9f7bdbf85a"));
                 for (java.util.Map.Entry<String, String> e : all.entrySet()) {
                     sb.append("· ").append(e.getKey()).append('\n');
                 }
@@ -1341,7 +1356,7 @@ public final class CommandSystem {
                 return true;
             }
             default:
-                reply.accept("用法：#关键词 添加|删除|列表 ...");
+                reply.accept(Lang.t("k.5a7bc5742b"));
                 return true;
         }
     }
@@ -1354,63 +1369,63 @@ public final class CommandSystem {
      */
     private boolean handleTodo(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (todoSystem == null) {
-            reply.accept("待办系统未初始化。");
+            reply.accept(Lang.t("k.b71f56c06a"));
             return true;
         }
         String[] parts = args.split("\\s+", 2);
-        String action = parts.length == 0 ? "列表" : parts[0];
+        String action = parts.length == 0 ? Lang.t("k.f0f485438c") : parts[0];
         String rest = parts.length > 1 ? parts[1].trim() : "";
         switch (action) {
             case "添加":
             case "add": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#待办 添加 <待办内容>");
+                    reply.accept(Lang.t("k.b3052235f3"));
                     return true;
                 }
                 String id = todoSystem.add(ctx.userId, rest);
-                reply.accept("已添加待办 #" + id + "：" + rest);
+                reply.accept(Lang.t("k.980e7389de") + id + "：" + rest);
                 return true;
             }
             case "完成":
             case "done": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#待办 完成 <id>");
+                    reply.accept(Lang.t("k.15406f6981"));
                     return true;
                 }
                 boolean ok = todoSystem.setDone(rest.split("\\s+")[0], true);
-                reply.accept(ok ? "待办 #" + rest + " 已完成。" : "未找到该待办。");
+                reply.accept(ok ? Lang.t("k.64aae64944") + rest + Lang.t("k.d064c961a1") : Lang.t("k.4b894dcf46"));
                 return true;
             }
             case "删除":
             case "remove": {
                 if (rest.isEmpty()) {
-                    reply.accept("用法：#待办 删除 <id>");
+                    reply.accept(Lang.t("k.c45cda06c9"));
                     return true;
                 }
                 boolean ok = todoSystem.remove(rest.split("\\s+")[0]);
-                reply.accept(ok ? "已删除待办 #" + rest + "。" : "未找到该待办。");
+                reply.accept(ok ? Lang.t("k.b6d2f04d08") + rest + "。" : Lang.t("k.4b894dcf46"));
                 return true;
             }
             case "列表":
             case "list": {
                 java.util.List<com.kele.serverlink.system.TodoSystem.Todo> list = todoSystem.list();
                 if (list.isEmpty()) {
-                    reply.accept("暂无待办。");
+                    reply.accept(Lang.t("k.7a77b5fdac"));
                     return true;
                 }
-                StringBuilder sb = new StringBuilder("待办列表：\n");
+                StringBuilder sb = new StringBuilder(Lang.t("k.600f59a0fb"));
                 for (java.util.Map.Entry<String, com.kele.serverlink.system.TodoSystem.Todo> e
                         : todoSystem.entrySet().entrySet()) {
                     com.kele.serverlink.system.TodoSystem.Todo t = e.getValue();
                     sb.append("#").append(e.getKey());
-                    sb.append(t.done ? " [已完成] " : " [进行中] ");
+                    sb.append(t.done ? Lang.t("k.6ad8a6fb84") : Lang.t("k.7f1b661a6a"));
                     sb.append(t.text).append('\n');
                 }
                 reply.accept(sb.toString().trim());
                 return true;
             }
             default:
-                reply.accept("用法：#待办 添加|完成|删除|列表 ...");
+                reply.accept(Lang.t("k.1fd3aca642"));
                 return true;
         }
     }
@@ -1428,17 +1443,17 @@ public final class CommandSystem {
      */
     private boolean handleReload(Context ctx, java.util.function.Consumer<String> reply) {
         if (!ctx.isAdmin) {
-            reply.accept("仅管理员可重载配置。");
+            reply.accept(Lang.t("k.472ac86abf"));
             return true;
         }
         if (reloadRunnable == null) {
-            reply.accept("重载功能未初始化。");
+            reply.accept(Lang.t("k.e40ab69998"));
             return true;
         }
         try {
             reloadRunnable.run();
         } catch (Exception e) {
-            reply.accept("重载失败：" + e.getMessage());
+            reply.accept(Lang.t("k.fb4802481b") + e.getMessage());
             return true;
         }
 
@@ -1447,31 +1462,31 @@ public final class CommandSystem {
         String type = config.getString("connector.QQ.connection.type", "onebot");
         if ("ws".equals(type)) {
             if (config.getString("connector.QQ.connection.official.appid", "").isEmpty()) {
-                problems.add("ws 模式缺少 connector.QQ.connection.official.appid");
+                problems.add(Lang.t("k.6e4edba662"));
             }
             if (config.getString("connector.QQ.connection.official.secret", "").isEmpty()) {
-                problems.add("ws 模式缺少 connector.QQ.connection.official.secret");
+                problems.add(Lang.t("k.506630dc7c"));
             }
         } else {
             String host = config.getString("connector.QQ.connection.host", "");
             if (host.isEmpty()) {
-                problems.add("onebot 模式缺少 connector.QQ.connection.host");
+                problems.add(Lang.t("k.059a4a925d"));
             }
         }
         java.util.List<String> admins = config.getIdList("connector.QQ.permissions.admin_ids");
         if (admins.isEmpty()) {
-            problems.add("未配置管理员（connector.QQ.permissions.admin_ids），管理命令不可用");
+            problems.add(Lang.t("k.b52e278b03"));
         }
         int mml = config.getInt("connector.QQ.max_message_length", 2000);
         if (mml <= 0) {
-            problems.add("max_message_length=" + mml + " ≤ 0，会导致分片死循环（已回退默认 2000）");
+            problems.add("max_message_length=" + mml + Lang.t("k.35c28db6ec"));
         }
 
-        StringBuilder sb = new StringBuilder("配置已重载。\n");
+        StringBuilder sb = new StringBuilder(Lang.t("k.9a9717e6e1"));
         if (problems.isEmpty()) {
-            sb.append("校验通过 ✅");
+            sb.append(Lang.t("k.c8fbddade4"));
         } else {
-            sb.append("发现 ").append(problems.size()).append(" 个问题：\n");
+            sb.append(Lang.t("k.2fb9c2729a")).append(problems.size()).append(Lang.t("k.3d82c8249e"));
             for (String p : problems) {
                 sb.append("· ").append(p).append('\n');
             }
@@ -1594,7 +1609,14 @@ public final class CommandSystem {
             return true;
         }
         setGroupLanguage(ctx.groupId, code);
-        reply.accept(com.kele.serverlink.util.Lang.t("cmd.lang.switched", code));
+        // **用新语言回复**：切换前 ThreadLocal 里还是旧语言，直接 t() 会
+        // 用旧语言生成提示（真机踩过：切成英文却回「语言已切换为：en_us」）。
+        com.kele.serverlink.util.Lang.setContextLanguage(code);
+        try {
+            reply.accept(com.kele.serverlink.util.Lang.t("cmd.lang.switched", code));
+        } finally {
+            com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.groupId));
+        }
         return true;
     }
 
@@ -1617,46 +1639,46 @@ public final class CommandSystem {
         String p = getPrefix();
         com.kele.serverlink.util.Lang L = null;   // 占位，避免误用
         StringBuilder sb = new StringBuilder();
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.title")).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.title")).append('\n');
         sb.append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.section.bind")).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.bind", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.unbind", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.bindlist", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.whoami", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.section.bind")).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.bind", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.unbind", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.bindlist", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.whoami", p)).append('\n');
         sb.append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.section.server")).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.online", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.tps", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.section.server")).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.online", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.tps", p)).append('\n');
         sb.append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.section.group")).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.todo", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.vote", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.rank", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.unbound", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.active", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.section.group")).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.todo", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.vote", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.rank", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.unbound", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.active", p)).append('\n');
         sb.append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.section.admin")).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.bindgroup", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.bindgroupid", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.unbindgroup", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.banword", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.keyword", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.exec", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.section.admin")).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.bindgroup", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.bindgroupid", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.unbindgroup", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.banword", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.keyword", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.exec", p)).append('\n');
         sb.append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.section.other")).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.status", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.configcheck", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.startup", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.broadcast", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.language", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.switch", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.reload", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.klsl", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.groupname", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.pull", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.mcdr", p)).append('\n');
-        sb.append(com.kele.serverlink.util.Lang.t(lang, "help.help", p));
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.section.other")).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.status", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.configcheck", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.startup", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.broadcast", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.language", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.switch", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.reload", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.klsl", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.groupname", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.pull", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.mcdr", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.help", p));
         return sb.toString();
     }
 
@@ -1670,7 +1692,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.2";
+    public static final String VERSION = "1.0.2langs";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
@@ -1682,26 +1704,26 @@ public final class CommandSystem {
         return String.join("\n",
                 "kele's ServerLink v" + VERSION,
                 "",
-                "· 仓库：" + REPO_URL,
+                Lang.t("k.d0dcac694b") + REPO_URL,
                 "· Modrinth：" + MODRINTH_URL,
-                "· 问题反馈：" + ISSUES_URL,
+                Lang.t("k.d13c354d2b") + ISSUES_URL,
                 "",
-                "· 许可证：CC BY-NC-ND 4.0（源码公开，禁止二创与商用）",
+                Lang.t("k.c5dba238df"),
                 "",
-                "「免责声明」",
-                "本模组源码公开，按「现状」提供，不附带任何担保。",
-                "· 允许原样分享（整合包、服务器包）",
-                "· 禁止二次创作 / 修改后再发布",
-                "· 禁止商业使用",
-                "使用本模组即表示你理解并自行承担以下风险：",
-                "· QQ 与游戏聊天互通意味着 QQ 侧内容会出现在服务器内，",
-                "  请自行管理群成员与权限；",
-                "· 本模组可远程执行游戏命令（有高危命令黑名单，但无法穷举），",
-                "  误用/滥用造成的后果由使用者承担；",
-                "· 绑定关系、白名单变更会写入服务器配置目录，请自行备份；",
-                "· 第三方接入端（OneBot 服务端 / QQ 官方平台）的可用性与",
-                "  数据政策不受本模组控制。",
+                Lang.t("k.39f6675b08"),
+                Lang.t("k.5592a66efd"),
+                Lang.t("k.792cb8652e"),
+                Lang.t("k.60187f123b"),
+                Lang.t("k.2fff82b890"),
+                Lang.t("k.06ef2954f3"),
+                Lang.t("k.b9fac3df71"),
+                Lang.t("k.2c5df84630"),
+                Lang.t("k.4c4af23a18"),
+                Lang.t("k.3e3b2a7a92"),
+                Lang.t("k.5d45d26b50"),
+                Lang.t("k.f0a5d7194e"),
+                Lang.t("k.36b011b698"),
                 "",
-                "与 Minecraft、Mojang、腾讯 QQ 均无隶属关系。");
+                Lang.t("k.63cb7d074b"));
     }
 }

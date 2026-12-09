@@ -1,5 +1,6 @@
 package com.kele.serverlink.mc;
 
+import com.kele.serverlink.util.Lang;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -136,9 +137,9 @@ public final class ServerQuery {
         /** 状态文字。 */
         public String status() {
             if (samples == 0) {
-                return "数据不足";
+                return Lang.t("k.177b261f10");
             }
-            return isLagging() ? "卡顿" : "正常";
+            return isLagging() ? Lang.t("k.f47ddfd6e8") : Lang.t("k.05ff85828f");
         }
     }
 }

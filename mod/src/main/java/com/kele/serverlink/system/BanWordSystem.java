@@ -1,5 +1,7 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -101,11 +103,11 @@ public final class BanWordSystem extends JsonStore {
         String word = hit[0];
         String reason = hit[1];
         StringBuilder sb = new StringBuilder();
-        sb.append("消息包含违禁词「").append(word).append("」");
+        sb.append(Lang.t("k.5ed08b74aa")).append(word).append("」");
         if (!reason.isEmpty()) {
-            sb.append("，原因：").append(reason);
+            sb.append(Lang.t("k.a6a3112f5e")).append(reason);
         }
-        sb.append("，已拦截");
+        sb.append(Lang.t("k.ba24099b67"));
         return sb.toString();
     }
 

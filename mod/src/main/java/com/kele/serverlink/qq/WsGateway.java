@@ -1,5 +1,7 @@
 package com.kele.serverlink.qq;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.onebot.Segment;
 import com.kele.serverlink.ws.QQOfficialAPIError;
 import com.kele.serverlink.ws.QQOfficialClient;
@@ -99,9 +101,9 @@ public final class WsGateway implements QQGateway {
         try {
             api.sendGroupMessage(openid, content, null, null);
         } catch (QQOfficialAPIError e) {
-            throw new QQGatewayException("发送群消息失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.7c7d5f6439") + e.getMessage(), e);
         } catch (Exception e) {
-            throw new QQGatewayException("发送群消息失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.7c7d5f6439") + e.getMessage(), e);
         }
     }
 
@@ -122,8 +124,8 @@ public final class WsGateway implements QQGateway {
                 last = e;
             }
         }
-        throw new QQGatewayException("发送群文件失败: "
-                + (last == null ? "没有可用地址" : last.getMessage()), last);
+        throw new QQGatewayException(Lang.t("k.3c3ffa6d4d")
+                + (last == null ? Lang.t("k.3f93660270") : last.getMessage()), last);
     }
 
     @Override
@@ -135,9 +137,9 @@ public final class WsGateway implements QQGateway {
         try {
             api.sendUserMessage(openid, content, null, null);
         } catch (QQOfficialAPIError e) {
-            throw new QQGatewayException("发送私聊消息失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.6082966350") + e.getMessage(), e);
         } catch (Exception e) {
-            throw new QQGatewayException("发送私聊消息失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.6082966350") + e.getMessage(), e);
         }
     }
 
@@ -172,19 +174,19 @@ public final class WsGateway implements QQGateway {
                     sb.append(s.getText());
                     break;
                 case "at":
-                    sb.append("@").append(s.getTarget().isEmpty() ? "全体成员" : s.getTarget());
+                    sb.append("@").append(s.getTarget().isEmpty() ? Lang.t("k.dbfe283c72") : s.getTarget());
                     break;
                 case "image":
-                    sb.append("[图片]");
+                    sb.append(Lang.t("k.6bdfbe1875"));
                     break;
                 case "face":
-                    sb.append("[表情]");
+                    sb.append(Lang.t("k.131b8afd66"));
                     break;
                 case "record":
-                    sb.append("[语音]");
+                    sb.append(Lang.t("k.47d49e0cf2"));
                     break;
                 case "video":
-                    sb.append("[视频]");
+                    sb.append(Lang.t("k.78c6099829"));
                     break;
                 case "reply":
                     break;

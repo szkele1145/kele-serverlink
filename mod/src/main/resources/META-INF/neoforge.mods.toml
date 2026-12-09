@@ -4,7 +4,7 @@ license = "CC-BY-NC-ND-4.0"
 
 [[mods]]
 modId = "keleserverlink"
-version = "1.0.2"
+version = "1.0.2langs"
 displayName = "kele's ServerLink - QQ ⇄ Minecraft 双向互通"
 description = '''
 QQ 与 Minecraft 服务器的双向互通（单个 mod，不依赖任何服务端插件框架）。

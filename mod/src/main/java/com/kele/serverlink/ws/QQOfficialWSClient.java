@@ -1,5 +1,7 @@
 package com.kele.serverlink.ws;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -566,7 +568,7 @@ public final class QQOfficialWSClient {
             String botId = user.has("id") && !user.get("id").isJsonNull()
                     ? user.get("id").getAsString() : "?";
             LOGGER.info("[QQ官方] 鉴权成功（READY），bot 开放平台 ID: {}；"
-                    + "等待群/单聊事件（在群里 @机器人 发消息即可触发绑定）", botId);
+                    + Lang.t("k.688dd54d84"), botId);
             if (readyListener != null) {
                 readyListener.onReady(payload);
             }
@@ -605,7 +607,7 @@ public final class QQOfficialWSClient {
         if (QQProtocol.isClearSessionCode(statusCode)) {
             clearSession();
             LOGGER.warn("[QQ官方] 关闭码 {}：会话已失效，"
-                    + "已清除 session_id/seq，下次连接将重新 Identify", statusCode);
+                    + Lang.t("k.7baaea00e6"), statusCode);
         }
 
         // ② 已下架 / 已封禁：官方明确「不可以连接」→ 停止重连，避免刷屏
@@ -613,8 +615,8 @@ public final class QQOfficialWSClient {
             LOGGER.error("[QQ官方] 连接被拒(code={} reason={})：{} 已停止重连。",
                     statusCode, reason,
                     statusCode == 4914
-                            ? "机器人已下架（只允许连接沙箱环境），请检查当前连接环境。"
-                            : "机器人已被封禁，请联系官方申请解封后再连接。");
+                            ? Lang.t("k.12026d606a")
+                            : Lang.t("k.2c525204be"));
             stopping.set(true);
             return;
         }
@@ -622,16 +624,16 @@ public final class QQOfficialWSClient {
         if (statusCode == 4014) {
             // disallowed intents：机器人未开通对应能力，重连必然再被拒
             LOGGER.error("[QQ官方] 连接被拒(4014 disallowed intents)：机器人未开通所订阅的消息能力。\n"
-                    + "  解决：q.qq.com → 机器人管理 → 开发/权限管理 → 申请并审核通过\n"
-                    + "  「QQ群」与「QQ单聊」能力；审核通过前可把配置里未开通的\n"
-                    + "  intents 关掉（connector.QQ.connection.official.intents\n"
-                    + "  下 group_at_messages / c2c_messages 设为 false）。\n"
-                    + "  60 秒后重试（等待你开通权限/修改配置）");
+                    + Lang.t("k.35f0b2a604")
+                    + Lang.t("k.46658baed1")
+                    + Lang.t("k.a10f9950b3")
+                    + Lang.t("k.9b7b3a08ea")
+                    + Lang.t("k.efb4d94aed"));
         } else if (QQProtocol.isAuthCloseCode(statusCode)) {
             // 鉴权/参数类错误：token 无效或 shard/version/intent 不合法
             LOGGER.error("[QQ官方] 鉴权/参数失败(code={} reason={})："
-                    + "请检查 appid/secret 是否正确、token 是否过期、"
-                    + "shard/intent 配置是否合法。停止重连。", statusCode, reason);
+                    + Lang.t("k.09337e6799")
+                    + Lang.t("k.9065bf3f66"), statusCode, reason);
             stopping.set(true);
         } else {
             LOGGER.info("[QQ官方] WebSocket 关闭 (code={} reason={})", statusCode, reason);

@@ -1,5 +1,7 @@
 package com.kele.serverlink.qq;
 
+import com.kele.serverlink.util.Lang;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -48,7 +50,7 @@ public final class OneBotGateway implements QQGateway {
             JsonObject resp = client.sendGroupMessage(groupId, segments);
             checkResponse(resp, "send_group_msg");
         } catch (Exception e) {
-            throw new QQGatewayException("发送群消息失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.2eeea9eb1d") + e.getMessage(), e);
         }
     }
 
@@ -61,7 +63,7 @@ public final class OneBotGateway implements QQGateway {
         } catch (UnsupportedOperationException e) {
             throw e;
         } catch (Exception e) {
-            throw new QQGatewayException("发送群文件失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.6f7c9a8b91") + e.getMessage(), e);
         }
     }
 
@@ -71,7 +73,7 @@ public final class OneBotGateway implements QQGateway {
             JsonObject resp = client.sendPrivateMessage(userId, segments);
             checkResponse(resp, "send_private_msg");
         } catch (Exception e) {
-            throw new QQGatewayException("发送私聊消息失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.044cc22c59") + e.getMessage(), e);
         }
     }
 
@@ -94,7 +96,7 @@ public final class OneBotGateway implements QQGateway {
                 }
             }
         } catch (Exception e) {
-            throw new QQGatewayException("获取群成员列表失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.958c3c12ad") + e.getMessage(), e);
         }
         return out;
     }
@@ -106,7 +108,7 @@ public final class OneBotGateway implements QQGateway {
             checkResponse(resp, "set_group_card");
             return true;
         } catch (Exception e) {
-            throw new QQGatewayException("修改群名片失败: " + e.getMessage(), e);
+            throw new QQGatewayException(Lang.t("k.34b2b912ee") + e.getMessage(), e);
         }
     }
 
@@ -142,7 +144,7 @@ public final class OneBotGateway implements QQGateway {
      */
     private static void checkResponse(JsonObject resp, String action) {
         if (resp == null) {
-            throw new QQGatewayException(action + " 无响应");
+            throw new QQGatewayException(action + Lang.t("k.f6cc738c4d"));
         }
         String status = resp.has("status") && !resp.get("status").isJsonNull()
                 ? resp.get("status").getAsString() : "";
@@ -169,6 +171,6 @@ public final class OneBotGateway implements QQGateway {
         if (message.isEmpty()) {
             message = resp.toString();
         }
-        throw new QQGatewayException(action + " 失败 (retcode=" + retcode + "): " + message);
+        throw new QQGatewayException(action + Lang.t("k.fca796df33") + retcode + "): " + message);
     }
 }

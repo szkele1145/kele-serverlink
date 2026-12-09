@@ -1,5 +1,7 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.Lang;
+
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
@@ -42,9 +44,9 @@ public final class PlayerStats extends JsonStore {
 
     /** 排行维度。 */
     public enum Field {
-        ONLINE("在线时长"),
-        MESSAGES("发言数"),
-        DEATHS("死亡数");
+        ONLINE(Lang.t("k.10d7940662")),
+        MESSAGES(Lang.t("k.53fb3ed84e")),
+        DEATHS(Lang.t("k.2c8aba1f12"));
 
         private final String label;
 

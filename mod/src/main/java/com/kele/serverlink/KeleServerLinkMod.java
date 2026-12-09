@@ -36,6 +36,7 @@ import com.kele.serverlink.ws.protocol.QQProtocol;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import com.kele.serverlink.util.Lang;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
@@ -243,7 +244,7 @@ public class KeleServerLinkMod {
         // 编译期无法发现 —— 泛型擦除后 addListener 只看 lambda 参数类型）
         NeoForge.EVENT_BUS.addListener(this::onAdvancementEarn);
         NeoForge.EVENT_BUS.addListener(this::onLivingDeath);
-        LOGGER.info("kele's ServerLink 已加载");
+        LOGGER.info(Lang.t("k.589d8ac269"));
     }
 
     // ------------------------------------------------------------------ //
@@ -265,7 +266,7 @@ public class KeleServerLinkMod {
         // 开机通知（在初始化完成后发 —— 网关已就绪才发得出去）
         if (config != null
                 && config.getBoolean("connector.minecraft.server_start_notice", true)) {
-            broadcastNotice("[服务器已启动]");
+            broadcastNotice(Lang.t("k.77e1d0c166"));
         }
     }
 
@@ -309,7 +310,7 @@ public class KeleServerLinkMod {
         if (config != null
                 && config.getBoolean("connector.minecraft.server_stop_notice", true)) {
             try {
-                broadcastNotice("[服务器正在关闭]");
+                broadcastNotice(Lang.t("k.da673c376d"));
             } catch (Exception e) {
                 LOGGER.warn("[Kele] 关机通知发送失败: {}", e.toString());
             }
@@ -337,7 +338,7 @@ public class KeleServerLinkMod {
         voteSystem = new VoteSystem(config, boundSystem, () -> serverInstance);
         // 关服动作：先广播再延迟关服（延迟 5s 让 QQ 消息发出去、玩家看到提示）
         voteSystem.setShutdownAction(() -> {
-            broadcastNotice("【投票通过】服务器将在 5 秒后关闭。");
+            broadcastNotice(Lang.t("k.2162468603"));
             try {
                 serverInstance.execute(() -> {
                     // 再等 5 秒：QQ 发送是异步的，立即 halt 可能丢消息
@@ -374,7 +375,7 @@ public class KeleServerLinkMod {
                     flushOnlineTime();
                 }
             } catch (Exception e) {
-                LOGGER.error("[广播/告警] 推进异常: {}", e.toString());
+                LOGGER.error(Lang.t("k.b85c4b81e1"), e.toString());
             }
         }, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
         // 定时广播 + 卡顿告警：与投票共用这条秒级调度（少开线程）
@@ -442,7 +443,7 @@ public class KeleServerLinkMod {
             }
         }
         LOGGER.info("[Kele] 配置已加载：{}（连接方式={}{}）", configFile, mode,
-                embeddedOneBot ? "，内置官方转接器" : "");
+                embeddedOneBot ? Lang.t("k.aff8d420a9") : "");
     }
 
     /**
@@ -563,8 +564,8 @@ public class KeleServerLinkMod {
                 || sandbox != lastOfficialSandbox;
         if (changed) {
             LOGGER.info("[Kele] 官方凭证变化：appid {} -> {}",
-                    lastOfficialAppid.isEmpty() ? "(空)" : "(已填)",
-                    appid.isEmpty() ? "(空)" : "(已填)");
+                    lastOfficialAppid.isEmpty() ? Lang.t("k.bc39e81fb9") : Lang.t("k.c35ce7c10a"),
+                    appid.isEmpty() ? Lang.t("k.bc39e81fb9") : Lang.t("k.c35ce7c10a"));
         }
         return changed;
     }
@@ -671,7 +672,7 @@ public class KeleServerLinkMod {
             config.reload();
         } catch (Exception e) {
             LOGGER.error("[Kele] 重载读盘失败: {}", e.toString());
-            throw new IllegalStateException("配置文件读取失败：" + e.getMessage(), e);
+            throw new IllegalStateException(Lang.t("k.d14964125d") + e.getMessage(), e);
         }
         String previousMode = mode;
         mode = normalizeMode(config.getString("connector.QQ.connection.type", "onebot"));
@@ -701,7 +702,7 @@ public class KeleServerLinkMod {
         LOGGER.info("[Kele] 配置已热重载（连接方式={}）", mode);
         if (gateway == null) {
             LOGGER.warn("[Kele] 重载后连接器未建立 —— 请检查配置：{}",
-                    "ws".equals(mode) ? "appid/secret 是否填写" : "host/port 是否正确");
+                    "ws".equals(mode) ? Lang.t("k.ee52654a23") : Lang.t("k.21960e83ca"));
         } else if (!gateway.isConnected()) {
             LOGGER.warn("[Kele] 重载后连接器尚未连上（会自行重试）；持续失败请看 keleserverlink.log");
         }
@@ -883,9 +884,9 @@ public class KeleServerLinkMod {
             return;
         }
         String userId = str(raw, "user_id", "");
-        String who = userId.isEmpty() ? "群成员" : ("QQ " + userId);
+        String who = userId.isEmpty() ? Lang.t("k.d725bb2edb") : ("QQ " + userId);
         ChatInjector.inject(ChatInjector.buildComponent(
-                groupId, false, "系统", who + " 撤回了一条消息", ""));
+                groupId, false, Lang.t("k.ea12d8f880"), who + Lang.t("k.66b739ca65"), ""));
     }
 
     /** onebot 模式事件。 */
@@ -1187,6 +1188,21 @@ public class KeleServerLinkMod {
     /** 处理一条 QQ 消息（两种模式共用）。 */
     private void handleQQMessage(boolean isGroup, String groupId, String userId,
                                  String senderName, String plain, JsonObject raw) {
+        // ---- 语言上下文 ----
+        // 群里用 #语言 en_us 切过之后，这条消息及其触发的所有回复都要用
+        // 该群的语言。放进 ThreadLocal 后，所有 Lang.t(key) 自动跟随，
+        // 不会漏（实测过：手动传 langOf(groupId) 时 #状态 还是中文）。
+        com.kele.serverlink.util.Lang.setContextLanguage(
+                isGroup && commandSystem != null ? commandSystem.langOf(groupId) : null);
+        try {
+            handleQQMessageInner(isGroup, groupId, userId, senderName, plain, raw);
+        } finally {
+            com.kele.serverlink.util.Lang.clearContextLanguage();
+        }
+    }
+
+    private void handleQQMessageInner(boolean isGroup, String groupId, String userId,
+                                      String senderName, String plain, JsonObject raw) {
         // ---- 排除用户（bound_notice.exclude_ids）----
         // 原版语义：这些用户（如 Q 群管家）的消息**完全忽略**，任何系统
         // 都不处理。必须放在最前面 —— 否则它们触发关键词/投票/绑定提醒。
@@ -1219,7 +1235,7 @@ public class KeleServerLinkMod {
         // 单 mod 没有「其他连接器」可转发，把 QQ 消息打到服务器控制台，
         // 让服主在终端就能看到群聊，不必切窗口
         if (config.getBoolean("Kele.show_message_in_console", false)) {
-            String where = isGroup ? ("群 " + groupId) : "私聊";
+            String where = isGroup ? (Lang.t("k.ffc6b3b43a") + groupId) : Lang.t("k.d9c36b932e");
             LOGGER.info("[QQ消息] {} {}: {}", where, senderName, plain);
         }
 
@@ -1254,7 +1270,7 @@ public class KeleServerLinkMod {
             displayName = player.displayName();
         }
         if (displayName == null || displayName.isEmpty()) {
-            displayName = "QQ用户";
+            displayName = Lang.t("k.5183c0f532");
         }
 
         // ---- 命令不注入游戏（与旧插件行为一致）----
@@ -1284,9 +1300,9 @@ public class KeleServerLinkMod {
                     boundNoticeAt.entrySet().removeIf(e -> now - e.getValue() > cooldownMs);
                 }
                 boundNoticeAt.put(userId, now);
-                sendToGroup(groupId, "你还没有绑定游戏账号。\n"
-                        + "发送「" + commandPrefix + "绑定 <游戏ID>」完成绑定"
-                        + "（绑定后才能使用投票、白名单等功能）。");
+                sendToGroup(groupId, Lang.t("k.84ffa6aaa4")
+                        + Lang.t("k.0cba83c7c9") + commandPrefix + Lang.t("k.4800650619")
+                        + Lang.t("k.8d47534b57"));
             }
         }
 
@@ -1379,7 +1395,7 @@ public class KeleServerLinkMod {
                     // 之前只判断 replied，导致先回「未知命令」再补一条
                     // 「正在查询」（真机看到的怪现象）。
                     if (!replied.get() && !finished.get()) {
-                        asyncReply(isGroup, groupId, userId, "正在查询，请稍候……");
+                        asyncReply(isGroup, groupId, userId, Lang.t("k.b18ee93cd7"));
                     }
                 }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
@@ -1404,8 +1420,8 @@ public class KeleServerLinkMod {
                 sub = sub.substring(0, 20) + "…";
             }
             asyncReply(isGroup, groupId, userId,
-                    "未知命令：" + config.getCommandPrefix() + sub + "\n发 "
-                            + config.getCommandPrefix() + "帮助 查看可用命令。");
+                    Lang.t("k.d95d2724eb") + config.getCommandPrefix() + sub + Lang.t("k.010020ab57")
+                            + config.getCommandPrefix() + Lang.t("k.b24db2bedf"));
         }
     }
 
@@ -1724,7 +1740,7 @@ public class KeleServerLinkMod {
         if (isBotPlayer(name)) {
             return; // 假人（Carpet /bot 等）不播报，避免刷群
         }
-        String msg = "[" + name + " 加入了游戏]";
+        String msg = "[" + name + Lang.t("k.730b3181f7");
         // 进出播报跑在 MC 主线程，sendToGroup 是阻塞 HTTP —— 同步发会卡服
         // （与 onServerChat 同理），必须丢到 IO 线程；返回值接住以便统计
         for (String groupId : noticeGroupIds()) {
@@ -1781,7 +1797,7 @@ public class KeleServerLinkMod {
             leaveAt.remove(name);
         }
 
-String msg = "[" + name + " 离开了游戏]";
+String msg = "[" + name + Lang.t("k.7a4c34368a");
         // 同加入播报：不在主线程同步发 HTTP；统计接住返回值
         for (String groupId : noticeGroupIds()) {
             ioFor(groupId).execute(() -> {
@@ -1871,7 +1887,7 @@ String msg = "[" + name + " 离开了游戏]";
                 .requires(src -> src.hasPermission(2))
                 .executes(ctx -> {
                     ctx.getSource().sendSuccess(() -> Component.literal(
-                            com.kele.serverlink.util.Lang.t(
+                            com.kele.serverlink.util.Lang.tl(
                                     com.kele.serverlink.util.Lang.current(), "kele.version",
                                     com.kele.serverlink.command.CommandSystem.VERSION)), false);
                     return 1;
@@ -1882,15 +1898,15 @@ String msg = "[" + name + " 离开了游戏]";
                     String v = com.kele.serverlink.command.CommandSystem.VERSION;
                     String L = com.kele.serverlink.util.Lang.current();
                     ctx.getSource().sendSuccess(() -> Component.literal(String.join("\n",
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.header", v),
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.header", v),
                             "",
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.ver"),
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.help"),
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.reload"),
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.status"),
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.lang"),
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.ver"),
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.help"),
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.reload"),
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.status"),
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.lang"),
                             "",
-                            com.kele.serverlink.util.Lang.t(L, "kele.help.qq"))), false);
+                            com.kele.serverlink.util.Lang.tl(L, "kele.help.qq"))), false);
                     return 1;
                 }));
 
@@ -1918,21 +1934,21 @@ String msg = "[" + name + " 离开了游戏]";
                     try {
                         reloadAll();
                         ctx.getSource().sendSuccess(
-                                () -> Component.literal("配置已重载"), false);
+                                () -> Component.literal(Lang.t("k.f3e7ff4806")), false);
                     } catch (Exception e) {
                         ctx.getSource().sendFailure(
-                                Component.literal("重载失败：" + e.getMessage()));
+                                Component.literal(Lang.t("k.d202e6853c") + e.getMessage()));
                     }
                     return 1;
                 }));
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("status").executes(ctx -> {
-                    String msg = "连接方式：" + mode
-                            + (embeddedOneBot ? "（内置官方转接器）" : "")
-                            + "\n连接状态：" + (gateway != null && gateway.isConnected()
-                            ? "已连接" : "未连接")
-                            + "\n绑定玩家：" + (boundSystem == null ? 0 : boundSystem.size());
+                    String msg = Lang.t("k.87d4fe49d9") + mode
+                            + (embeddedOneBot ? Lang.t("k.b69ef8d5f5") : "")
+                            + Lang.t("k.1374af5db9") + (gateway != null && gateway.isConnected()
+                            ? Lang.t("k.e648f8657a") : Lang.t("k.2a86085587"))
+                            + Lang.t("k.eae3f34121") + (boundSystem == null ? 0 : boundSystem.size());
                     ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
                     return 1;
                 }));
@@ -1982,7 +1998,7 @@ String msg = "[" + name + " 离开了游戏]";
         if (text == null || text.isEmpty()) {
             return text;
         }
-        String s = text.replaceAll("<faceType=[^<>]*>", "[表情包]");
+        String s = text.replaceAll("<faceType=[^<>]*>", Lang.t("k.e3deaa051b"));
         // 兜底：去掉其它 <xxx> 形式的标签（不跨越尖括号，避免误伤 <3 这类文本）
         s = s.replaceAll("<[a-zA-Z][^<>]*>", "");
         return s;
@@ -2017,20 +2033,20 @@ String msg = "[" + name + " 离开了游戏]";
             if (type.startsWith("image")) {
                 if (chatImage && !url.isEmpty()) {
                     add.append("[[CICode,url=").append(url).append(",name=")
-                            .append(filename.isEmpty() ? "图片" : filename).append("]]");
+                            .append(filename.isEmpty() ? Lang.t("k.2fdc9df132") : filename).append("]]");
                 } else if (!url.isEmpty()) {
                     // 可点击标记：注入层会渲染成 [图片] 按钮，点击打开浏览器
                     add.append("\u27E6IMG\u27E7").append(url).append("\u27E6/IMG\u27E7");
                 } else {
-                    add.append("[图片]");
+                    add.append(Lang.t("k.f8266a3d4f"));
                 }
             } else if (type.startsWith("voice") || type.startsWith("audio")) {
-                add.append("[语音]");
+                add.append(Lang.t("k.78386002f0"));
             } else if (type.startsWith("video")) {
-                add.append("[视频]");
+                add.append(Lang.t("k.f357e1ea01"));
             } else if (!type.isEmpty()) {
                 // 文件等：给个占位，避免消息被吞
-                add.append(filename.isEmpty() ? "[文件]" : "[文件:" + filename + "]");
+                add.append(filename.isEmpty() ? Lang.t("k.50b6141211") : Lang.t("k.f0bfd794ea") + filename + "]");
             }
         }
         if (add.length() == 0) {
@@ -2050,7 +2066,7 @@ String msg = "[" + name + " 离开了游戏]";
                 case "image": {
                     if (chatImage) {
                         String url = imageSource(s);
-                        String name = sanitizeImageName(s, "图片");
+                        String name = sanitizeImageName(s, Lang.t("k.2fdc9df132"));
                         sb.append("[[CICode,url=").append(url).append(",name=").append(name).append("]]");
                     } else {
                         String imgUrl = imageSource(s);
@@ -2060,7 +2076,7 @@ String msg = "[" + name + " 离开了游戏]";
                             sb.append("\u27E6IMG\u27E7").append(imgUrl).append("\u27E6/IMG\u27E7");
                         } else {
                             String imgName = sanitizeImageName(s, "");
-                            sb.append(imgName.isEmpty() ? "[图片]" : "[图片:" + imgName + "]");
+                            sb.append(imgName.isEmpty() ? Lang.t("k.f8266a3d4f") : Lang.t("k.f6300377a2") + imgName + "]");
                         }
                     }
                     break;
@@ -2069,14 +2085,14 @@ String msg = "[" + name + " 离开了游戏]";
                     // QQ 表情是图片，游戏里看不到 —— 转成中文描述（原版
                     // qq_emoji_map 的等价实现）。未知表情码降级为通用标记。
                     String emoji = com.kele.serverlink.util.QQEmoji.describe(s.getFaceId());
-                    sb.append(emoji == null ? "[表情]" : emoji);
+                    sb.append(emoji == null ? Lang.t("k.cce6045d2b") : emoji);
                     break;
                 }
                 case "record":
-                    sb.append("[语音]");
+                    sb.append(Lang.t("k.78386002f0"));
                     break;
                 case "video":
-                    sb.append("[视频]");
+                    sb.append(Lang.t("k.f357e1ea01"));
                     break;
                 case "at": {
                     // at 目标：绑定的玩家显示**游戏名**（未绑定显示原 id），
@@ -2089,7 +2105,7 @@ String msg = "[" + name + " 离开了游戏]";
                         display = player.displayName();
                     }
                     sb.append("@").append(display == null || display.isEmpty()
-                            ? "全体成员" : display);
+                            ? Lang.t("k.7ebe7200fc") : display);
                     break;
                 }
                 default:

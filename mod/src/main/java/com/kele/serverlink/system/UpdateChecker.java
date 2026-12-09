@@ -1,5 +1,7 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.util.KeleFileLog;
 
@@ -34,7 +36,7 @@ public final class UpdateChecker {
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
-    public static final String CURRENT_VERSION = "1.0.2";
+    public static final String CURRENT_VERSION = "1.0.2langs";
 
     private static final String REPO = "szkele1145/kele-serverlink";
     private static final String WEB_LATEST = "https://github.com/" + REPO + "/releases/latest";
@@ -97,67 +99,67 @@ public final class UpdateChecker {
         Asset asset = latestAsset(config);
         if (asset == null) {
             return new Result(false,
-                    "取不到最新版本（网络无法访问 GitHub？）\n当前版本：v" + CURRENT_VERSION);
+                    Lang.t("k.b21dac83e9") + CURRENT_VERSION);
         }
         RemoteInfo remote = remoteInfo(asset.url());
         String localMd5 = localJarMd5();
         long localSize = localJarSize();
         long localTime = localBuildTime();
 
-        String localDesc = (localSize > 0 ? localSize + " 字节" : "大小未知")
-                + (localTime > 0 ? "，" + formatTime(localTime) + " 构建" : "");
+        String localDesc = (localSize > 0 ? localSize + Lang.t("k.48190c9365") : Lang.t("k.8d847d1965"))
+                + (localTime > 0 ? "，" + formatTime(localTime) + Lang.t("k.7c2b8e2b46") : "");
         String remoteDesc = asset.tag()
-                + (remote.size > 0 ? "，" + remote.size + " 字节" : "")
-                + (remote.time > 0 ? "，" + formatTime(remote.time) + " 上传" : "");
+                + (remote.size > 0 ? "，" + remote.size + Lang.t("k.48190c9365") : "")
+                + (remote.time > 0 ? "，" + formatTime(remote.time) + Lang.t("k.94b8ea6809") : "");
 
         // **MD5 优先**：内容是否相同一目了然。
         // 大小/时间都不够看 —— 回滚会让「变得更新」误判成更新，
         // 时间又受 CDN 缓存与上传延迟影响。MD5 只认内容。
         if (localMd5 != null && remote.md5 != null) {
             if (localMd5.equals(remote.md5)) {
-                return new Result(true, "已是最新（内容完全一致）\n"
-                        + "· 本地：" + localDesc + "\n"
-                        + "· 远端：" + remoteDesc);
+                return new Result(true, Lang.t("k.ed01ab702d")
+                        + Lang.t("k.d8cb3597c1") + localDesc + "\n"
+                        + Lang.t("k.fc30a10abc") + remoteDesc);
             }
-            return new Result(true, "发现更新（文件内容不同）\n"
-                    + "· 本地：" + localDesc + "\n"
-                    + "· 远端：" + remoteDesc + "\n"
-                    + "发 #拉取更新 可把新文件直接发到本群");
+            return new Result(true, Lang.t("k.1aa32c71ab")
+                    + Lang.t("k.d8cb3597c1") + localDesc + "\n"
+                    + Lang.t("k.fc30a10abc") + remoteDesc + "\n"
+                    + Lang.t("k.9c88868614"));
         }
 
         // 拿不到 MD5（CDN 未返回 / dev 环境）→ 退回大小
         if (localSize > 0 && remote.size > 0) {
             if (localSize == remote.size) {
-                return new Result(true, "已是最新（大小一致）\n"
-                        + "· 本地：" + localDesc + "\n"
-                        + "· 远端：" + remoteDesc + "\n"
-                        + "（远端时间晚于本地是正常的：上传发生在构建之后）");
+                return new Result(true, Lang.t("k.d5880941dc")
+                        + Lang.t("k.d8cb3597c1") + localDesc + "\n"
+                        + Lang.t("k.fc30a10abc") + remoteDesc + "\n"
+                        + Lang.t("k.f2ea7ed5cc"));
             }
-            return new Result(true, "发现更新（文件大小不同）\n"
-                    + "· 本地：" + localDesc + "\n"
-                    + "· 远端：" + remoteDesc + "\n"
-                    + "发 #拉取更新 可把新文件直接发到本群");
+            return new Result(true, Lang.t("k.f7d67a5a69")
+                    + Lang.t("k.d8cb3597c1") + localDesc + "\n"
+                    + Lang.t("k.fc30a10abc") + remoteDesc + "\n"
+                    + Lang.t("k.9c88868614"));
         }
 
         // 再退回时间（容差 5 分钟）
         if (remote.time > 0 && localTime > 0) {
             if (remote.time > localTime + 5 * 60_000L) {
-                return new Result(true, "发现更新（远端上传时间明显更晚）\n"
-                        + "· 本地：" + localDesc + "\n"
-                        + "· 远端：" + remoteDesc + "\n"
-                        + "发 #拉取更新 可把新文件直接发到本群");
+                return new Result(true, Lang.t("k.9905a6b7e3")
+                        + Lang.t("k.d8cb3597c1") + localDesc + "\n"
+                        + Lang.t("k.fc30a10abc") + remoteDesc + "\n"
+                        + Lang.t("k.9c88868614"));
             }
-            return new Result(true, "已是最新\n"
-                    + "· 本地：" + localDesc + "\n"
-                    + "· 远端：" + remoteDesc + "\n"
-                    + "（容差 5 分钟内视为同一文件）");
+            return new Result(true, Lang.t("k.715933b905")
+                    + Lang.t("k.d8cb3597c1") + localDesc + "\n"
+                    + Lang.t("k.fc30a10abc") + remoteDesc + "\n"
+                    + Lang.t("k.f19a56852b"));
         }
 
         if (remote.time <= 0 && remote.size <= 0) {
             return buildResult(asset.tag());
         }
-        return new Result(true, "远端最新：" + remoteDesc + "\n"
-                + "本地 jar 缺少构建信息，无法比较");
+        return new Result(true, Lang.t("k.856e945501") + remoteDesc + "\n"
+                + Lang.t("k.96b578bb4a"));
     }
 
     /** 本地构建时间（毫秒，来自 jar 内 META-INF/keleserverlink-build.txt）；取不到返回 0。 */
@@ -211,7 +213,7 @@ public final class UpdateChecker {
             String md5 = resp.headers().firstValue("x-ms-blob-content-md5").orElse(null);
             return new RemoteInfo(time, size, md5);
         } catch (Exception e) {
-            LOGGER.debug("[更新检查] HEAD 失败: {}", e.toString());
+            LOGGER.debug(Lang.t("k.de3a88ff55"), e.toString());
             return new RemoteInfo(0, 0, null);
         }
     }
@@ -335,7 +337,7 @@ public final class UpdateChecker {
                     .followRedirects(HttpClient.Redirect.NORMAL)
                     .build();
         } catch (Exception e) {
-            return new Result(false, "无法创建 HTTP 客户端：" + e.getClass().getSimpleName());
+            return new Result(false, Lang.t("k.276bb3dca7") + e.getClass().getSimpleName());
         }
 
         // 1) 网页重定向（不消耗 API 额度，最稳）
@@ -351,10 +353,10 @@ public final class UpdateChecker {
         }
 
         return new Result(false,
-                "无法检查更新（网页与 API 都没取到版本号）。\n"
-                        + "常见原因：网络无法访问 GitHub、或 API 被限流。\n"
-                        + "可在配置里填 update.github_token 或 update.api_mirror 后重试。\n"
-                        + "当前版本：v" + CURRENT_VERSION);
+                Lang.t("k.15b66ddcc2")
+                        + Lang.t("k.fe0a5df480")
+                        + Lang.t("k.e793d3e344")
+                        + Lang.t("k.1d1942813e") + CURRENT_VERSION);
     }
 
     /**
@@ -377,15 +379,15 @@ public final class UpdateChecker {
             if (m.find()) {
                 String tag = m.group(1).trim();
                 if (!tag.isEmpty()) {
-                    LOGGER.debug("[更新检查] 网页重定向取到 tag={}", tag);
+                    LOGGER.debug(Lang.t("k.de1a5364ae"), tag);
                     return tag;
                 }
             }
-            LOGGER.debug("[更新检查] 网页重定向未取到 tag（status={}, url={}）",
+            LOGGER.debug(Lang.t("k.cd0c536ed2"),
                     resp.statusCode(), finalUrl);
             return null;
         } catch (Exception e) {
-            LOGGER.debug("[更新检查] 网页方式失败: {}", e.toString());
+            LOGGER.debug(Lang.t("k.7f3658635e"), e.toString());
             return null;
         }
     }
@@ -407,11 +409,11 @@ public final class UpdateChecker {
             HttpResponse<String> resp = http.send(b.build(),
                     HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() == 403 || resp.statusCode() == 429) {
-                LOGGER.debug("[更新检查] API 限流（{}），可配 update.github_token", resp.statusCode());
+                LOGGER.debug(Lang.t("k.8909182a09"), resp.statusCode());
                 return null;
             }
             if (resp.statusCode() != 200) {
-                LOGGER.debug("[更新检查] API 返回 {}", resp.statusCode());
+                LOGGER.debug(Lang.t("k.f690c31929"), resp.statusCode());
                 return null;
             }
             Matcher m = TAG_IN_JSON.matcher(resp.body());
@@ -419,10 +421,10 @@ public final class UpdateChecker {
                 return null;
             }
             String tag = m.group(1).trim();
-            LOGGER.debug("[更新检查] API 取到 tag={}", tag);
+            LOGGER.debug(Lang.t("k.76f8fb2193"), tag);
             return tag;
         } catch (Exception e) {
-            LOGGER.debug("[更新检查] API 方式失败: {}", e.toString());
+            LOGGER.debug(Lang.t("k.85bc9ec01b"), e.toString());
             return null;
         }
     }
@@ -432,13 +434,13 @@ public final class UpdateChecker {
         String latestNum = latest.startsWith("v") || latest.startsWith("V")
                 ? latest.substring(1) : latest;
         if (latestNum.equals(CURRENT_VERSION)) {
-            return new Result(true, "已是最新版本：v" + CURRENT_VERSION);
+            return new Result(true, Lang.t("k.634537f25c") + CURRENT_VERSION);
         }
         if (compare(latestNum, CURRENT_VERSION) > 0) {
-            return new Result(true, "发现新版本：" + latest + "（当前 v" + CURRENT_VERSION + "）\n"
+            return new Result(true, Lang.t("k.e09ecd74f9") + latest + Lang.t("k.17f9019ed1") + CURRENT_VERSION + "）\n"
                     + "https://github.com/" + REPO + "/releases/latest");
         }
-        return new Result(true, "当前版本 v" + CURRENT_VERSION + " 比远端 " + latest + " 更新");
+        return new Result(true, Lang.t("k.2a7b86ee7c") + CURRENT_VERSION + Lang.t("k.183682e68d") + latest + Lang.t("k.ccaab83348"));
     }
 
     /**
