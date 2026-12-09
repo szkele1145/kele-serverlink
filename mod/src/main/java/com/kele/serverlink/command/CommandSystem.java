@@ -923,11 +923,7 @@ public final class CommandSystem {
             return true;
         }
         if (args == null || args.trim().isEmpty()) {
-            reply.accept(Lang.t("k.60d3f3cf4a")
-                    + Lang.t("k.fe50c4fe8a")
-                    + Lang.t("k.43ea8d83be")
-                    + Lang.t("k.169944091f") 
-                    + config.getString("mcdr.executor_name", "KeleBot") + Lang.t("k.6f080f2f3e"));
+            reply.accept(Lang.t("mcdr.usage"));
             return true;
         }
         String cmd = args.trim();
@@ -946,10 +942,27 @@ public final class CommandSystem {
         // 期间的控制台输出发回发起群 —— 通用方案，任何插件无需适配。
         startMcdrCapture(ctx.groupId);
         // **直写裸 stdout**：System.out 被 NeoForge 包进日志系统（会加
-        // [STDOUT/]: [类:方法:行号] 前缀），MCDR 的 VanillaHandler 精确匹配
-        // 行首格式 → 解析不出 player，命令根本不执行（真机踩过）。
+        // [STDOUT/]: [类:方法:行号] 前缀），MCDR 解析不出命令。
+        // **必须带 <Name>**：MCDR 的 Info.get_command_source() 只有
+        // is_from_console（控制台输入）或 is_player（带 <Name> 的玩家聊天）
+        // 才返回 command source —— 不带 <Name> 的话 GeneralReactor 根本
+        // 不会执行命令（实测源码确认）。
+        // 解析验证：MCDR ForgeHandler 能正确解析本行 →
+        //   player=KeleBot, content=!!cmd, is_player=True
+        // **用真实在线玩家名**：MCDR 插件（如 QB）常检查「玩家是否真实
+        // 在线 / 是否有权限」，伪造的机器人名 KeleBot 不在在线列表 →
+        // 命令被忽略。用在线玩家名能让命令一定被 MCDR 接受。
+        String execName = name;
+        if (config.getBoolean("mcdr.use_online_player", true) && server != null) {
+            java.util.List<String> online =
+                    com.kele.serverlink.mc.ServerQuery.onlinePlayers(server);
+            if (!online.isEmpty()) {
+                execName = online.get(0);
+                LOGGER.info("[MCDR] 用在线玩家 {} 的名义执行（绕过插件在线检查）", execName);
+            }
+        }
         com.kele.serverlink.mc.ConsoleTee.rawOut()
-                .println("[" + time + "] [Server thread/INFO]: <" + name + "> " + cmd);
+                .println("[" + time + "] [Server thread/INFO]: <" + execName + "> " + cmd);
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
@@ -1870,7 +1883,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.2hotfix3";
+    public static final String VERSION = "1.0.2hotfix4";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
