@@ -1,5 +1,7 @@
 package com.kele.serverlink.qq;
 
+import com.kele.serverlink.util.Lang;
+
 import com.google.gson.JsonObject;
 import com.kele.serverlink.onebot.Segment;
 
@@ -67,6 +69,6 @@ public interface OneBotTransport {
      * @param fileName 展示文件名
      */
     default JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
-        throw new UnsupportedOperationException("当前转接实现不支持上传群文件");
+        throw new UnsupportedOperationException(Lang.t("k.eda450712b"));
     }
 }

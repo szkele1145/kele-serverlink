@@ -1,5 +1,7 @@
 package com.kele.serverlink.onebot;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -299,14 +301,14 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
         switch (code) {
             case 4001:
             case 4002:
-                return "access token 无效。请检查 connector.QQ.connection.token "
-                        + "是否与 OneBot 服务端配置的一致（没设 token 就留空）";
+                return Lang.t("k.c926a5b27c")
+                        + Lang.t("k.750abf8308");
             case 4003:
-                return "连接被服务端拒绝（可能配置了 IP 白名单）。"
-                        + "请把本服务器地址加入 OneBot 服务端的允许列表";
+                return Lang.t("k.6df6c76c72")
+                        + Lang.t("k.80de69ad06");
             case 1008:
-                return "服务端以策略原因拒绝连接（policy violation），"
-                        + "通常是 token 或来源限制，请查看 OneBot 服务端日志";
+                return Lang.t("k.3fa8fe7705")
+                        + Lang.t("k.2011829780");
             default:
                 return null;
         }
@@ -373,7 +375,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                             brief);
                 } else {
                     LOGGER.warn("[OneBot] 事件队列已满（处理速度跟不上到达速度），"
-                            + "丢弃最新事件。事件摘要: {}", brief);
+                            + Lang.t("k.baa104679e"), brief);
                 }
             }
             return;
@@ -404,7 +406,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
      */
     public JsonObject callAction(String action, JsonObject params, int timeoutSeconds) {
         if (!connected.get()) {
-            throw new IllegalStateException("OneBot 未连接");
+            throw new IllegalStateException(Lang.t("k.05b6a04834"));
         }
         String echo = "kele-" + echoCounter.incrementAndGet();
         JsonObject payload = new JsonObject();
@@ -420,7 +422,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
         WebSocket ws = socket;
         if (ws == null) {
             pendingActions.remove(echo);
-            throw new IllegalStateException("OneBot 未连接");
+            throw new IllegalStateException(Lang.t("k.05b6a04834"));
         }
         try {
             synchronized (sendLock) {
@@ -434,10 +436,10 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
             }
         } catch (java.util.concurrent.TimeoutException te) {
             pendingActions.remove(echo);
-            throw new IllegalStateException("OneBot 发送超时（5s）", te);
+            throw new IllegalStateException(Lang.t("k.92a504d511"), te);
         } catch (Exception e) {
             pendingActions.remove(echo);
-            throw new IllegalStateException("OneBot 发送失败: " + e.getMessage(), e);
+            throw new IllegalStateException(Lang.t("k.a126f51983") + e.getMessage(), e);
         }
 
         try {
@@ -445,7 +447,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
             return resp;
         } catch (Exception e) {
             pendingActions.remove(echo);
-            throw new IllegalStateException("OneBot 动作超时: " + action, e);
+            throw new IllegalStateException(Lang.t("k.e0dbf44d5b") + action, e);
         }
     }
 
@@ -528,7 +530,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
         java.net.http.HttpResponse<java.nio.file.Path> resp =
                 http.send(req, java.net.http.HttpResponse.BodyHandlers.ofFile(out));
         if (resp.statusCode() != 200) {
-            throw new IllegalStateException("下载失败 HTTP " + resp.statusCode());
+            throw new IllegalStateException(Lang.t("k.856fe585bd") + resp.statusCode());
         }
         return out;
     }

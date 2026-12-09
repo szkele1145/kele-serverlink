@@ -2,6 +2,7 @@ package com.kele.serverlink.mc;
 
 import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.util.ColorCodes;
+import com.kele.serverlink.util.Lang;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -152,9 +153,9 @@ public final class ChatInjector {
         }
         String name = ColorCodes.sanitizeName(displayName);
         if (name.isEmpty()) {
-            name = "QQ用户";
+            name = Lang.t("k.301d6048a5");
         }
-        sb.append("[QQ转发]").append(name).append(":");
+        sb.append(Lang.t("k.qq_forward_prefix")).append(name).append(":");
         sb.append(plainText == null ? "" : plainText);
         return sb.toString();
     }
@@ -179,9 +180,9 @@ public final class ChatInjector {
         }
         String name = ColorCodes.sanitizeName(displayName);
         if (name.isEmpty()) {
-            name = "QQ用户";
+            name = Lang.t("k.301d6048a5");
         }
-        MutableComponent head = Component.literal("[QQ转发]" + name + ":");
+        MutableComponent head = Component.literal(Lang.t("k.qq_forward_prefix") + name + ":");
         Integer color = parseColor(prefixColor);
         if (color != null) {
             head.withStyle(style -> style.withColor(color));
@@ -215,16 +216,16 @@ public final class ChatInjector {
             }
             String url = m.group(1) == null ? "" : m.group(1).trim();
             if (url.isEmpty()) {
-                out.append(Component.literal("[图片]"));
+                out.append(Component.literal(Lang.t("k.e905acfd12")));
             } else {
-                out.append(Component.literal("[图片]").withStyle(style -> style
+                out.append(Component.literal(Lang.t("k.e905acfd12")).withStyle(style -> style
                         .withColor(ChatFormatting.AQUA)
                         .withUnderlined(true)
                         .withClickEvent(new net.minecraft.network.chat.ClickEvent(
                                 net.minecraft.network.chat.ClickEvent.Action.OPEN_URL, url))
                         .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
                                 net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
-                                Component.literal("点击打开图片\\n" + url)))));
+                                Component.literal(Lang.t("k.30b2e1e7a4") + url)))));
             }
             last = m.end();
         }

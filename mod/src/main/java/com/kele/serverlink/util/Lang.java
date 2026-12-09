@@ -1,5 +1,7 @@
 package com.kele.serverlink.util;
 
+import com.kele.serverlink.util.Lang;
+
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -30,13 +32,40 @@ public final class Lang {
     /** 内置语言包：lang → (key → 文本)。 */
     private static final Map<String, Map<String, String>> BUILTIN = new LinkedHashMap<>();
 
+    /**
+     * 线程级上下文语言（处理某条 QQ 消息期间生效）。
+     *
+     * <p>群内 {@code #语言 en_us} 只改**该群**的语言。如果每个文案都要
+     * 手动传 langOf(groupId)，很容易漏（实测就有 #状态 还是中文）。
+     * 这里在处理群消息时把语言放进 ThreadLocal，所有 {@link #t(String, Object...)}
+     * 自动跟随 —— 漏不掉。
+     *
+     * <p><b>必须声明在静态块之前</b>：静态块里的 load() 会调 t() →
+     * current() → CONTEXT.get()，顺序反了就是 NPE（真机踩过：启动即崩）。
+     */
+    private static final ThreadLocal<String> CONTEXT = new ThreadLocal<>();
+
+    /** 当前全局语言（游戏内 /kele language 改的就是它）。 */
+    private static volatile String current = "zh_cn";
+
     static {
         load("/keleserverlink/lang/zh_cn.json", "zh_cn");
         load("/keleserverlink/lang/en_us.json", "en_us");
     }
 
-    /** 当前全局语言（游戏内 /kele language 改的就是它）。 */
-    private static volatile String current = "zh_cn";
+    /** 设置当前线程的语言上下文（null = 清除）。 */
+    public static void setContextLanguage(String lang) {
+        if (lang == null || lang.isEmpty()) {
+            CONTEXT.remove();
+        } else {
+            CONTEXT.set(lang);
+        }
+    }
+
+    /** 清除语言上下文。 */
+    public static void clearContextLanguage() {
+        CONTEXT.remove();
+    }
 
     private Lang() {
     }
@@ -44,7 +73,7 @@ public final class Lang {
     private static void load(String resource, String lang) {
         try (InputStream in = Lang.class.getResourceAsStream(resource)) {
             if (in == null) {
-                LOGGER.warn("[语言] 内置语言包缺失: {}", resource);
+                LOGGER.warn(resource, resource);
                 return;
             }
             String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
@@ -63,8 +92,12 @@ public final class Lang {
         }
     }
 
-    /** 当前全局语言。 */
+    /** 当前语言：线程上下文优先，其次全局。 */
     public static String current() {
+        String ctx = CONTEXT.get();
+        if (ctx != null && !ctx.isEmpty()) {
+            return ctx;
+        }
         return current;
     }
 
@@ -82,13 +115,13 @@ public final class Lang {
     public static String setLanguage(String lang) {
         String code = lang == null ? "" : lang.trim().toLowerCase().replace('-', '_');
         if (code.isEmpty()) {
-            return "可用语言：" + String.join(", ", available());
+            return t("cmd.lang.available", String.join(", ", available()));
         }
         if (!BUILTIN.containsKey(code)) {
-            return "不支持的语言：" + lang + "（可用：" + String.join(", ", available()) + "）";
+            return t("cmd.lang.unsupported", lang, String.join(", ", available()));
         }
         current = code;
-        return "语言已切换为：" + code;
+        return t("cmd.lang.switched", code);
     }
 
     /**
@@ -98,15 +131,20 @@ public final class Lang {
      * @param args 格式化参数（{} 占位）
      */
     public static String t(String key, Object... args) {
-        return t(current, key, args);
+        return tl(current(), key, args);
     }
 
     /**
      * 按指定语言取文本。
      *
+     * <p><b>方法名是 {@code tl} 而不是 {@code t}</b>：{@code t(String, Object...)}
+     * 与 {@code t(String, String, Object...)} 存在重载歧义 ——
+     * {@code t("en_us", "some.key")} 会被解析成「key=en_us, args=["some.key"]」，
+     * 返回 "en_us" 而不是查表（真机踩过：#语言 直接回显语言代码）。
+     *
      * <p>回退链：指定语言 → 中文 → key 本身。
      */
-    public static String t(String lang, String key, Object... args) {
+    public static String tl(String lang, String key, Object... args) {
         String v = null;
         Map<String, String> pack = BUILTIN.get(lang);
         if (pack != null) {
@@ -125,9 +163,14 @@ public final class Lang {
             return v;
         }
         try {
-            return String.format(v, args);
+            // **必须用 MessageFormat 而不是 String.format**：
+            // 语言包里的占位符是 {0} / {1}（MessageFormat 语法），
+            // String.format 只认 %s —— 实测 String.format("x: {0}", "y")
+            // 原样返回 "x: {0}"，占位符永远不替换。
+            return java.text.MessageFormat.format(v, args);
         } catch (Exception e) {
             // 参数个数不匹配等 → 原样返回，避免抛异常打断命令
+            LOGGER.warn("[语言] 格式化失败 key={} err={}", key, e.toString());
             return v;
         }
     }

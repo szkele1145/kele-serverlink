@@ -3,6 +3,7 @@ package com.kele.serverlink.system;
 import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.mc.ServerQuery;
+import com.kele.serverlink.util.Lang;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -315,16 +316,16 @@ public final class Announcer {
     public String removeAt(int index) {
         synchronized (items) {
             if (index < 1 || index > items.size()) {
-                return "序号超范围：共 " + items.size() + " 条。";
+                return Lang.t("k.4c50d53b99") + items.size() + Lang.t("k.955a56a16d");
             }
             Item it = items.get(index - 1);
             if (it.fromConfig) {
-                return "第 " + index + " 条来自 config.yml 的 system.announce.items，"
-                        + "请改配置文件删除（重启或 #重载配置 生效）。";
+                return Lang.t("k.0527cd5e2f") + index + Lang.t("k.18b8aefdbb")
+                        + Lang.t("k.1d9b97adf1");
             }
             items.remove(index - 1);
             saveDynamic();
-            return "已删除第 " + index + " 条。";
+            return Lang.t("k.c65245db98") + index + Lang.t("k.955a56a16d");
         }
     }
 
@@ -487,54 +488,54 @@ public final class Announcer {
         boolean on = !hasKey || config.getBoolean("system.lag_alert.enable", true);
         double thr = config.getDouble("system.lag_alert.tps_threshold", 17.0);
         double msThr = config.getDouble("system.lag_alert.tick_ms_threshold", 100.0);
-        sb.append("· 卡顿告警：").append(on ? "已开启" : "已关闭")
-                .append("，阈值 ").append(String.format("%.1f", thr)).append(" TPS")
-                .append(" 或 ").append(String.format("%.0f", msThr)).append(" ms/tick，持续 ")
-                .append(config.getInt("system.lag_alert.sustain_seconds", 2)).append(" 秒触发");
+        sb.append(Lang.t("k.9bfe65a558")).append(on ? Lang.t("k.7ec124de94") : Lang.t("k.6c7d80eed6"))
+                .append(Lang.t("k.1aad56f41a")).append(String.format("%.1f", thr)).append(" TPS")
+                .append(Lang.t("k.401413c816")).append(String.format("%.0f", msThr)).append(Lang.t("k.b3cf93da79"))
+                .append(config.getInt("system.lag_alert.sustain_seconds", 2)).append(Lang.t("k.5c81725b93"));
         if (!hasKey) {
-            sb.append("（配置未写 enable，默认开启）");
+            sb.append(Lang.t("k.cd552bf958"));
         }
         MinecraftServer server = serverSupplier.get();
         if (server != null) {
             ServerQuery.TickStats ts = ServerQuery.tickStats(server);
-            sb.append("\n· 当前 TPS：")
-                    .append(ts.samples > 0 ? String.format("%.2f", ts.tps) : "无数据")
-                    .append("（平均 ").append(String.format("%.2f", ts.averageMs)).append(" ms/tick）");
+            sb.append(Lang.t("k.6c9890e455"))
+                    .append(ts.samples > 0 ? String.format("%.2f", ts.tps) : Lang.t("k.81692a6cc2"))
+                    .append(Lang.t("k.e975629245")).append(String.format("%.2f", ts.averageMs)).append(" ms/tick）");
         }
         java.util.List<String> groups = targetGroups("system.lag_alert.groups");
-        sb.append("\n· 告警目标群：")
-                .append(groups.isEmpty() ? "（未配置）" : String.join(", ", groups));
+        sb.append(Lang.t("k.b4f6283b5b"))
+                .append(groups.isEmpty() ? Lang.t("k.e3c377e326") : String.join(", ", groups));
         return sb.toString();
     }
 
     static String condDesc(Item it) {
         if (it.at != null) {
-            return "一次性 " + it.at.toString().replace('T', ' ')
-                    + (it.sent ? "（已发）" : "（待发）");
+            return Lang.t("k.bf977d1db4") + it.at.toString().replace('T', ' ')
+                    + (it.sent ? Lang.t("k.27c088b5e9") : Lang.t("k.e22c5b6b28"));
         }
         StringBuilder sb = new StringBuilder();
         if (it.monthDay > 0) {
-            sb.append("每月 ").append(it.monthDay).append(" 号");
+            sb.append(Lang.t("k.48ed0bfc5a")).append(it.monthDay).append(Lang.t("k.7b12b4837c"));
             if (it.timeFrom != null && it.timeTo != null) {
                 sb.append(' ').append(it.timeFrom);
             }
             return sb.toString();
         }
         if (it.weekdays.isEmpty()) {
-            sb.append("每 ").append(it.intervalSeconds).append(" 秒");
+            sb.append(Lang.t("k.2b34e9fbf7")).append(it.intervalSeconds).append(Lang.t("k.2136b197d3"));
         } else {
             java.util.List<String> names = new java.util.ArrayList<>();
-            String[] wd = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+            String[] wd = {"", Lang.t("k.2815769668"), Lang.t("k.805e852446"), Lang.t("k.1037f4b07d"), Lang.t("k.ccae71e45a"), Lang.t("k.6bde4e570b"), Lang.t("k.30892f00b3"), Lang.t("k.6fc56ccf32")};
             for (int d = 1; d <= 7; d++) {
                 if (it.weekdays.contains(d)) {
                     names.add(wd[d]);
                 }
             }
-            sb.append(String.join("/", names)).append(" 每 ")
-                    .append(it.intervalSeconds).append(" 秒");
+            sb.append(String.join("/", names)).append(Lang.t("k.cbcafaefea"))
+                    .append(it.intervalSeconds).append(Lang.t("k.2136b197d3"));
         }
         if (it.timeFrom != null && it.timeTo != null) {
-            sb.append("，仅在 ").append(it.timeFrom).append("-").append(it.timeTo);
+            sb.append(Lang.t("k.ec3ec89549")).append(it.timeFrom).append("-").append(it.timeTo);
         }
         return sb.toString();
     }
@@ -543,26 +544,26 @@ public final class Announcer {
     public String describe() {
         StringBuilder sb = new StringBuilder();
         boolean enabled = config.getBoolean("system.announce.enable", false);
-        sb.append("定时广播：").append(enabled ? "已开启" : "已关闭").append('\n');
+        sb.append(Lang.t("k.c85ad9a08a")).append(enabled ? Lang.t("k.7ec124de94") : Lang.t("k.6c7d80eed6")).append('\n');
         java.util.List<String> groups = targetGroups("system.announce.groups");
-        sb.append("目标群：").append(groups.isEmpty() ? "（未指定，回退通知/转发群）"
+        sb.append(Lang.t("k.122dbf7f12")).append(groups.isEmpty() ? Lang.t("k.f271358cce")
                 : String.join(", ", groups)).append('\n');
         java.util.List<Item> snapshot;
         synchronized (items) {
             snapshot = new ArrayList<>(items);
         }
         if (snapshot.isEmpty()) {
-            sb.append("\n还没有配置任何定时消息。\n")
-                    .append("在 config.yml 的 system.announce.items 里加，例如：\n")
+            sb.append(Lang.t("k.303d3cfb9f"))
+                    .append(Lang.t("k.4d205bbec7"))
                     .append("  system:\n")
                     .append("    announce:\n")
                     .append("      enable: true\n")
                     .append("      items:\n")
                     .append("        - interval: 1800\n")
-                    .append("          message: \"服务器在线 {online}/{max} 人，欢迎加入！\"");
+                    .append(Lang.t("k.9e89d0eba2"));
             return sb.toString();
         }
-        sb.append("共 ").append(snapshot.size()).append(" 条：\n");
+        sb.append(Lang.t("k.ad81f5ea60")).append(snapshot.size()).append(Lang.t("k.fe5de2a002"));
         long now = System.currentTimeMillis();
         for (int i = 0; i < snapshot.size(); i++) {
             Item it = snapshot.get(i);
@@ -573,7 +574,7 @@ public final class Announcer {
             // 倒计时只对「按间隔」类有意义：一次性条的 nextDueAt 恒为 0，
             // 定时类（每天/每周/每月）在等时间窗口，算出「约 0 秒后」都很怪
             if (it.at == null && it.timeFrom == null && remain > 0) {
-                sb.append("（约 ").append(remain).append(" 秒后）");
+                sb.append(Lang.t("k.4a4d159122")).append(remain).append(Lang.t("k.7d393e10f0"));
             }
             sb.append(' ').append(text).append('\n');
         }
@@ -589,11 +590,11 @@ public final class Announcer {
             snapshot = new ArrayList<>(items);
         }
         if (snapshot.isEmpty()) {
-            return "还没有配置任何定时消息（见 system.announce.items）。";
+            return Lang.t("k.988e428949");
         }
         int idx = index - 1;
         if (idx < 0 || idx >= snapshot.size()) {
-            return "序号超范围：共 " + snapshot.size() + " 条。";
+            return Lang.t("k.4c50d53b99") + snapshot.size() + Lang.t("k.955a56a16d");
         }
         Item it = snapshot.get(idx);
         int online = 0;
@@ -622,7 +623,7 @@ public final class Announcer {
         synchronized (items) {
             it.nextDueAt = System.currentTimeMillis() + it.intervalSeconds * 1000L;
         }
-        return "已发送第 " + index + " 条到 " + sent + " 个群：" + text;
+        return Lang.t("k.5e836d10f7") + index + Lang.t("k.6eea88b87d") + sent + Lang.t("k.782fd1f631") + text;
     }
 
     // ------------------------------------------------------------------ //
@@ -773,7 +774,7 @@ public final class Announcer {
                 if (lastedSec >= 5
                         && config.getBoolean("system.lag_alert.recover_notice", true)) {
                     String txt = String.format(
-                            "服务器卡顿已恢复\n持续约 %d 秒\n最低 TPS：%.2f\n当前 TPS：%.2f",
+                            Lang.t("k.7446106174"),
                             lastedSec, minTps, stats.tps);
                     for (String groupId : targetGroups("system.lag_alert.groups")) {
                         try {
@@ -809,7 +810,7 @@ public final class Announcer {
         lastAlertAt = now;
         alerting = true;
         String text = String.format(
-                "【卡顿告警】服务器卡顿\n当前 TPS：%.2f（阈值 %.1f）\n平均每 tick：%.2f ms（阈值 %.0f ms）\n样本：%d",
+                Lang.t("k.47b5365ef9"),
                 stats.tps, rawThreshold, stats.averageMs, msThreshold, stats.samples);
         LOGGER.warn("[告警] TPS {}（阈值 {}）/ 平均 tick {}ms（阈值 {}ms），推送告警",
                 String.format("%.2f", stats.tps), rawThreshold,

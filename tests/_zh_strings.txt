@@ -1,4 +1,4 @@
-KeleServerLinkMod.java:76	);
+KeleServerLinkMod.java:77	);
 
     /** 配置。 */
     private YamlConfig config;
@@ -43,7 +43,7 @@ KeleServerLinkMod.java:76	);
 
     /** 当前模式（onebot / ws）。 */
     private String mode = 
-KeleServerLinkMod.java:120	;
+KeleServerLinkMod.java:121	;
     /**
      * 是否使用**内置官方转接器**（type=onebot + onebot.mode=embedded）。
      *
@@ -56,7 +56,7 @@ KeleServerLinkMod.java:120	;
     private EmbeddedGensokyo embeddedGensokyo;
     /** 上次实际生效的官方凭证（热重载时判断是否要重建连接器）。 */
     private String lastOfficialAppid = 
-KeleServerLinkMod.java:133	;
+KeleServerLinkMod.java:134	;
     private boolean lastOfficialSandbox;
 
     /**
@@ -89,7 +89,7 @@ KeleServerLinkMod.java:133	;
             final int idx = i;
             arr[i] = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, 
-KeleServerLinkMod.java:165	 + idx);
+KeleServerLinkMod.java:166	 + idx);
                 t.setDaemon(true);
                 return t;
             });
@@ -128,7 +128,7 @@ KeleServerLinkMod.java:165	 + idx);
      * 发不出去，而且日志里连一次发送尝试都没有（真机反馈）。
      */
     private volatile String lastActiveGroupId = 
-KeleServerLinkMod.java:203	;
+KeleServerLinkMod.java:204	;
 
     /** 投票系统（关键词驱动 + 命令查看；结算由调度任务每秒推进）。 */
     private VoteSystem voteSystem;
@@ -171,8 +171,8 @@ KeleServerLinkMod.java:203	;
         // 编译期无法发现 —— 泛型擦除后 addListener 只看 lambda 参数类型）
         NeoForge.EVENT_BUS.addListener(this::onAdvancementEarn);
         NeoForge.EVENT_BUS.addListener(this::onLivingDeath);
-        LOGGER.info(
-KeleServerLinkMod.java:246	);
+        LOGGER.info(Lang.t(
+KeleServerLinkMod.java:247	));
     }
 
     // ------------------------------------------------------------------ //
@@ -190,21 +190,76 @@ KeleServerLinkMod.java:246	);
             initVote();
         } catch (Exception e) {
             LOGGER.error(
-KeleServerLinkMod.java:263	, e.toString(), e);
+KeleServerLinkMod.java:264	, e.toString(), e);
         }
         // 开机通知（在初始化完成后发 —— 网关已就绪才发得出去）
         if (config != null
                 && config.getBoolean(
-KeleServerLinkMod.java:268	[服务器已启动]
-KeleServerLinkMod.java:302	[统计] 结算 {} 在线时长失败: {}
-KeleServerLinkMod.java:312	[服务器正在关闭]
-KeleServerLinkMod.java:314	[Kele] 关机通知发送失败: {}
-KeleServerLinkMod.java:322	[统计] 关服结算在线时长失败: {}
-KeleServerLinkMod.java:340	【投票通过】服务器将在 5 秒后关闭。
-KeleServerLinkMod.java:348	[投票] 关服动作失败: {}
-KeleServerLinkMod.java:366	[投票] 结算异常: {}
-KeleServerLinkMod.java:377	[广播/告警] 推进异常: {}
-KeleServerLinkMod.java:385	));
+KeleServerLinkMod.java:269	));
+        }
+    }
+
+    /**
+     * 把「当前在线玩家」的时长结算到 stats，并把起点重置为现在。
+     *
+     * <p><b>为什么需要</b>：在线时长原来只在 {@code PlayerLoggedOutEvent}
+     * 里结算。服务器**崩溃 / 被强杀**时玩家不会触发 logout，`loginTimes`
+     * 里的整段时长就随进程消失（用户反馈「重启时还有玩家在线，这次时长
+     * 不计入」）。
+     *
+     * <p>定期结算把损失限制在结算间隔内（当前 1 分钟），而不是整段会话。
+     */
+    private void flushOnlineTime() {
+        long now = System.currentTimeMillis();
+        lastOnlineFlushAt = now;
+        if (playerStats == null || loginTimes.isEmpty()) {
+            return;
+        }
+        for (java.util.Map.Entry<String, Long> e : loginTimes.entrySet()) {
+            Long start = e.getValue();
+            if (start == null) {
+                continue;
+            }
+            long elapsedMs = now - start;
+            if (elapsedMs < 1000L) {
+                continue;
+            }
+            try {
+                playerStats.addOnlineSeconds(e.getKey(), elapsedMs / 1000L);
+                // 重置起点：下次只结算增量，不会重复累加
+                e.setValue(now);
+            } catch (Exception ex) {
+                LOGGER.debug(
+KeleServerLinkMod.java:303	, e.getKey(), ex.toString());
+            }
+        }
+    }
+
+    private void onServerStopping(ServerStoppingEvent event) {
+        // 关机通知（先发再停连接器 —— 停了就发不出去了）
+        if (config != null
+                && config.getBoolean(
+KeleServerLinkMod.java:315	[Kele] 关机通知发送失败: {}
+KeleServerLinkMod.java:323	[统计] 关服结算在线时长失败: {}
+KeleServerLinkMod.java:341	));
+            try {
+                serverInstance.execute(() -> {
+                    // 再等 5 秒：QQ 发送是异步的，立即 halt 可能丢消息
+                    java.util.concurrent.CompletableFuture.delayedExecutor(5, java.util.concurrent.TimeUnit.SECONDS)
+                            .execute(() -> serverInstance.halt(false));
+                });
+            } catch (Exception e) {
+                LOGGER.error(
+KeleServerLinkMod.java:367	[投票] 结算异常: {}
+KeleServerLinkMod.java:378	), e.toString());
+            }
+        }, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
+        // 定时广播 + 卡顿告警：与投票共用这条秒级调度（少开线程）
+        announcer = new Announcer(config, () -> serverInstance, this::sendToGroup);
+        // 群内添加的条目存独立 json（写 config.yml 会抹掉用户注释）
+        java.nio.file.Path announceDir = serverInstance.getServerDirectory()
+                .resolve(
+KeleServerLinkMod.java:386	));
         announceWizard = new com.kele.serverlink.system.AnnounceWizard(announcer);
         // **补注入**：startConnector 里那两行执行时 announcer 还没创建
         // （initVote 在 startConnector 之后运行），当时传进去的是 null。
@@ -225,20 +280,19 @@ KeleServerLinkMod.java:385	));
         if (startupCommands.enabled()) {
             try {
                 LOGGER.info(
-KeleServerLinkMod.java:407	[Kele] 启动指令执行异常: {}
-KeleServerLinkMod.java:410	[Kele] 投票系统已初始化
-KeleServerLinkMod.java:423	);
+KeleServerLinkMod.java:408	[Kele] 启动指令执行异常: {}
+KeleServerLinkMod.java:411	[Kele] 投票系统已初始化
+KeleServerLinkMod.java:424	);
         // 日志文件与配置放同一目录：排障时把整个 config/keleserverlink/ 打包即可
         KeleFileLog.init(configDir);
         Path configFile = configDir.resolve(
-KeleServerLinkMod.java:431	[Kele] 读取配置失败: {}
-KeleServerLinkMod.java:438	)) {
+KeleServerLinkMod.java:432	[Kele] 读取配置失败: {}
+KeleServerLinkMod.java:439	)) {
                 // 内置官方转接器：复用 ws 的官方协议栈
                 embeddedOneBot = true;
                 mode = 
-KeleServerLinkMod.java:444	[Kele] 配置已加载：{}（连接方式={}{}）
-KeleServerLinkMod.java:445	，内置官方转接器
-KeleServerLinkMod.java:445	);
+KeleServerLinkMod.java:445	[Kele] 配置已加载：{}（连接方式={}{}）
+KeleServerLinkMod.java:446	);
     }
 
     /**
@@ -251,14 +305,14 @@ KeleServerLinkMod.java:445	);
      */
     private static String normalizeMode(String raw) {
         String v = raw == null ? 
-KeleServerLinkMod.java:465	[Kele] 未知连接方式 '{}'，按 onebot 处理
-KeleServerLinkMod.java:467	;
+KeleServerLinkMod.java:466	[Kele] 未知连接方式 '{}'，按 onebot 处理
+KeleServerLinkMod.java:468	;
     }
 
     /** 初始化绑定系统。 */
     private void initBound(MinecraftServer server) {
         Path dataDir = server.getServerDirectory().resolve(
-KeleServerLinkMod.java:490	));
+KeleServerLinkMod.java:491	));
         activeWhiteList.load();
 
         commandExecutor = new CommandExecutor(server);
@@ -287,7 +341,7 @@ KeleServerLinkMod.java:490	));
                 } catch (Exception e) {
                     sentFail.incrementAndGet();
                     LOGGER.warn(
-KeleServerLinkMod.java:518	, groupId, e.toString());
+KeleServerLinkMod.java:519	, groupId, e.toString());
                 }
             });
         }
@@ -304,20 +358,42 @@ KeleServerLinkMod.java:518	, groupId, e.toString());
             return false;
         }
         String host = config.getString(
-KeleServerLinkMod.java:541	[Kele] OneBot 地址变化：{} -> {}
-KeleServerLinkMod.java:545	[Kele] OneBot token 变化，需要重建连接
-KeleServerLinkMod.java:565	[Kele] 官方凭证变化：appid {} -> {}
-KeleServerLinkMod.java:566	(空)
-KeleServerLinkMod.java:566	(已填)
-KeleServerLinkMod.java:567	(空)
-KeleServerLinkMod.java:567	(已填)
-KeleServerLinkMod.java:583	OneBot 未连接
-KeleServerLinkMod.java:593	[Kele] connector.QQ.enable=false，跳过 QQ 连接
-KeleServerLinkMod.java:602	[Kele] OneBot 连接参数已变化，重建连接器
-KeleServerLinkMod.java:607	[Kele] 官方凭证已变化，重建连接器
-KeleServerLinkMod.java:611	[Kele] 当前连接器未连接，重载后重建
-KeleServerLinkMod.java:614	[Kele] 连接模式与参数均未变（{}），复用现有连接器
-KeleServerLinkMod.java:619	.equals(mode)) {
+KeleServerLinkMod.java:542	[Kele] OneBot 地址变化：{} -> {}
+KeleServerLinkMod.java:546	[Kele] OneBot token 变化，需要重建连接
+KeleServerLinkMod.java:566	[Kele] 官方凭证变化：appid {} -> {}
+KeleServerLinkMod.java:568	));
+        }
+        return changed;
+    }
+
+    /** 按配置启动连接器。 */
+    private void startConnector() {
+        startConnector(null);
+    }
+
+    /**
+     * 按配置启动连接器。
+     *
+     * @param previousMode 热重载前的模式；为 {@code null} 表示首次启动
+     *        （无条件建连接器）。热重载时传入旧模式 —— <b>模式与连接参数
+     *        都没变才复用</b>：旧实现无条件 stop+重建，后果是 ① 正在处理的
+     *        命令回复拿到已停止的旧客户端（
+KeleServerLinkMod.java:584	，回复丢失）；
+     *        ② 事件线程里触发重连循环把重连线程打断（InterruptedException）。
+     *        但**连接参数（host/port/path/token）改了必须重建** ——
+     *        客户端把这些存在构造时的 final 字段里，复用等于改配置不生效
+     *        （用户改了 token 却不重启服务器 → 永远 4001 循环）。
+     */
+    private void startConnector(String previousMode) {
+        // 总开关：connector.QQ.enable = false → 完全不连 QQ（MC→QQ 也不再发送）。
+        // 之前这个开关声明了但从未读取 —— 用户关掉 QQ 连接器仍然照连。
+        if (!config.getBoolean(
+KeleServerLinkMod.java:594	[Kele] connector.QQ.enable=false，跳过 QQ 连接
+KeleServerLinkMod.java:603	[Kele] OneBot 连接参数已变化，重建连接器
+KeleServerLinkMod.java:608	[Kele] 官方凭证已变化，重建连接器
+KeleServerLinkMod.java:612	[Kele] 当前连接器未连接，重载后重建
+KeleServerLinkMod.java:615	[Kele] 连接模式与参数均未变（{}），复用现有连接器
+KeleServerLinkMod.java:620	.equals(mode)) {
                 startWsMode();
             } else {
                 startOneBotMode();
@@ -372,8 +448,7 @@ KeleServerLinkMod.java:619	.equals(mode)) {
             config.reload();
         } catch (Exception e) {
             LOGGER.error(
-KeleServerLinkMod.java:674	配置文件读取失败：
-KeleServerLinkMod.java:685	;
+KeleServerLinkMod.java:686	;
             }
         }
         if (embeddedOneBot != previousEmbedded) {
@@ -390,12 +465,10 @@ KeleServerLinkMod.java:685	;
             announcer.reload();
         }
         LOGGER.info(
-KeleServerLinkMod.java:703	[Kele] 重载后连接器未建立 —— 请检查配置：{}
-KeleServerLinkMod.java:704	appid/secret 是否填写
-KeleServerLinkMod.java:704	host/port 是否正确
-KeleServerLinkMod.java:706	[Kele] 重载后连接器尚未连上（会自行重试）；持续失败请看 keleserverlink.log
-KeleServerLinkMod.java:721	[Kele] onebot 模式：连接 {}
-KeleServerLinkMod.java:727	);
+KeleServerLinkMod.java:704	[Kele] 重载后连接器未建立 —— 请检查配置：{}
+KeleServerLinkMod.java:707	[Kele] 重载后连接器尚未连上（会自行重试）；持续失败请看 keleserverlink.log
+KeleServerLinkMod.java:722	[Kele] onebot 模式：连接 {}
+KeleServerLinkMod.java:728	);
                     }
 
                     @Override
@@ -410,10 +483,10 @@ KeleServerLinkMod.java:727	);
     /** 启动 ws 模式（官方直连）。 */
     private void startWsMode() {
         String appid = config.getString(
-KeleServerLinkMod.java:744	[Kele] ws 模式需要配置 connector.QQ.connection.official.appid / secret
-KeleServerLinkMod.java:750	[Kele] ws 凭证缺失，回退继续使用现有连接器（模式仍标记为 {}）
-KeleServerLinkMod.java:761	[Kele] 使用沙箱环境（未发布机器人必须开这个）
-KeleServerLinkMod.java:769	));
+KeleServerLinkMod.java:745	[Kele] ws 模式需要配置 connector.QQ.connection.official.appid / secret
+KeleServerLinkMod.java:751	[Kele] ws 凭证缺失，回退继续使用现有连接器（模式仍标记为 {}）
+KeleServerLinkMod.java:762	[Kele] 使用沙箱环境（未发布机器人必须开这个）
+KeleServerLinkMod.java:770	));
         idMapper.load();
         int intents = buildIntents();
         wsClient = new QQOfficialWSClient(wsApi, wsTokenManager, intents, wsReplyPool,
@@ -424,7 +497,7 @@ KeleServerLinkMod.java:769	));
             embeddedGensokyo = new EmbeddedGensokyo(wsApi, idMapper, config, appid);
             gateway = new OneBotGateway(embeddedGensokyo);
             LOGGER.info(
-KeleServerLinkMod.java:779	);
+KeleServerLinkMod.java:780	);
             wsClient.connect();
             return;
         }
@@ -451,7 +524,7 @@ KeleServerLinkMod.java:779	);
     private int buildIntents() {
         int intents = 0;
         if (config.getBoolean(
-KeleServerLinkMod.java:817	, false)) {
+KeleServerLinkMod.java:818	, false)) {
             intents |= QQProtocol.INTENT_INTERACTION;
         }
         return intents;
@@ -476,9 +549,9 @@ KeleServerLinkMod.java:817	, false)) {
     private void onConnectorState(boolean connected, String reason) {
         if (connected) {
             LOGGER.info(
-KeleServerLinkMod.java:843	[Kele] QQ 连接断开：{}
-KeleServerLinkMod.java:848	[Kele] QQ 官方直连鉴权成功
-KeleServerLinkMod.java:853	);
+KeleServerLinkMod.java:844	[Kele] QQ 连接断开：{}
+KeleServerLinkMod.java:849	[Kele] QQ 官方直连鉴权成功
+KeleServerLinkMod.java:854	);
             ((WsGateway) gateway).setSelfId(botId);
         }
     }
@@ -496,10 +569,7 @@ KeleServerLinkMod.java:853	);
      */
     private void handleOneBotNotice(JsonObject raw) {
         if (!config.getBoolean(
-KeleServerLinkMod.java:886	群成员
-KeleServerLinkMod.java:888	系统
-KeleServerLinkMod.java:888	 撤回了一条消息
-KeleServerLinkMod.java:888	));
+KeleServerLinkMod.java:889	));
     }
 
     /** onebot 模式事件。 */
@@ -507,7 +577,7 @@ KeleServerLinkMod.java:888	));
         // 自己发出的消息（部分 OneBot 实现会上报 message_sent）→ 必须忽略，
         // 否则 QQ→MC→QQ→MC… 回声死循环。
         if (
-KeleServerLinkMod.java:895	.equals(postType)) {
+KeleServerLinkMod.java:896	.equals(postType)) {
             return;
         }
         // 群消息撤回（notice/group_recall）：注入 MC 提示。
@@ -515,10 +585,10 @@ KeleServerLinkMod.java:895	.equals(postType)) {
         // 「有人撤回了一条消息」，无法回显内容（协议限制，非实现取舍）。
         // 官方 ws 模式没有撤回事件，该能力仅 onebot 模式可用。
         if (
-KeleServerLinkMod.java:916	);
+KeleServerLinkMod.java:917	);
         // sender 是对象：取 nickname / card
         if (raw.has(
-KeleServerLinkMod.java:921	);
+KeleServerLinkMod.java:922	);
             senderName = !card.isEmpty() ? card : nickname;
         }
 
@@ -526,8 +596,8 @@ KeleServerLinkMod.java:921	);
         // false（默认）→ 忽略机器人自身发出的消息，避免「QQ→MC→QQ」死循环。
         // true → 放行（用户明确要转发其他机器人的消息时）。
         if (!config.getBoolean(
-KeleServerLinkMod.java:931	[Kele] 忽略机器人自身的消息（forward_other_bot=false）
-KeleServerLinkMod.java:936	));
+KeleServerLinkMod.java:932	[Kele] 忽略机器人自身的消息（forward_other_bot=false）
+KeleServerLinkMod.java:937	));
         if (segments.isEmpty()) {
             return;
         }
@@ -561,7 +631,7 @@ KeleServerLinkMod.java:936	));
      * 后台刷新一次。
      */
     private volatile String cachedSelfId = 
-KeleServerLinkMod.java:969	;
+KeleServerLinkMod.java:970	;
 
     /** 取机器人自身 ID（带缓存）。 */
     private String currentSelfId() {
@@ -571,13 +641,13 @@ KeleServerLinkMod.java:969	;
         }
         if (gateway == null) {
             return 
-KeleServerLinkMod.java:978	;
+KeleServerLinkMod.java:979	;
         }
         // 内置官方转接器：openid 形态的 bot 标识取不到真实 QQ 号，
         // 用配置里的 appid 作为 self_id（用于过滤自身消息）
         if (embeddedOneBot) {
             String appid = config.getString(
-KeleServerLinkMod.java:983	);
+KeleServerLinkMod.java:984	);
             if (!appid.isEmpty()) {
                 cachedSelfId = appid;
                 return appid;
@@ -592,7 +662,7 @@ KeleServerLinkMod.java:983	);
         } catch (Exception e) {
             // 取不到不影响主流程（下条消息再试）
             return 
-KeleServerLinkMod.java:997	;
+KeleServerLinkMod.java:998	;
         }
     }
 
@@ -610,7 +680,7 @@ KeleServerLinkMod.java:997	;
      */
     private boolean shouldAcceptGroupMessage(String groupId) {
         List<String> listen = config.getIdList(
-KeleServerLinkMod.java:1015	);
+KeleServerLinkMod.java:1016	);
         if (listen.isEmpty() && admin.isEmpty()) {
             return true; // 未配置 → 不做过滤
         }
@@ -634,17 +704,17 @@ KeleServerLinkMod.java:1015	);
     private void onWsDispatch(String eventType, Integer seq, JsonObject payload, String eventId)
             throws Exception {
         boolean isGroup = 
-KeleServerLinkMod.java:1050	);
+KeleServerLinkMod.java:1051	);
 
         // 入池：用于被动回复（绕开主动消息限额）
         if (!msgId.isEmpty()) {
             wsReplyPool.add(isGroup ? groupOpenid : 
-KeleServerLinkMod.java:1054	 + userOpenid, msgId, eventId);
+KeleServerLinkMod.java:1055	 + userOpenid, msgId, eventId);
         }
 
         // 提取正文
         String plain = 
-KeleServerLinkMod.java:1066	);
+KeleServerLinkMod.java:1067	);
             }
         }
         // **解析 attachments**（官方把图片/语音/文件放在这里，不在 content 里）：
@@ -658,7 +728,7 @@ KeleServerLinkMod.java:1066	);
         }
 
         String displayName = 
-KeleServerLinkMod.java:1083	);
+KeleServerLinkMod.java:1084	);
             if (!nick.isEmpty()) {
                 displayName = nick;
             }
@@ -677,7 +747,7 @@ KeleServerLinkMod.java:1083	);
             } else {
                 List<String> slots = new ArrayList<>();
                 slots.addAll(config.getIdList(
-KeleServerLinkMod.java:1102	));
+KeleServerLinkMod.java:1103	));
                 String bound = idMapper.autoBindSlot(groupOpenid, slots);
                 groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
             }
@@ -699,7 +769,7 @@ KeleServerLinkMod.java:1102	));
             JsonObject oneBotEvent = embeddedGensokyo.toOneBotEvent(eventType, payload, eventId);
             if (oneBotEvent != null) {
                 onOneBotEvent(
-KeleServerLinkMod.java:1124	), oneBotEvent);
+KeleServerLinkMod.java:1125	), oneBotEvent);
             }
             return;
         }
@@ -769,7 +839,7 @@ KeleServerLinkMod.java:1124	), oneBotEvent);
         // 原版语义：这些用户（如 Q 群管家）的消息**完全忽略**，任何系统
         // 都不处理。必须放在最前面 —— 否则它们触发关键词/投票/绑定提醒。
         if (config.getIdList(
-KeleServerLinkMod.java:1193	).contains(userId)) {
+KeleServerLinkMod.java:1194	).contains(userId)) {
             return;
         }
         String commandPrefix = config.getCommandPrefix();
@@ -798,14 +868,12 @@ KeleServerLinkMod.java:1193	).contains(userId)) {
         // 单 mod 没有「其他连接器」可转发，把 QQ 消息打到服务器控制台，
         // 让服主在终端就能看到群聊，不必切窗口
         if (config.getBoolean(
-KeleServerLinkMod.java:1222	群 
-KeleServerLinkMod.java:1222	私聊
-KeleServerLinkMod.java:1223	[QQ消息] {} {}: {}
-KeleServerLinkMod.java:1230	) 必失败。
+KeleServerLinkMod.java:1224	[QQ消息] {} {}: {}
+KeleServerLinkMod.java:1231	) 必失败。
         if (!isCommand && banWordSystem != null
                 && config.getBoolean(
-KeleServerLinkMod.java:1235	[违禁词] 拦截群 {} 的消息: {}
-KeleServerLinkMod.java:1243	, true)) {
+KeleServerLinkMod.java:1236	[违禁词] 拦截群 {} 的消息: {}
+KeleServerLinkMod.java:1244	, true)) {
             String[] hit = keyWordSystem.match(plain);
             if (hit != null && !hit[1].isEmpty()) {
                 asyncReply(isGroup, groupId, userId, hit[1]);
@@ -814,8 +882,27 @@ KeleServerLinkMod.java:1243	, true)) {
 
         // 绑定关系：QQ 号 → 游戏 ID（用绑定后的游戏名做显示名）
         BoundSystem.Player player = boundSystem.findByAccount(
-KeleServerLinkMod.java:1257	QQ用户
-KeleServerLinkMod.java:1277	, userId) == null) {
+KeleServerLinkMod.java:1258	);
+        }
+
+        // ---- 命令不注入游戏（与旧插件行为一致）----
+        // 管理员的 #执行 / #绑定 等指令进全服聊天框 = 管理动作当众泄露；
+        // 命令交给命令系统后直接返回。
+        if (isCommand) {
+            handleCommand(isGroup, groupId, userId, displayName,
+                    commandProbe.substring(commandPrefix.length()).trim());
+            return;
+        }
+
+        // 记录最近活跃群（供 MC→QQ 在未配置转发群时回退）
+        if (isGroup && groupId != null && !groupId.isEmpty()) {
+            lastActiveGroupId = groupId;
+        }
+
+        // ---- 绑定提醒（bound_notice）----
+        // 群成员发言但未绑定 → 提示一次（默认 10 分钟内不重复，防刷屏）。
+        if (isGroup && config.getBoolean(
+KeleServerLinkMod.java:1278	, userId) == null) {
             long now = System.currentTimeMillis();
             Long last = boundNoticeAt.get(userId);
             long cooldownMs = 10 * 60 * 1000L;
@@ -825,16 +912,59 @@ KeleServerLinkMod.java:1277	, userId) == null) {
                     boundNoticeAt.entrySet().removeIf(e -> now - e.getValue() > cooldownMs);
                 }
                 boundNoticeAt.put(userId, now);
-                sendToGroup(groupId, 
-KeleServerLinkMod.java:1288	发送「
-KeleServerLinkMod.java:1288	绑定 <游戏ID>」完成绑定
-KeleServerLinkMod.java:1289	（绑定后才能使用投票、白名单等功能）。
-KeleServerLinkMod.java:1335	, true)) {
+                sendToGroup(groupId, Lang.t(
+KeleServerLinkMod.java:1290	));
+            }
+        }
+
+        // ---- 投票关键词（群内发起 / 表决 / 弃票）----
+        // 位置在命令之后、注入之前：投票是「群内集体动作」，命中后自己
+        // 回复结果，**不进游戏聊天框**（否则全服看到一串「同意」「反对」
+        // 却不知在投什么）。原版同样在此处截断。
+        if (voteSystem != null) {
+            boolean adminForVote = commandSystem != null
+                    && commandSystem.isAdmin(userId, isGroup ? groupId : null);
+            // 用剥过 @ 的文本判定投票关键词：官方 content 以 @<openid> 开头，
+            // 用原文则 startsWith(“同意”) 永远不匹配 → ws 模式投票全失效
+            String voteReply = voteSystem.handleKeyword(
+                    isGroup, groupId, userId, displayName, adminForVote, commandProbe);
+            if (voteReply != null) {
+                if (isGroup) {
+                    sendToGroup(groupId, voteReply);
+                } else {
+                    sendToUser(userId, voteReply);
+                }
+                return;
+            }
+        }
+
+        // ---- 私聊不注入游戏（隐私）----
+        // 私聊是对话双方的私密内容，打进全服聊天等于公开。私聊只参与
+        // 命令/关键词等系统（上面已处理），不进游戏聊天框。
+        if (!isGroup) {
+            return;
+        }
+
+        // 群名（自定义群名优先）
+        //
+        // 查找要**同时支持两种配法**：
+        //   1) 配真实群号（1135458138）—— 用户直觉，官方模式下收到的却是虚拟号
+        //   2) 配虚拟号（400xxxxxx）—— 能精确命中，但用户通常不知道号是多少
+        // 所以先用 groupId 直接查；查不到就把 groupId 当虚拟号反查 openid，
+        // 再由 openid 找到配置的槽位号（真实群号）再查一次。
+        String groupName = groupNameFor(groupId);
+
+        // ---- 注入 MC 前检查开关 ----
+        // connector.minecraft.enable=false（不注入游戏）
+        // connector.minecraft.enable_receive=false（不接收其他来源的转发）
+        // 这两个开关之前在配置里声明了却从未读取 —— 用户关掉仍照样注入。
+        if (!config.getBoolean(
+KeleServerLinkMod.java:1336	, true)) {
             return;
         }
         // native_chat.enable=false → 保留旧行为语义：不注入系统消息通道
         if (!config.getBoolean(
-KeleServerLinkMod.java:1344	);
+KeleServerLinkMod.java:1345	);
 
         Component component = ChatInjector.buildComponent(
                 groupName, showGroupPrefix, displayName, plain, prefixColor);
@@ -872,8 +1002,8 @@ KeleServerLinkMod.java:1344	);
                     // 之前只判断 replied，导致先回「未知命令」再补一条
                     // 「正在查询」（真机看到的怪现象）。
                     if (!replied.get() && !finished.get()) {
-                        asyncReply(isGroup, groupId, userId, 
-KeleServerLinkMod.java:1382	);
+                        asyncReply(isGroup, groupId, userId, Lang.t(
+KeleServerLinkMod.java:1383	));
                     }
                 }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
@@ -894,13 +1024,28 @@ KeleServerLinkMod.java:1382	);
             // 未识别的子命令必须给反馈：以前一律静默（execute 返回 false 没人看），
             // 用户打错一个字就完全没响应，很容易误判成「mod 挂了」。
             String sub = command == null ? 
-KeleServerLinkMod.java:1407	未知命令：
-KeleServerLinkMod.java:1407	\n发 
-KeleServerLinkMod.java:1408	帮助 查看可用命令。
-KeleServerLinkMod.java:1425	+userId 归入对应分区。
+KeleServerLinkMod.java:1409	));
+        }
+    }
+
+    /**
+     * 把文本回复到命令来源。
+     *
+     * <p>群消息回群、私聊回私聊 —— 与来源一致，避免群里的命令被回私信。
+     */
+    private void replyTo(CommandSystem.Context ctx, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        List<Segment> segs = new ArrayList<>();
+        segs.add(Segment.text(text));
+        // 命令回复也走分区执行器：事件线程直接同步发会（a）占住单线程事件
+        // 流水 15s（其后所有消息排队）；（b）与聊天转发并发发同群撞 msg_seq。
+        // 私聊 key 用 
+KeleServerLinkMod.java:1426	+userId 归入对应分区。
         final String target = ctx.isGroup ? ctx.groupId : (
-KeleServerLinkMod.java:1438	[Kele] 回复失败: {}
-KeleServerLinkMod.java:1451	, true)) {
+KeleServerLinkMod.java:1439	[Kele] 回复失败: {}
+KeleServerLinkMod.java:1452	, true)) {
             return;
         }
         ServerPlayer player = event.getPlayer();
@@ -910,7 +1055,7 @@ KeleServerLinkMod.java:1451	, true)) {
         }
         // 忽略命令（命令不进本事件，但保险起见过滤 / 开头）
         if (text.startsWith(
-KeleServerLinkMod.java:1460	)) {
+KeleServerLinkMod.java:1461	)) {
             return;
         }
         // **必须剥 MC 颜色码**：modded 服务器（Forge/NeoForge 生态）的聊天
@@ -928,7 +1073,7 @@ KeleServerLinkMod.java:1460	)) {
         // 占位符：{display_name} = 源名称（如 Minecraft）/自定义群名，
         // {sender} = 玩家名。与旧插件模板语义一致。
         String sourceName = config.getString(
-KeleServerLinkMod.java:1477	);
+KeleServerLinkMod.java:1478	);
         String message = renderChatTemplate(sourceName, senderName) + text;
 
         // 异步发送：绝不在主线程做 HTTP；按群分区并行（同群串行）
@@ -944,7 +1089,7 @@ KeleServerLinkMod.java:1477	);
                 } catch (Exception e) {
                     sentFail.incrementAndGet();
                     LOGGER.warn(
-KeleServerLinkMod.java:1492	, groupId, e.toString());
+KeleServerLinkMod.java:1493	, groupId, e.toString());
                 }
             });
         }
@@ -957,7 +1102,7 @@ KeleServerLinkMod.java:1492	, groupId, e.toString());
      * <pre>
      * chat_templates:
      *   - 
-KeleServerLinkMod.java:1505	: 1
+KeleServerLinkMod.java:1506	: 1
      * </pre>
      * 按权重随机选一条；配置为空或解析失败时回退 {@code [名字]: }。
      */
@@ -965,7 +1110,7 @@ KeleServerLinkMod.java:1505	: 1
         List<String> templates = new ArrayList<>();
         List<Integer> weights = new ArrayList<>();
         Object raw = config.getRaw(
-KeleServerLinkMod.java:1557	;
+KeleServerLinkMod.java:1558	;
         }
     }
 
@@ -981,7 +1126,7 @@ KeleServerLinkMod.java:1557	;
     private String groupNameFor(String groupId) {
         if (groupId == null || groupId.isEmpty()) {
             return 
-KeleServerLinkMod.java:1581	);
+KeleServerLinkMod.java:1582	);
         if (!custom.isEmpty()) {
             Object v = custom.get(groupId);
             if (v == null && idMapper != null) {
@@ -999,7 +1144,7 @@ KeleServerLinkMod.java:1581	);
             }
         }
         return 
-KeleServerLinkMod.java:1598	;
+KeleServerLinkMod.java:1599	;
     }
 
     /**
@@ -1012,7 +1157,7 @@ KeleServerLinkMod.java:1598	;
      */
     private List<String> forwardGroupIds() {
         List<String> ids = config.getIdList(
-KeleServerLinkMod.java:1612	);
+KeleServerLinkMod.java:1613	);
         }
         if (ids.isEmpty()) {
             String last = lastActiveGroupId;
@@ -1042,14 +1187,14 @@ KeleServerLinkMod.java:1612	);
             return;
         }
         String key = isGroup ? groupId : (
-KeleServerLinkMod.java:1652	[Kele] 回复发送失败: {}
-KeleServerLinkMod.java:1660	[Kele] QQ 网关未初始化，消息未发送
-KeleServerLinkMod.java:1664	[Kele] QQ 未连接，消息未送达群 {}
-KeleServerLinkMod.java:1672	[Kele] 发送到群 {} 失败: {}
-KeleServerLinkMod.java:1685	[Kele] QQ 网关未初始化，消息未发送
-KeleServerLinkMod.java:1689	[Kele] QQ 未连接，消息未送达用户 {}
-KeleServerLinkMod.java:1697	[Kele] 发送到用户 {} 失败: {}
-KeleServerLinkMod.java:1720	, true)) {
+KeleServerLinkMod.java:1653	[Kele] 回复发送失败: {}
+KeleServerLinkMod.java:1661	[Kele] QQ 网关未初始化，消息未发送
+KeleServerLinkMod.java:1665	[Kele] QQ 未连接，消息未送达群 {}
+KeleServerLinkMod.java:1673	[Kele] 发送到群 {} 失败: {}
+KeleServerLinkMod.java:1686	[Kele] QQ 网关未初始化，消息未发送
+KeleServerLinkMod.java:1690	[Kele] QQ 未连接，消息未送达用户 {}
+KeleServerLinkMod.java:1698	[Kele] 发送到用户 {} 失败: {}
+KeleServerLinkMod.java:1721	, true)) {
             return;
         }
         String name = player.getGameProfile().getName();
@@ -1057,8 +1202,34 @@ KeleServerLinkMod.java:1720	, true)) {
             return; // 假人（Carpet /bot 等）不播报，避免刷群
         }
         String msg = 
-KeleServerLinkMod.java:1727	 加入了游戏]
-KeleServerLinkMod.java:1753	, true)) {
+KeleServerLinkMod.java:1728	);
+        // 进出播报跑在 MC 主线程，sendToGroup 是阻塞 HTTP —— 同步发会卡服
+        // （与 onServerChat 同理），必须丢到 IO 线程；返回值接住以便统计
+        for (String groupId : noticeGroupIds()) {
+            ioFor(groupId).execute(() -> {
+                if (sendToGroup(groupId, msg)) {
+                    sentOk.incrementAndGet();
+                } else {
+                    sentFail.incrementAndGet();
+                }
+            });
+        }
+    }
+
+    /** 玩家离开。 */
+    private void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        ServerPlayer player = (ServerPlayer) event.getEntity();
+        // 结算在线时长（同样在通知开关之前）
+        String offlineName = player.getGameProfile().getName();
+        Long startAt = loginTimes.remove(offlineName);
+        if (startAt != null && playerStats != null) {
+            long seconds = (System.currentTimeMillis() - startAt) / 1000L;
+            if (seconds > 0) {
+                playerStats.addOnlineSeconds(offlineName, seconds);
+            }
+        }
+        if (!config.getBoolean(
+KeleServerLinkMod.java:1754	, true)) {
             return;
         }
         String name = player.getGameProfile().getName();
@@ -1069,8 +1240,23 @@ KeleServerLinkMod.java:1753	, true)) {
         // 冷却 > 0 时延迟播报：玩家闪退/重连时先别报，冷却结束还没回来才发；
         // 重进时 onPlayerLogin 会取消这条待发播报（见 leaveAt.remove）。
         long leaveCooldownMs = config.getInt(
-KeleServerLinkMod.java:1784	 离开了游戏]
-KeleServerLinkMod.java:1799	);
+KeleServerLinkMod.java:1785	);
+        // 同加入播报：不在主线程同步发 HTTP；统计接住返回值
+        for (String groupId : noticeGroupIds()) {
+            ioFor(groupId).execute(() -> {
+                if (sendToGroup(groupId, msg)) {
+                    sentOk.incrementAndGet();
+                } else {
+                    sentFail.incrementAndGet();
+                }
+            });
+        }
+    }
+
+    /** 通知专用群列表（留空则用转发群）。 */
+    private List<String> noticeGroupIds() {
+        List<String> ids = config.getIdList(
+KeleServerLinkMod.java:1800	);
         if (ids.isEmpty()) {
             ids = forwardGroupIds();
         }
@@ -1086,7 +1272,7 @@ KeleServerLinkMod.java:1799	);
      */
     private boolean isBotPlayer(String name) {
         List<String> patterns = config.getStringList(
-KeleServerLinkMod.java:1814	);
+KeleServerLinkMod.java:1815	);
         for (String pattern : patterns) {
             try {
                 if (name.matches(pattern)) {
@@ -1143,22 +1329,57 @@ KeleServerLinkMod.java:1814	);
     private void onRegisterCommands(RegisterCommandsEvent event) {
         var root = com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal(
-KeleServerLinkMod.java:1893	))), false);
+KeleServerLinkMod.java:1894	))), false);
                     return 1;
                 }));
 
         // /kele language <code> —— 切换全局默认语言（群内用 #语言）
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal(
-KeleServerLinkMod.java:1921	配置已重载
-KeleServerLinkMod.java:1924	重载失败：
-KeleServerLinkMod.java:1931	连接方式：
-KeleServerLinkMod.java:1932	（内置官方转接器）
-KeleServerLinkMod.java:1933	\n连接状态：
-KeleServerLinkMod.java:1934	已连接
-KeleServerLinkMod.java:1934	未连接
-KeleServerLinkMod.java:1935	\n绑定玩家：
-KeleServerLinkMod.java:1977	>} 这种标签，
+KeleServerLinkMod.java:1936	) + (boundSystem == null ? 0 : boundSystem.size());
+                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                    return 1;
+                }));
+
+        event.getDispatcher().register(root);
+    }
+
+    // ------------------------------------------------------------------ //
+    // 工具
+    // ------------------------------------------------------------------ //
+
+    private static String str(JsonObject obj, String key, String def) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+            return def;
+        }
+        JsonElement e = obj.get(key);
+        try {
+            return e.isJsonPrimitive() ? e.getAsString() : def;
+        } catch (Exception ex) {
+            return def;
+        }
+    }
+
+    /**
+     * 消息段 → 纯文本。
+     *
+     * <p>图片段处理（与旧插件 segments_to_plain_text 的 cicode 模式一致）：
+     * <ul>
+     *   <li>{@code chat_image: true} → {@code [[CICode,url=...,name=...]]}，
+     *       装了 ChatImage / AtomChat 的客户端**直接渲染成图片**；</li>
+     *   <li>否则 → {@code [图片:说明]} 占位文本。</li>
+     * </ul>
+     *
+     * <p><b>公网 URL 优先</b>：CICode 由**客户端** mod 解析，必须用客户端
+     * 能访问的地址；本地 {@code file:///} 路径只有同机客户端能读，无 url
+     * 时才兜底（与旧插件 _image_source 同语义）。
+     */
+    /**
+     * 清理官方富媒体的 XML 残片。
+     *
+     * <p>官方表情包（marketface）会在 content 里塞
+     * {@code <faceType=6,faceId=
+KeleServerLinkMod.java:1978	>} 这种标签，
      * 原样转发到游戏里就是一大串乱码（用户实测）。这里替换成
      * 「[表情包]」占位；其它残缺标签直接去掉。
      */
@@ -1167,8 +1388,10 @@ KeleServerLinkMod.java:1977	>} 这种标签，
             return text;
         }
         String s = text.replaceAll(
-KeleServerLinkMod.java:1985	[表情包]
-KeleServerLinkMod.java:1987	);
+KeleServerLinkMod.java:1986	));
+        // 兜底：去掉其它 <xxx> 形式的标签（不跨越尖括号，避免误伤 <3 这类文本）
+        s = s.replaceAll(
+KeleServerLinkMod.java:1988	);
         return s;
     }
 
@@ -1185,38 +1408,43 @@ KeleServerLinkMod.java:1987	);
      */
     private String appendAttachments(String plain, JsonObject payload) {
         if (payload == null || !payload.has(
-KeleServerLinkMod.java:2020	图片
-KeleServerLinkMod.java:2020	);
+KeleServerLinkMod.java:2021	);
                 } else if (!url.isEmpty()) {
                     // 可点击标记：注入层会渲染成 [图片] 按钮，点击打开浏览器
                     add.append(
-KeleServerLinkMod.java:2025	[图片]
-KeleServerLinkMod.java:2028	[语音]
-KeleServerLinkMod.java:2030	[视频]
-KeleServerLinkMod.java:2033	[文件]
-KeleServerLinkMod.java:2033	[文件:
-KeleServerLinkMod.java:2053	图片
-KeleServerLinkMod.java:2058	))) {
+KeleServerLinkMod.java:2031	));
+            } else if (!type.isEmpty()) {
+                // 文件等：给个占位，避免消息被吞
+                add.append(filename.isEmpty() ? Lang.t(
+KeleServerLinkMod.java:2059	))) {
                             // 可点击标记（注入层渲染成按钮）
                             sb.append(
-KeleServerLinkMod.java:2063	[图片]
-KeleServerLinkMod.java:2063	[图片:
-KeleServerLinkMod.java:2068	: {
+KeleServerLinkMod.java:2069	: {
                     // QQ 表情是图片，游戏里看不到 —— 转成中文描述（原版
                     // qq_emoji_map 的等价实现）。未知表情码降级为通用标记。
                     String emoji = com.kele.serverlink.util.QQEmoji.describe(s.getFaceId());
-                    sb.append(emoji == null ? 
-KeleServerLinkMod.java:2076	[语音]
-KeleServerLinkMod.java:2079	[视频]
-KeleServerLinkMod.java:2081	: {
+                    sb.append(emoji == null ? Lang.t(
+KeleServerLinkMod.java:2082	: {
                     // at 目标：绑定的玩家显示**游戏名**（未绑定显示原 id），
                     // 与旧插件 array_to_rtext 的 _get_player_name 语义一致
                     String target = s.getTarget();
                     String display = target;
                     BoundSystem.Player player =
                             boundSystem.findByAccount(
-KeleServerLinkMod.java:2092	全体成员
-KeleServerLinkMod.java:2120	 + norm;
+KeleServerLinkMod.java:2093	) : display);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        return ColorCodes.strip(sb.toString()).trim();
+    }
+
+    /** 图片段取显示源：公网 url 优先，file 路径兜底转 file URI。 */
+    private static String imageSource(Segment s) {
+        com.google.gson.JsonElement urlEl = s.data.get(
+KeleServerLinkMod.java:2121	 + norm;
             }
             return norm;
         }
@@ -1226,11 +1454,11 @@ KeleServerLinkMod.java:2120	 + norm;
     /** 图片说明（summary 优先，剥掉 CICode 的方括号保留字）。 */
     private static String sanitizeImageName(Segment s, String def) {
         com.google.gson.JsonElement sumEl = s.data.get(
-command/CommandSystem.java:29	);
+command/CommandSystem.java:31	);
 
     /** 平台标识（绑定关系里用）。 */
     public static final String PLATFORM_QQ = 
-command/CommandSystem.java:32	;
+command/CommandSystem.java:34	;
 
     /** 命令执行上下文。 */
     public static final class Context {
@@ -1252,7 +1480,7 @@ command/CommandSystem.java:32	;
             this.groupId = groupId;
             this.userId = userId;
             this.displayName = displayName == null ? 
-command/CommandSystem.java:53	 : displayName;
+command/CommandSystem.java:55	 : displayName;
             this.isAdmin = isAdmin;
         }
     }
@@ -1436,75 +1664,74 @@ command/CommandSystem.java:53	 : displayName;
         int space = cmd.indexOf(' ');
         String sub = space < 0 ? cmd : cmd.substring(0, space);
         String args = space < 0 ? 
-command/CommandSystem.java:236	 : cmd.substring(space + 1).trim();
+command/CommandSystem.java:238	 : cmd.substring(space + 1).trim();
 
         // ---- 定时广播（#广播 列表 / #广播 立即 [序号]）----
         // 必须在 handleSystemSwitch 之前拦截，否则「列表/立即」会被当成
         // 非法的开启/关闭参数。
-        if (
-command/CommandSystem.java:241	定时消息
-command/CommandSystem.java:243	列表
-command/CommandSystem.java:244	查看
-command/CommandSystem.java:245	广播系统未初始化。
-command/CommandSystem.java:249	添加
-command/CommandSystem.java:249	新增
-command/CommandSystem.java:251	只有管理员能添加定时广播。
-command/CommandSystem.java:255	向导未初始化。
-command/CommandSystem.java:261	删除
-command/CommandSystem.java:263	只有管理员能删除定时广播。
-command/CommandSystem.java:268	用法：#广播 删除 <序号>（序号见 #广播 列表）
-command/CommandSystem.java:271	广播系统未初始化。
-command/CommandSystem.java:275	取消
-command/CommandSystem.java:276	向导未初始化。
-command/CommandSystem.java:280	立即
-command/CommandSystem.java:281	现在
-command/CommandSystem.java:283	只有管理员能手动触发广播。
-command/CommandSystem.java:295	广播系统未初始化。
-command/CommandSystem.java:315	帮助
-command/CommandSystem.java:316	项目信息
-command/CommandSystem.java:317	本群指令仅限管理员（Kele.group_admin 已开启）。
-command/CommandSystem.java:322	绑定
-command/CommandSystem.java:325	解绑
-command/CommandSystem.java:328	绑定列表
-command/CommandSystem.java:329	列表
-command/CommandSystem.java:332	我是谁
-command/CommandSystem.java:335	重载配置
-command/CommandSystem.java:339	项目信息
-command/CommandSystem.java:342	设置群名
-command/CommandSystem.java:343	群名
-command/CommandSystem.java:345	帮助
-command/CommandSystem.java:349	语言
-command/CommandSystem.java:353	状态
-command/CommandSystem.java:356	违禁词
-command/CommandSystem.java:358	关键词
-command/CommandSystem.java:360	待办
-command/CommandSystem.java:362	排行
-command/CommandSystem.java:363	排行榜
-command/CommandSystem.java:366	启动指令
-command/CommandSystem.java:369	启动指令未初始化。
-command/CommandSystem.java:374	配置检验
-command/CommandSystem.java:377	配置检验未初始化。
-command/CommandSystem.java:382	仅管理员可执行配置检验。
-command/CommandSystem.java:387	未绑定
-command/CommandSystem.java:390	活跃白名单
-command/CommandSystem.java:393	活跃白名单未初始化。
-command/CommandSystem.java:397	仅管理员可管理活跃白名单。
-command/CommandSystem.java:402	检查更新
-command/CommandSystem.java:407	投票
-command/CommandSystem.java:410	投票系统未初始化。
-command/CommandSystem.java:415	绑定群
-command/CommandSystem.java:417	绑群
-command/CommandSystem.java:418	群绑定
-command/CommandSystem.java:420	解绑群
-command/CommandSystem.java:422	玩家列表
-command/CommandSystem.java:423	在线玩家
-command/CommandSystem.java:424	在线
-command/CommandSystem.java:430	执行
-command/CommandSystem.java:436	拉取更新
-command/CommandSystem.java:437	下载更新
-command/CommandSystem.java:438	检查更新并拉取
-command/CommandSystem.java:439	更新并拉取
-command/CommandSystem.java:440	:
+        if (Lang.t(
+command/CommandSystem.java:297	)
+                        : announcer.triggerNow(idx));
+                return true;
+            }
+            // 其它参数（开启/关闭）交给下面的开关逻辑
+        }
+
+        // ---- 系统开关命令（原版每个系统都支持「<系统名> 开启/关闭」）----
+        String switchReply = handleSystemSwitch(sub, args, ctx);
+        if (switchReply != null) {
+            reply.accept(switchReply);
+            return true;
+        }
+
+        // ---- group_admin：群指令仅限管理员 ----
+        // 原版语义：配置为 true 时，群里只有管理员能发指令。
+        // 例外保留「帮助 / klsl」：否则普通群员被拒绝后完全不知道怎么回事，
+        // 群里也没人解释 —— 这两条是纯信息展示，无副作用。
+        if (ctx.isGroup && !ctx.isAdmin
+                && config.getBoolean(
+command/CommandSystem.java:324	绑定
+command/CommandSystem.java:327	解绑
+command/CommandSystem.java:330	绑定列表
+command/CommandSystem.java:331	列表
+command/CommandSystem.java:334	我是谁
+command/CommandSystem.java:337	重载配置
+command/CommandSystem.java:341	项目信息
+command/CommandSystem.java:344	设置群名
+command/CommandSystem.java:345	群名
+command/CommandSystem.java:347	帮助
+command/CommandSystem.java:351	语言
+command/CommandSystem.java:355	状态
+command/CommandSystem.java:358	违禁词
+command/CommandSystem.java:360	关键词
+command/CommandSystem.java:362	待办
+command/CommandSystem.java:364	排行
+command/CommandSystem.java:365	排行榜
+command/CommandSystem.java:368	启动指令
+command/CommandSystem.java:376	配置检验
+command/CommandSystem.java:379	));
+                    return true;
+                }
+                // 会暴露连接配置的存在性（appid/secret 是否填写等），限管理员
+                if (!ctx.isAdmin) {
+                    reply.accept(Lang.t(
+command/CommandSystem.java:389	未绑定
+command/CommandSystem.java:392	活跃白名单
+command/CommandSystem.java:404	检查更新
+command/CommandSystem.java:409	投票
+command/CommandSystem.java:417	绑定群
+command/CommandSystem.java:419	绑群
+command/CommandSystem.java:420	群绑定
+command/CommandSystem.java:422	解绑群
+command/CommandSystem.java:424	玩家列表
+command/CommandSystem.java:425	在线玩家
+command/CommandSystem.java:426	在线
+command/CommandSystem.java:432	执行
+command/CommandSystem.java:438	拉取更新
+command/CommandSystem.java:439	下载更新
+command/CommandSystem.java:440	检查更新并拉取
+command/CommandSystem.java:441	更新并拉取
+command/CommandSystem.java:442	:
                 return handlePullUpdate(ctx, reply);
             default:
                 return false;
@@ -1525,22 +1752,38 @@ command/CommandSystem.java:440	:
      */
     private boolean handleBindGroupAuto(Context ctx, java.util.function.Consumer<String> reply) {
         if (idMapper == null) {
-            reply.accept(
-command/CommandSystem.java:465	请在需要绑定的群里发送该命令。
-command/CommandSystem.java:469	仅管理员可绑定群。
-command/CommandSystem.java:478	当前群还没有建立 openid 映射。\n
-command/CommandSystem.java:479	请先在这个群里 @机器人 发一条消息，再执行 #绑定群。
-command/CommandSystem.java:484	当前群已绑定到配置群号：
-command/CommandSystem.java:485	游戏内的 QQ 转发前缀会显示该群号的群名。
-command/CommandSystem.java:494	没有可用的空群号槽位。\n
-command/CommandSystem.java:495	请在 connector.QQ.permissions.group_ids 里加一个群号，再执行 #绑定群。
-command/CommandSystem.java:498	绑定成功：当前群 → 配置群号 
-command/CommandSystem.java:511	当前连接模式不需要群绑定（真实群号天然对应）。
-command/CommandSystem.java:515	仅管理员可绑定群。
-command/CommandSystem.java:519	请在需要绑定的群里发送该命令（绑定对象是当前群）。
-command/CommandSystem.java:524	用法：#绑群 <配置里的群号>\n当前绑定：\n
-command/CommandSystem.java:526	（无）
-command/CommandSystem.java:535	)[0];
+            reply.accept(Lang.t(
+command/CommandSystem.java:471	));
+            return true;
+        }
+        // 当前群标识可能是：配置槽位号 / 虚拟群号
+        String openid = idMapper.toOpenid(ctx.groupId);
+        if (openid == null || openid.isEmpty() || openid.equals(ctx.groupId)) {
+            openid = idMapper.openidOfSlot(ctx.groupId);
+        }
+        if (openid == null || openid.isEmpty()) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:487	));
+            return true;
+        }
+        // 未绑定：自动占一个空槽位
+        java.util.List<String> slots = new java.util.ArrayList<>();
+        slots.addAll(config.getIdList(
+command/CommandSystem.java:500	) + bound);
+        return true;
+    }
+
+    /**
+     * 手动绑定当前群到指定号槽位：{@code #绑群 <群号>}。
+     *
+     * <p>仅管理员、仅群内可用（把「当前群」绑到指定槽位）。自动绑定
+     * 按「第一个空槽位」分配，多群迁移时绑错一个后面全错位 —— 手动
+     * 指定是刚需。onebot 模式不需要（真实群号天然对应），提示不支持。
+     */
+    private boolean handleBindGroup(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (idMapper == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:537	)[0];
         // ctx.groupId 是配置形态（槽位号/虚拟号），IdMapper 里槽位表存的是
         // openid —— 必须先归一化，否则会把虚拟号当 openid 写进槽位表，
         // 之后所有发往该槽位的消息都报 40011028（审查发现）。
@@ -1555,21 +1798,41 @@ command/CommandSystem.java:535	)[0];
         // 非 openid 值发给官方 → 40011028。没有真实映射就明确拒绝。
         if (openidForSlot == null || openidForSlot.isEmpty()
                 || openidForSlot.equals(ctx.groupId)) {
-            reply.accept(
-command/CommandSystem.java:551	稍后再试。
-command/CommandSystem.java:556	绑定失败：槽位 
-command/CommandSystem.java:556	 已被其它群占用（用 #解绑群 先解除，或换一个空槽位）。
-command/CommandSystem.java:559	绑定成功：当前群 ← 配置槽位 
-command/CommandSystem.java:566	当前连接模式不需要群绑定（真实群号天然对应）。
-command/CommandSystem.java:570	仅管理员可解除群绑定。
-command/CommandSystem.java:574	请在需要解绑的群里发送该命令（解绑对象是当前群）。
-command/CommandSystem.java:586	当前群没有槽位绑定。
-command/CommandSystem.java:590	已解除当前群的槽位绑定。
-command/CommandSystem.java:590	当前群没有槽位绑定。
-command/CommandSystem.java:601	服务器未就绪。
-command/CommandSystem.java:606	当前没有在线玩家。
-command/CommandSystem.java:609	在线玩家（
-command/CommandSystem.java:610	, players));
+            reply.accept(Lang.t(
+command/CommandSystem.java:561	) + bound);
+        return true;
+    }
+
+    /** 解除当前群的槽位绑定：{@code #解绑群}。 */
+    private boolean handleUnbindGroup(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (idMapper == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:576	));
+            return true;
+        }
+        // 同 #绑群：先归一化成 openid（unbindSlot 内部按 openid 匹配）
+        String openidUnbind = idMapper.toOpenid(ctx.groupId);
+        if (openidUnbind == null || openidUnbind.isEmpty()
+                || openidUnbind.equals(ctx.groupId)) {
+            String bySlot2 = idMapper.openidOfSlot(ctx.groupId);
+            openidUnbind = (bySlot2 == null || bySlot2.isEmpty()) ? openidUnbind : bySlot2;
+        }
+        if (openidUnbind == null || openidUnbind.isEmpty()
+                || openidUnbind.equals(ctx.groupId)) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:592	));
+        return true;
+    }
+
+    // ------------------------------------------------------------------ //
+    // MC 侧查询（不需要 RCON）
+    // ------------------------------------------------------------------ //
+
+    /** 在线玩家列表。 */
+    private boolean handlePlayerList(Context ctx, java.util.function.Consumer<String> reply) {
+        if (server == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:612	, players));
         return true;
     }
 
@@ -1581,33 +1844,32 @@ command/CommandSystem.java:610	, players));
      */
     private boolean handleRank(String args, Context ctx, java.util.function.Consumer<String> reply) {
         if (playerStats == null) {
-            reply.accept(
-command/CommandSystem.java:628	发言
-command/CommandSystem.java:630	死亡
-command/CommandSystem.java:632	在线
-command/CommandSystem.java:635	用法：#排行 [在线|发言|死亡]
-command/CommandSystem.java:641	还没有统计数据（有人进服/发言后才会记录）。
-command/CommandSystem.java:644	排行榜 · 
-command/CommandSystem.java:645	（前 
-command/CommandSystem.java:645	 名）\n
-command/CommandSystem.java:651	 条
-command/CommandSystem.java:652	 次
-command/CommandSystem.java:663	 秒
-command/CommandSystem.java:667	 分钟
-command/CommandSystem.java:672	 小时
-command/CommandSystem.java:672	 小时 
-command/CommandSystem.java:672	 分钟
-command/CommandSystem.java:676	 天
-command/CommandSystem.java:676	 天 
-command/CommandSystem.java:676	 小时
-command/CommandSystem.java:687	关键词
-command/CommandSystem.java:688	违禁词
-command/CommandSystem.java:689	待办
-command/CommandSystem.java:690	投票
-command/CommandSystem.java:691	绑定
-command/CommandSystem.java:692	广播
-command/CommandSystem.java:693	告警
-command/CommandSystem.java:693	);
+            reply.accept(Lang.t(
+command/CommandSystem.java:654	));
+            }
+            sb.append('\n');
+        }
+        reply.accept(sb.toString().trim());
+        return true;
+    }
+
+    /** 秒 → 人类可读时长。 */
+    private static String formatDuration(long seconds) {
+        if (seconds < 60) {
+            return seconds + Lang.t(
+command/CommandSystem.java:678	));
+    }
+
+    /**
+     * 可运行时开关的系统：命令名 → 配置键。
+     *
+     * <p>原版每个系统都支持 {@code <系统名> 开启/关闭}。这里用一张表统一
+     * 处理，避免每个 handler 各写一遍、也保证「改了配置立刻生效」——
+     * 写盘后按开关所在系统做最小重载。
+     */
+    private static final java.util.Map<String, String> SWITCHABLE = java.util.Map.of(
+            Lang.t(
+command/CommandSystem.java:695	);
 
     /**
      * 处理「<系统名> 开启/关闭」。
@@ -1620,40 +1882,66 @@ command/CommandSystem.java:693	);
             return null;
         }
         String arg = args == null ? 
-command/CommandSystem.java:706	开启
-command/CommandSystem.java:707	关闭
-command/CommandSystem.java:712	仅管理员可开关系统。
-command/CommandSystem.java:719	投票
-command/CommandSystem.java:722	」已
-command/CommandSystem.java:722	开启
-command/CommandSystem.java:722	关闭
-command/CommandSystem.java:723	（仅本次运行生效；要永久生效请改配置里的 enable）
-command/CommandSystem.java:735	服务器未就绪。
-command/CommandSystem.java:740	当前没有在线玩家。
-command/CommandSystem.java:753	在线 
-command/CommandSystem.java:753	 人：已绑定 
-command/CommandSystem.java:754	，未绑定 
-command/CommandSystem.java:756	\n未绑定：
-command/CommandSystem.java:757	\n提示他们发送 #绑定 <游戏ID>
-command/CommandSystem.java:766	服务器未就绪。
-command/CommandSystem.java:772	TPS 数据不足（服务器刚启动，请稍后再试）。
-command/CommandSystem.java:776	服务器状态：%s%nTPS：%.2f / %.0f%n平均每 tick：%.2f ms（目标 %.0f ms）%n样本：%d
-command/CommandSystem.java:803	只有管理员能拉取模组文件。
-command/CommandSystem.java:807	这个命令只能在群里用（要把文件发到群）。
-command/CommandSystem.java:811	QQ 未连接，无法发送。
-command/CommandSystem.java:817	取不到最新版本（网络问题）。可先用 #检查更新 看详情。
-command/CommandSystem.java:820	正在拉取 
-command/CommandSystem.java:824	当前连接模式不支持发文件。下载链接：\\n
-command/CommandSystem.java:826	发文件失败：
-command/CommandSystem.java:827	\\n下载链接：\\n
-command/CommandSystem.java:834	只有管理员能执行 MCDR 命令。
-command/CommandSystem.java:838	MCDR 转发未启用（配置 mcdr.enable）。
-command/CommandSystem.java:842	用法：#mcdr <命令>\\n
-command/CommandSystem.java:843	示例：#mcdr !!MCDR reload\\n
-command/CommandSystem.java:844	      #mcdr !!qb make 备份\\n
-command/CommandSystem.java:845	要求：MCDR 的 permission.yml 里把 
-command/CommandSystem.java:846	 设为 admin
-command/CommandSystem.java:850	);
+command/CommandSystem.java:714	);
+        }
+        config.set(key, wantOn);
+        // **不写盘**：MiniYaml.dump 不保留注释，写盘会把用户手写的分段式注释
+        // 全部抹掉（自查发现的缺陷）。开关只改内存，重启后回到配置文件的值；
+        // 要永久生效请手动改配置文件里的 enable。
+        // 让依赖该开关的系统立刻重新加载
+        if (Lang.t(
+command/CommandSystem.java:725	);
+    }
+
+    /**
+     * 未绑定检查：列出在线但未绑定的玩家。
+     *
+     * <p>原版查的是「群成员未绑定」（依赖群成员列表）；单 mod 无成员列表
+     * 接口，改为查**在线玩家**——能覆盖「进服了但没绑定」这个真正影响
+     * 白名单/通知的场景。
+     */
+    private boolean handleUnbound(Context ctx, java.util.function.Consumer<String> reply) {
+        if (server == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:759	));
+        }
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    /** TPS 查询。 */
+    private boolean handleTps(Context ctx, java.util.function.Consumer<String> reply) {
+        if (server == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:778	),
+                stats.status(), stats.tps, 20.0, stats.averageMs, stats.targetMs, stats.samples));
+        return true;
+    }
+
+    /** 远程执行 MC 命令。 */
+    /**
+     * {@code #mcdr <命令>} —— 把命令交给 MCDR 执行（需要配套 MCDR 插件）。
+     *
+     * <p>mod 跑在 MC 服务端进程里，MCDR 是另一个 Python 进程，两者没有 IPC。
+     * 可行链路：mod 把命令**写进服务器控制台输出**（带标记），MCDR 插件监听
+     * 输出（on_info）看到标记后用 {@code server.execute()} 把命令送回 MCDR
+     * 的命令解析器 —— 于是 {@code !!MCDR reload} 这类 MCDR 命令就能生效。
+     *
+     * <p>标记常量见 {@code MCDR_MARKER}，插件侧按同一字符串匹配。
+     */
+    /**
+     * {@code #拉取更新} —— 把最新版模组文件发到当前群。
+     *
+     * <p>自动匹配：文件名按 keleserverlink-&lt;当前MC版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar
+     * 拼出，因此不会把别的加载器/别的游戏版本的包发进来。
+     *
+     * <p>失败回退：任何模式不支持或上传失败，都会把**下载链接**发出来，
+     * 保证用户一定拿得到。
+     */
+    private boolean handlePullUpdate(Context ctx, java.util.function.Consumer<String> reply) {
+        if (!ctx.isAdmin) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:852	);
         // **单 mod 实现**：MCDR 的 GeneralReactor 会对「来源是服务器 stdout 且能
         // 解析出 player」的每一行调用 execute_command —— 只要输出一行标准玩家
         // 聊天格式，MCDR 就把它当作该玩家发的 MCDR 命令执行。
@@ -1663,48 +1951,115 @@ command/CommandSystem.java:850	);
         // 所以这里用 System.out 裸输出，不能用 LOGGER（会加模块前缀）。
         String time = java.time.LocalTime.now()
                 .format(java.time.format.DateTimeFormatter.ofPattern(
-command/CommandSystem.java:861	已转给 MCDR：
-command/CommandSystem.java:870	命令执行器未初始化。
-command/CommandSystem.java:874	仅管理员可执行服务器命令。
-command/CommandSystem.java:878	用法：#执行 <MC命令>
-command/CommandSystem.java:883	命令已执行（无输出）。
-command/CommandSystem.java:885	命令输出：\n
-command/CommandSystem.java:913	这个命令只能在群里用。
-command/CommandSystem.java:917	群名存储未初始化。
-command/CommandSystem.java:921	只有管理员能改群名。
-command/CommandSystem.java:927	当前群名：
-command/CommandSystem.java:927	(未设置，显示为 QQ)
-command/CommandSystem.java:928	\n用法：#设置群名 <名字> ／ #设置群名 清除
-command/CommandSystem.java:931	清除
-command/CommandSystem.java:933	已清除群名（游戏内将显示为 QQ）。
-command/CommandSystem.java:937	群名太长（最多 32 个字符）。
-command/CommandSystem.java:941	群名已设为「
-command/CommandSystem.java:941	」，游戏内将显示 [
-command/CommandSystem.java:947	绑定系统未启用。
-command/CommandSystem.java:951	用法：#
-command/CommandSystem.java:951	绑定 <游戏ID> [基岩]\n
-command/CommandSystem.java:952	示例：#绑定 Steve
-command/CommandSystem.java:963	);
+command/CommandSystem.java:863	) + cmd);
+        return true;
+    }
+
+    /** MCDR 转发标记（与 kelе_mod_updater 插件里的正则保持一致）。 */
+    public static final String MCDR_MARKER = 
+command/CommandSystem.java:887	) + out);
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 子命令
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 绑定：{@code #绑定 <游戏ID> [基岩]}。
+     *
+     * <p>管理员可代绑：{@code #绑定 @QQ号 游戏ID}。
+     */
+    /**
+     * {@code #设置群名 <名字>} —— 设置当前群在游戏内的显示名。
+     *
+     * <p>为什么要这个命令：官方模式下群号是虚拟的（400xxxxxx），既不好看
+     * 也容易被误认成真实群号（用户反馈「群号非常假」）；而 {@code config.yml}
+     * 里的 custom_group_name 要用户自己查出那个虚拟号才能配。
+     * 这里直接在群里设置，存 {@code group_names.json}（不碰 config.yml，
+     * 不会抹掉手写注释）。
+     *
+     * <p>{@code #设置群名 清除} 恢复默认。
+     */
+    private boolean handleSetGroupName(String args, Context ctx,
+                                       java.util.function.Consumer<String> reply) {
+        if (!ctx.isGroup) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:954	));
+            return true;
+        }
+
+        String targetUser = ctx.userId;
+        String rest = args;
+
+        // 代绑：@123456 或 123456 开头的目标
+        if (rest.startsWith(
+command/CommandSystem.java:965	);
         // 若第一个 token 是纯数字且当前用户是管理员 → 视为代绑目标
         if (parts.length >= 2 && parts[0].matches(
-command/CommandSystem.java:972	用法：#绑定 <游戏ID> [基岩]
-command/CommandSystem.java:977	基岩
-command/CommandSystem.java:978	));
+command/CommandSystem.java:980	));
 
         // 玩家名格式校验（可配置正则）
         String pattern = config.getString(
-command/CommandSystem.java:985	游戏ID不符合要求的格式。
-command/CommandSystem.java:990	[绑定] player_name_pattern 正则无效: {}
-command/CommandSystem.java:997	游戏ID「
-command/CommandSystem.java:997	」已被其他账号绑定。
-command/CommandSystem.java:1012	绑定数量已达上限（
-command/CommandSystem.java:1012	 个）。
-command/CommandSystem.java:1019	绑定失败。
-command/CommandSystem.java:1027	绑定成功：
-command/CommandSystem.java:1029	（账号 
-command/CommandSystem.java:1032	\n注意：自动加入白名单失败（见服务器日志）。
-command/CommandSystem.java:1050	绑定系统未启用。
-command/CommandSystem.java:1064	)[0];
+command/CommandSystem.java:987	));
+                    return true;
+                }
+            } catch (Exception e) {
+                // 正则本身写坏了不该阻断绑定，只记日志
+                LOGGER.warn(
+command/CommandSystem.java:992	, e.toString());
+            }
+        }
+
+        // 玩家名已被其他账号绑定 → 拒绝（旧插件 is_name_bound_by_other_user
+        // 等价检查；同一账号重复绑同名是幂等操作，放行）
+        if (boundSystem.isNameBoundByOther(playerName, PLATFORM_QQ, targetUser)) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:999	));
+            return true;
+        }
+
+        // 绑定上限
+        int maxJava = config.getInt(
+command/CommandSystem.java:1021	));
+            return true;
+        }
+
+        // 绑定后自动加白
+        boolean whitelistOk = addToWhitelist(playerName);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(Lang.t(
+command/CommandSystem.java:1034	));
+        }
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    /**
+     * 解绑：{@code #解绑 [游戏ID]}。
+     *
+     * <p>不带参数 = 解绑自己的全部绑定；管理员可代解绑：
+     * {@code #解绑 @QQ号}（解绑该账号的全部绑定）。
+     *
+     * <p><b>白名单清理必须覆盖两条路径</b>：按游戏 ID 解绑与按账号解绑
+     * （不带参数）都要移白 —— 旧实现只在 playerName 非空时移白，导致
+     * 「#解绑」不带参数时白名单残留，已解绑的玩家还能进服。
+     */
+    private boolean handleUnbind(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (!config.getBoolean(
+command/CommandSystem.java:1052	));
+            return true;
+        }
+        String rest = args.trim();
+        String targetAccount = ctx.userId;
+        String playerName = null;
+
+        // 管理员代解绑：#解绑 @QQ号 / #解绑 123456
+        if (!rest.isEmpty()) {
+            String token = rest.startsWith(
+command/CommandSystem.java:1066	)[0];
             }
         }
 
@@ -1719,8 +2074,8 @@ command/CommandSystem.java:1064	)[0];
         }
         boolean ok = boundSystem.unbind(PLATFORM_QQ, targetAccount, playerName);
         if (!ok) {
-            reply.accept(
-command/CommandSystem.java:1079	);
+            reply.accept(Lang.t(
+command/CommandSystem.java:1081	));
             return true;
         }
 
@@ -1728,28 +2083,54 @@ command/CommandSystem.java:1079	);
         // 收集的快照 namesBefore（unbind 清掉账号索引后再查必然 null，
         // 上一版快照收集了却没用上，白名单清不掉 —— 审查确认）。
         if (config.getBoolean(
-command/CommandSystem.java:1099	已解绑账号 
-command/CommandSystem.java:1099	 的全部绑定。
-command/CommandSystem.java:1101	解绑成功。
-command/CommandSystem.java:1110	你还没有绑定任何游戏ID。\n用法：#绑定 <游戏ID>
-command/CommandSystem.java:1113	你的绑定：\n
-command/CommandSystem.java:1118	（基岩）\n
-command/CommandSystem.java:1128	你的 QQ 标识：
-command/CommandSystem.java:1130	\n当前群：
-command/CommandSystem.java:1133	\n已绑定：
-command/CommandSystem.java:1135	\n未绑定任何游戏ID
-command/CommandSystem.java:1149	未启动
-command/CommandSystem.java:1153	ws 直连（官方语义）
-command/CommandSystem.java:1157	onebot（内置官方转接器）
-command/CommandSystem.java:1159	onebot（外部服务端）
-command/CommandSystem.java:1164	kele's ServerLink 状态\n
-command/CommandSystem.java:1165	· 连接方式：
-command/CommandSystem.java:1166	\n· 连接状态：
-command/CommandSystem.java:1167	已连接 ✅
-command/CommandSystem.java:1167	未连接 ❌
-command/CommandSystem.java:1171	\n· 机器人标识：
-command/CommandSystem.java:1174	\n· 绑定玩家数：
-command/CommandSystem.java:1178	).append(announcer.lagStatus());
+command/CommandSystem.java:1103	));
+        }
+        return true;
+    }
+
+    /** 绑定列表。 */
+    private boolean handleList(Context ctx, java.util.function.Consumer<String> reply) {
+        BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
+        if (player == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:1120	));
+        }
+        reply.accept(sb.toString().trim());
+        return true;
+    }
+
+    /** 我是谁。 */
+    private boolean handleWhoAmI(Context ctx, java.util.function.Consumer<String> reply) {
+        BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
+        StringBuilder sb = new StringBuilder();
+        sb.append(Lang.t(
+command/CommandSystem.java:1137	));
+        }
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    /**
+     * 连接方式的展示文案（配置视角，而不是网关视角）。
+     *
+     * <p>embedded 内部走的是官方 ws 栈，但用户配置里写的是 onebot ——
+     * 直接显示 gateway.type() 会让人以为「我配的 onebot 怎么变成 ws 了」。
+     */
+    private String connectionLabel() {
+        if (gateway == null) {
+            return Lang.t(
+command/CommandSystem.java:1161	);
+    }
+
+    /** 状态。 */
+    private boolean handleStatus(Context ctx, java.util.function.Consumer<String> reply) {
+        StringBuilder sb = new StringBuilder(Lang.t(
+command/CommandSystem.java:1176	)).append(boundSystem.size());
+        // TPS / 卡顿告警诊断：用户反馈「TPS 警告不生效」时靠这一段定位
+        if (announcer != null) {
+            try {
+                sb.append(
+command/CommandSystem.java:1180	).append(announcer.lagStatus());
             } catch (Exception ignored) {
                 // 诊断失败不影响状态输出
             }
@@ -1757,85 +2138,111 @@ command/CommandSystem.java:1178	).append(announcer.lagStatus());
         if (sentOkSupplier != null) {
             long okCount = sentOkSupplier.getAsLong();
             long failCount = sentFailSupplier == null ? 0 : sentFailSupplier.getAsLong();
-            sb.append(
-command/CommandSystem.java:1187	 / 失败 
-command/CommandSystem.java:1189	（失败详情见日志 [发送] 行）
-command/CommandSystem.java:1196	\n· QQ→MC：收到 
-command/CommandSystem.java:1197	 条，累计投递 
-command/CommandSystem.java:1197	 人次
-command/CommandSystem.java:1201	\n· 在线玩家：
-command/CommandSystem.java:1206	, stats.tps))
+            sb.append(Lang.t(
+command/CommandSystem.java:1191	));
+            }
+        }
+        // 接收侧统计：QQ→MC 方向是否有消息在注入前就丢了
+        com.kele.serverlink.mc.ChatInjector.Stats inj =
+                com.kele.serverlink.mc.ChatInjector.getStats();
+        if (inj.totalMessages > 0) {
+            sb.append(Lang.t(
+command/CommandSystem.java:1199	));
+        }
+        // MC 侧内存直读（免 RCON）—— 与 #玩家列表/#TPS 同源
+        if (server != null) {
+            sb.append(Lang.t(
+command/CommandSystem.java:1208	, stats.tps))
                         .append('（').append(stats.status()).append('）');
             }
         }
         // 违禁词 / 关键词 / 待办 条目数
         if (banWordSystem != null) {
-            sb.append(
-command/CommandSystem.java:1212	 个
-command/CommandSystem.java:1215	\n· 关键词：
-command/CommandSystem.java:1215	 个
-command/CommandSystem.java:1218	\n· 待办：
-command/CommandSystem.java:1219	 条未完成
-command/CommandSystem.java:1237	违禁词系统未初始化。
-command/CommandSystem.java:1241	列表
-command/CommandSystem.java:1244	添加
-command/CommandSystem.java:1247	用法：#违禁词 添加 <违禁词> [理由]
-command/CommandSystem.java:1252	已添加违禁词「
-command/CommandSystem.java:1255	删除
-command/CommandSystem.java:1258	用法：#违禁词 删除 <违禁词>
-command/CommandSystem.java:1262	已删除违禁词「
-command/CommandSystem.java:1262	未找到该违禁词。
-command/CommandSystem.java:1265	列表
-command/CommandSystem.java:1269	暂无违禁词。
-command/CommandSystem.java:1272	违禁词列表：\n
-command/CommandSystem.java:1284	用法：#违禁词 添加|删除|列表 ...
-command/CommandSystem.java:1297	关键词系统未初始化。
-command/CommandSystem.java:1301	列表
-command/CommandSystem.java:1304	添加
-command/CommandSystem.java:1307	用法：#关键词 添加 <关键词> <回复内容>
-command/CommandSystem.java:1312	用法：#关键词 添加 <关键词> <回复内容>
-command/CommandSystem.java:1316	已添加关键词「
-command/CommandSystem.java:1319	删除
-command/CommandSystem.java:1322	用法：#关键词 删除 <关键词>
-command/CommandSystem.java:1326	已删除关键词「
-command/CommandSystem.java:1326	未找到该关键词。
-command/CommandSystem.java:1329	列表
-command/CommandSystem.java:1333	暂无关键词。
-command/CommandSystem.java:1336	关键词列表：\n
-command/CommandSystem.java:1344	用法：#关键词 添加|删除|列表 ...
-command/CommandSystem.java:1357	待办系统未初始化。
-command/CommandSystem.java:1361	列表
-command/CommandSystem.java:1364	添加
-command/CommandSystem.java:1367	用法：#待办 添加 <待办内容>
-command/CommandSystem.java:1371	已添加待办 #
-command/CommandSystem.java:1374	完成
-command/CommandSystem.java:1377	用法：#待办 完成 <id>
-command/CommandSystem.java:1381	待办 #
-command/CommandSystem.java:1381	 已完成。
-command/CommandSystem.java:1381	未找到该待办。
-command/CommandSystem.java:1384	删除
-command/CommandSystem.java:1387	用法：#待办 删除 <id>
-command/CommandSystem.java:1391	已删除待办 #
-command/CommandSystem.java:1391	未找到该待办。
-command/CommandSystem.java:1394	列表
-command/CommandSystem.java:1398	暂无待办。
-command/CommandSystem.java:1401	待办列表：\n
-command/CommandSystem.java:1406	 [已完成] 
-command/CommandSystem.java:1406	 [进行中] 
-command/CommandSystem.java:1413	用法：#待办 添加|完成|删除|列表 ...
-command/CommandSystem.java:1431	仅管理员可重载配置。
-command/CommandSystem.java:1435	重载功能未初始化。
-command/CommandSystem.java:1441	重载失败：
-command/CommandSystem.java:1450	ws 模式缺少 connector.QQ.connection.official.appid
-command/CommandSystem.java:1453	ws 模式缺少 connector.QQ.connection.official.secret
-command/CommandSystem.java:1458	onebot 模式缺少 connector.QQ.connection.host
-command/CommandSystem.java:1463	未配置管理员（connector.QQ.permissions.admin_ids），管理命令不可用
-command/CommandSystem.java:1467	 ≤ 0，会导致分片死循环（已回退默认 2000）
-command/CommandSystem.java:1470	配置已重载。\n
-command/CommandSystem.java:1472	校验通过 ✅
-command/CommandSystem.java:1474	发现 
-command/CommandSystem.java:1474	 个问题：\n
-command/CommandSystem.java:1476	).append(p).append('\n');
+            sb.append(Lang.t(
+command/CommandSystem.java:1221	));
+        }
+        reply.accept(sb.toString());
+        return true;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 违禁词 / 关键词 / 待办
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 违禁词命令。
+     *
+     * <p>{@code #违禁词 添加 <词> [理由]} / {@code #违禁词 删除 <词>} /
+     * {@code #违禁词 列表}
+     */
+    private boolean handleBanWord(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (banWordSystem == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:1246	添加
+command/CommandSystem.java:1257	删除
+command/CommandSystem.java:1267	列表
+command/CommandSystem.java:1286	));
+                return true;
+        }
+    }
+
+    /**
+     * 关键词命令。
+     *
+     * <p>{@code #关键词 添加 <词> <回复>} / {@code #关键词 删除 <词>} /
+     * {@code #关键词 列表}
+     */
+    private boolean handleKeyWord(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (keyWordSystem == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:1306	添加
+command/CommandSystem.java:1321	删除
+command/CommandSystem.java:1331	列表
+command/CommandSystem.java:1346	));
+                return true;
+        }
+    }
+
+    /**
+     * 待办命令。
+     *
+     * <p>{@code #待办 添加 <内容>} / {@code #待办 完成 <id>} /
+     * {@code #待办 删除 <id>} / {@code #待办 列表}
+     */
+    private boolean handleTodo(String args, Context ctx, java.util.function.Consumer<String> reply) {
+        if (todoSystem == null) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:1366	添加
+command/CommandSystem.java:1376	完成
+command/CommandSystem.java:1386	删除
+command/CommandSystem.java:1396	列表
+command/CommandSystem.java:1415	));
+                return true;
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 权限与白名单
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 配置热重载（附带校验）。
+     *
+     * <p>重载后逐项检查关键配置，把问题直接告诉用户 —— 与旧插件的
+     * {@code #配置检验} 行为对齐。校验不过不影响已运行的连接
+     * （重载只改内存里的配置对象）。
+     */
+    private boolean handleReload(Context ctx, java.util.function.Consumer<String> reply) {
+        if (!ctx.isAdmin) {
+            reply.accept(Lang.t(
+command/CommandSystem.java:1443	) + e.getMessage());
+            return true;
+        }
+
+        // 热校验：逐项列出问题
+        java.util.List<String> problems = new java.util.ArrayList<>();
+        String type = config.getString(
+command/CommandSystem.java:1478	).append(p).append('\n');
             }
         }
         reply.accept(sb.toString().trim());
@@ -1868,7 +2275,7 @@ command/CommandSystem.java:1476	).append(p).append('\n');
             return false;
         }
         java.util.List<String> admins = config.getIdList(
-command/CommandSystem.java:1514	);
+command/CommandSystem.java:1516	);
             if (adminGroups.contains(groupId)) {
                 return true;
             }
@@ -1878,7 +2285,7 @@ command/CommandSystem.java:1514	);
         // 同样按好友处理。群里仍走上面的白名单/管理群判定。
         if (groupId == null || groupId.isEmpty()) {
             if (config.getBoolean(
-command/CommandSystem.java:1523	, false)) {
+command/CommandSystem.java:1525	, false)) {
                 return true;
             }
         }
@@ -1896,9 +2303,9 @@ command/CommandSystem.java:1523	, false)) {
      */
     private boolean addToWhitelist(String playerName) {
         if (!config.getBoolean(
-command/CommandSystem.java:1549	[白名单] 加入白名单失败: {}
-command/CommandSystem.java:1565	[白名单] 移出白名单失败: {}
-command/CommandSystem.java:1597	, code));
+command/CommandSystem.java:1551	[白名单] 加入白名单失败: {}
+command/CommandSystem.java:1567	[白名单] 移出白名单失败: {}
+command/CommandSystem.java:1599	, code));
         return true;
     }
 
@@ -1922,7 +2329,7 @@ command/CommandSystem.java:1597	, code));
         com.kele.serverlink.util.Lang L = null;   // 占位，避免误用
         StringBuilder sb = new StringBuilder();
         sb.append(com.kele.serverlink.util.Lang.t(lang, 
-command/CommandSystem.java:1659	, p));
+command/CommandSystem.java:1661	, p));
         return sb.toString();
     }
 
@@ -1933,10 +2340,10 @@ command/CommandSystem.java:1659	, p));
      * 改仓库地址或发布新平台时只改这里。
      */
     private static final String REPO_URL = 
-command/CommandSystem.java:1671	;
+command/CommandSystem.java:1673	;
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
     public static final String VERSION = 
-command/CommandSystem.java:1673	;
+command/CommandSystem.java:1675	;
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
@@ -1946,23 +2353,6 @@ command/CommandSystem.java:1673	;
      */
     private String projectInfoText() {
         return String.join(
-command/CommandSystem.java:1685	· 仓库：
-command/CommandSystem.java:1687	· 问题反馈：
-command/CommandSystem.java:1689	· 许可证：CC BY-NC-ND 4.0（源码公开，禁止二创与商用）
-command/CommandSystem.java:1691	「免责声明」
-command/CommandSystem.java:1692	本模组源码公开，按「现状」提供，不附带任何担保。
-command/CommandSystem.java:1693	· 允许原样分享（整合包、服务器包）
-command/CommandSystem.java:1694	· 禁止二次创作 / 修改后再发布
-command/CommandSystem.java:1695	· 禁止商业使用
-command/CommandSystem.java:1696	使用本模组即表示你理解并自行承担以下风险：
-command/CommandSystem.java:1697	· QQ 与游戏聊天互通意味着 QQ 侧内容会出现在服务器内，
-command/CommandSystem.java:1698	  请自行管理群成员与权限；
-command/CommandSystem.java:1699	· 本模组可远程执行游戏命令（有高危命令黑名单，但无法穷举），
-command/CommandSystem.java:1700	  误用/滥用造成的后果由使用者承担；
-command/CommandSystem.java:1701	· 绑定关系、白名单变更会写入服务器配置目录，请自行备份；
-command/CommandSystem.java:1702	· 第三方接入端（OneBot 服务端 / QQ 官方平台）的可用性与
-command/CommandSystem.java:1703	  数据政策不受本模组控制。
-command/CommandSystem.java:1705	与 Minecraft、Mojang、腾讯 QQ 均无隶属关系。
 config/ConfigDiff.java:57	 + e.getKey();
             Object dv = e.getValue();
             Object uv = user == null ? null : user.get(e.getKey());
@@ -3095,21 +3485,21 @@ config/YamlConfig.java:713	      required_percentage: 1.0     # 通过所需同�
 config/YamlConfig.java:714	      timeout: 300                 # 超时秒数
 config/YamlConfig.java:716	        start: [\"关服\", \"关闭服务器\", \"shutdown\"]
 config/YamlConfig.java:717	        consult: [\"要不要关服\", \"坏了坏了\"]
-mc/ChatInjector.java:34	)}，那条路要走 brigadier
+mc/ChatInjector.java:35	)}，那条路要走 brigadier
  * 的命令解析：引号、反斜杠、换行都得转义，转义错了整条消息丢失。本实现
  * <b>直接构造数据包</b>，没有任何转义环节，也没有命令长度上限。
  */
 public final class ChatInjector {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get(
-mc/ChatInjector.java:40	);
+mc/ChatInjector.java:41	);
 
     /** 注入统计（/kele 状态用）。 */
     public static final class Stats {
         public volatile long totalMessages = 0;
         public volatile long totalDelivered = 0;
         public volatile String lastMessage = 
-mc/ChatInjector.java:46	;
+mc/ChatInjector.java:47	;
         public volatile long lastAtMs = 0;
     }
 
@@ -3162,11 +3552,10 @@ mc/ChatInjector.java:46	;
 
         String plain = content.getString();
         String logMsg = plain.length() > 100 ? plain.substring(0, 100) + 
-mc/ChatInjector.java:114	[Kele] 注入到 {} 失败: {}
-mc/ChatInjector.java:120	[Kele] {}（送达 {} 人）
-mc/ChatInjector.java:155	QQ用户
-mc/ChatInjector.java:157	[QQ转发]
-mc/ChatInjector.java:158	 : plainText);
+mc/ChatInjector.java:115	[Kele] 注入到 {} 失败: {}
+mc/ChatInjector.java:121	[Kele] {}（送达 {} 人）
+mc/ChatInjector.java:158	[QQ转发]
+mc/ChatInjector.java:159	 : plainText);
         return sb.toString();
     }
 
@@ -3186,9 +3575,8 @@ mc/ChatInjector.java:158	 : plainText);
         MutableComponent result = Component.empty();
         if (showGroupPrefix && groupName != null && !groupName.isEmpty()) {
             result.append(Component.literal(
-mc/ChatInjector.java:182	QQ用户
-mc/ChatInjector.java:184	[QQ转发]
-mc/ChatInjector.java:184	);
+mc/ChatInjector.java:185	[QQ转发]
+mc/ChatInjector.java:185	);
         Integer color = parseColor(prefixColor);
         if (color != null) {
             head.withStyle(style -> style.withColor(color));
@@ -3201,7 +3589,7 @@ mc/ChatInjector.java:184	);
     /** 图片占位标记：{@code \u27E6IMG\u27E7<url>\u27E6/IMG\u27E7}。 */
     private static final java.util.regex.Pattern IMG_MARK =
             java.util.regex.Pattern.compile(
-mc/ChatInjector.java:196	,
+mc/ChatInjector.java:197	,
                     java.util.regex.Pattern.DOTALL);
 
     /**
@@ -3222,12 +3610,36 @@ mc/ChatInjector.java:196	,
                 out.append(Component.literal(plainText.substring(last, m.start())));
             }
             String url = m.group(1) == null ? 
-mc/ChatInjector.java:218	[图片]
-mc/ChatInjector.java:220	[图片]
-mc/ChatInjector.java:227	点击打开图片\\n
-mc/CommandExecutor.java:24	输出水槽
-mc/CommandExecutor.java:24	单端口面板服也能远程执行命令
-mc/CommandExecutor.java:29	);
+mc/ChatInjector.java:228	) + url)))));
+            }
+            last = m.end();
+        }
+        if (!found) {
+            return out.append(Component.literal(plainText));
+        }
+        if (last < plainText.length()) {
+            out.append(Component.literal(plainText.substring(last)));
+        }
+        return out;
+    }
+
+    /**
+     * 解析颜色配置：颜色名（{@code red}）或 {@code #RRGGBB}。
+     *
+     * @return RGB 值；无法解析返回 {@code null}（不着色）
+     */
+    private static Integer parseColor(String color) {
+        if (color == null) {
+            return null;
+        }
+        String c = color.trim();
+        if (c.isEmpty()) {
+            return null;
+        }
+        if (c.startsWith(
+mc/CommandExecutor.java:25	输出水槽
+mc/CommandExecutor.java:25	单端口面板服也能远程执行命令
+mc/CommandExecutor.java:30	);
 
     /**
      * 危险命令黑名单（QQ 侧 #执行 拒绝这些）。
@@ -3242,7 +3654,7 @@ mc/CommandExecutor.java:29	);
      */
     private static final String[] BLOCKED_COMMANDS = {
             
-mc/CommandExecutor.java:43	,
+mc/CommandExecutor.java:44	,
     };
 
     private final MinecraftServer server;
@@ -3256,7 +3668,7 @@ mc/CommandExecutor.java:43	,
         String head = command.trim().toLowerCase();
         for (String blocked : BLOCKED_COMMANDS) {
             if (head.equals(blocked) || head.startsWith(blocked + 
-mc/CommandExecutor.java:56	)) {
+mc/CommandExecutor.java:57	)) {
                 return blocked;
             }
         }
@@ -3274,8 +3686,8 @@ mc/CommandExecutor.java:56	)) {
             return false;
         }
         if (blockedReason(command) != null) {
-            LOGGER.warn(
-mc/CommandExecutor.java:74	, command);
+            LOGGER.warn(Lang.t(
+mc/CommandExecutor.java:75	), command);
             return false;
         }
         // 与 executeAndCapture 同样的线程约束：brigadier 执行必须在主线程
@@ -3287,8 +3699,8 @@ mc/CommandExecutor.java:74	, command);
                         server.createCommandSourceStack(), command.trim());
                 ok.set(true);
             } catch (Exception e) {
-                LOGGER.warn(
-mc/CommandExecutor.java:86	, command, e.toString());
+                LOGGER.warn(Lang.t(
+mc/CommandExecutor.java:87	), command, e.toString());
             }
         };
         if (server.isSameThread()) {
@@ -3313,14 +3725,22 @@ mc/CommandExecutor.java:86	, command, e.toString());
     public String executeAndCapture(String command, int limit) {
         if (server == null || command == null || command.trim().isEmpty()) {
             return 
-mc/CommandExecutor.java:114	已拒绝：命令「
-mc/CommandExecutor.java:114	」不允许从 QQ 执行
-mc/CommandExecutor.java:115	（不可逆/高危操作请到服务器控制台操作）。
-mc/CommandExecutor.java:125	);
+mc/CommandExecutor.java:116	);
+        }
+
+        // brigadier 命令执行**必须在服务器主线程**：命令可能直接改世界
+        // 状态（tp/give/summon...），而 QQ 命令从 WS 接收线程进来 ——
+        // 跨线程执行会和 tick 循环并发改世界 → 随机崩溃/存档损坏。
+        // 这里用 executeBlocking 把命令钉到主线程跑完再取输出：
+        // WS 线程等一个命令的耗时是可接受的（命令都在毫秒级），换来的
+        // 是「QQ 里拿到的一定是执行完的真实输出」。
+        java.util.concurrent.atomic.AtomicReference<String> result =
+                new java.util.concurrent.atomic.AtomicReference<>(
+mc/CommandExecutor.java:126	);
         Runnable task = () -> {
             try {
                 // 自建一个 RconConsoleSource 当
-mc/CommandExecutor.java:128	：
+mc/CommandExecutor.java:129	：
                 // DedicatedServer 里那个是 private 的，但本类有公开构造器；
                 // 它只是个带 StringBuffer 的 CommandSource，不涉及任何网络。
                 net.minecraft.server.rcon.RconConsoleSource rconSource =
@@ -3331,9 +3751,7 @@ mc/CommandExecutor.java:128	：
                 String text = rconSource.getCommandResponse();
                 if (text != null && text.length() > limit) {
                     text = text.substring(0, limit) + 
-mc/CommandExecutor.java:142	[执行] 命令 '{}' 失败: {}
-mc/CommandExecutor.java:143	执行失败：
-mc/GameEventBroadcaster.java:31	);
+mc/GameEventBroadcaster.java:32	);
 
     private final YamlConfig config;
     /** 播报回调（主类提供：走 notice_forward_groups）。 */
@@ -3352,7 +3770,7 @@ mc/GameEventBroadcaster.java:31	);
     /** 玩家获得成就。 */
     public void onAdvancement(AdvancementEvent event) {
         if (!config.getBoolean(
-mc/GameEventBroadcaster.java:49	, true)) {
+mc/GameEventBroadcaster.java:50	, true)) {
             return;
         }
         if (!(event.getEntity() instanceof ServerPlayer player)) {
@@ -3374,26 +3792,24 @@ mc/GameEventBroadcaster.java:49	, true)) {
         // 非原版成就带上 mod 标识：很多 mod 的成就名是「增强」「开始」这种
         // 短词，脱离 mod 上下文完全看不懂（用户实测：[增强] 不知道是什么）。
         String ns = 
-mc/GameEventBroadcaster.java:70	;
+mc/GameEventBroadcaster.java:71	;
         try {
             ns = holder.id().getNamespace();
         } catch (Exception ignored) {
             // id 取不到就当原版
         }
         String suffix = 
-mc/GameEventBroadcaster.java:77	 达成了成就 [
-mc/GameEventBroadcaster.java:77	 + suffix);
+mc/GameEventBroadcaster.java:78	 + suffix);
     }
 
     /** 玩家死亡。 */
     public void onDeath(LivingDeathEvent event) {
         if (!config.getBoolean(
-mc/GameEventBroadcaster.java:91	 : LocalizedNames.text(deathMsg);
+mc/GameEventBroadcaster.java:92	 : LocalizedNames.text(deathMsg);
         // 死亡消息通常已含玩家名（
-mc/GameEventBroadcaster.java:92	），整条转发
+mc/GameEventBroadcaster.java:93	），整条转发
         broadcast(text.isEmpty()
                 ? 
-mc/GameEventBroadcaster.java:94	 死了
 mc/LocalizedNames.java:31	);
     private static final Gson GSON = new Gson();
 
@@ -3532,8 +3948,8 @@ mc/LocalizedNames.java:255	);
     private static String renderArg(Object arg, int depth) {
         if (arg == null) {
             return 
-mc/ServerQuery.java:13	)}、查 TPS 要 {@code rcon_query(
-mc/ServerQuery.java:13	)}，
+mc/ServerQuery.java:14	)}、查 TPS 要 {@code rcon_query(
+mc/ServerQuery.java:14	)}，
  * 都得开启 RCON；在**单端口的面板服**上根本没法开。
  *
  * <p>在 mod 里，这些数据都是**服务端内存里的现成对象**：
@@ -3621,7 +4037,7 @@ public final class ServerQuery {
             // TPS 上限是 **20**（不是 targetMs 的 50 —— 那是毫秒预算）。
             // 真机验证抓到：空转服务器 averageMs=0.36ms → 1000/0.36=2777，
             // 旧代码 min(50, 2777) 钳到 50 → 显示
-mc/ServerQuery.java:100	（不可能的值）。
+mc/ServerQuery.java:101	（不可能的值）。
             double tpsCap = 20.0;
             double tps = averageMs <= 0 ? tpsCap : Math.min(tpsCap, 1000.0 / averageMs);
             return new TickStats(tps, averageMs, targetMs, count);
@@ -3660,10 +4076,8 @@ mc/ServerQuery.java:100	（不可能的值）。
         /** 状态文字。 */
         public String status() {
             if (samples == 0) {
-                return 
-mc/ServerQuery.java:141	卡顿
-mc/ServerQuery.java:141	正常
-onebot/OneBotClient.java:42	);
+                return Lang.t(
+onebot/OneBotClient.java:44	);
 
     /** 事件回调。 */
     public interface EventListener {
@@ -3700,7 +4114,7 @@ onebot/OneBotClient.java:42	);
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, 
-onebot/OneBotClient.java:78	);
+onebot/OneBotClient.java:80	);
                 t.setDaemon(true);
                 return t;
             });
@@ -3725,7 +4139,7 @@ onebot/OneBotClient.java:78	);
                     new java.util.concurrent.ArrayBlockingQueue<>(4096),
                     r -> {
                         Thread t = new Thread(r, 
-onebot/OneBotClient.java:118	 : accessToken;
+onebot/OneBotClient.java:120	 : accessToken;
         this.reconnectSeconds = reconnectSeconds <= 0 ? 5 : reconnectSeconds;
         this.eventListener = eventListener;
         this.stateListener = stateListener;
@@ -3792,7 +4206,7 @@ onebot/OneBotClient.java:118	 : accessToken;
                 backoff = 5;
             } catch (Exception e) {
                 LOGGER.warn(
-onebot/OneBotClient.java:184	, e.toString());
+onebot/OneBotClient.java:186	, e.toString());
             }
             if (stopping.get()) {
                 return;
@@ -3801,28 +4215,50 @@ onebot/OneBotClient.java:184	, e.toString());
             // 避免指数退避涨到 60s 后又掉回 5s 的抖动，也避免刷满日志。
             if (authFailed.get()) {
                 LOGGER.info(
-onebot/OneBotClient.java:203	[OneBot] {}s 后重连
-onebot/OneBotClient.java:215	[OneBot] 正在连接 {}
-onebot/OneBotClient.java:234	[OneBot] 已连接 {}
-onebot/OneBotClient.java:246	[OneBot] 消息处理异常: {}
-onebot/OneBotClient.java:256	 用户完全不知道要去改哪里
+onebot/OneBotClient.java:205	[OneBot] {}s 后重连
+onebot/OneBotClient.java:217	[OneBot] 正在连接 {}
+onebot/OneBotClient.java:236	[OneBot] 已连接 {}
+onebot/OneBotClient.java:248	[OneBot] 消息处理异常: {}
+onebot/OneBotClient.java:258	 用户完全不知道要去改哪里
                         // （真机验证抓到：token 没填/填错时只反复 warn+重连）。
                         String hint = closeCodeHint(statusCode);
                         if (hint != null) {
                             LOGGER.error(
-onebot/OneBotClient.java:264	[OneBot] 连接关闭 (code={} reason={})
-onebot/OneBotClient.java:277	[OneBot] 连接错误: {}
-onebot/OneBotClient.java:302	access token 无效。请检查 connector.QQ.connection.token 
-onebot/OneBotClient.java:303	是否与 OneBot 服务端配置的一致（没设 token 就留空）
-onebot/OneBotClient.java:305	连接被服务端拒绝（可能配置了 IP 白名单）。
-onebot/OneBotClient.java:306	请把本服务器地址加入 OneBot 服务端的允许列表
-onebot/OneBotClient.java:308	服务端以策略原因拒绝连接（policy violation），
-onebot/OneBotClient.java:309	通常是 token 或来源限制，请查看 OneBot 服务端日志
-onebot/OneBotClient.java:332	[OneBot] 收到非 JSON 消息: {}
-onebot/OneBotClient.java:336	}
+onebot/OneBotClient.java:266	[OneBot] 连接关闭 (code={} reason={})
+onebot/OneBotClient.java:279	[OneBot] 连接错误: {}
+onebot/OneBotClient.java:311	);
+            default:
+                return null;
+        }
+    }
+
+    /** 鉴权类失败标记：拉长退避，避免每秒刷错误日志。 */
+    private final java.util.concurrent.atomic.AtomicBoolean authFailed =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    // ------------------------------------------------------------------ //
+    // 消息处理
+    // ------------------------------------------------------------------ //
+
+    private void handleMessage(String raw) {
+        JsonObject data;
+        try {
+            JsonElement parsed = com.google.gson.JsonParser.parseString(raw);
+            if (!parsed.isJsonObject()) {
+                return;
+            }
+            data = parsed.getAsJsonObject();
+        } catch (Exception e) {
+            LOGGER.warn(
+onebot/OneBotClient.java:334	, trim(raw, 200));
+            return;
+        }
+
+        // OneBot v11 统一响应格式：{
+onebot/OneBotClient.java:338	}
         // 事件则没有 status 字段，靠 post_type 区分。
         if (data.has(
-onebot/OneBotClient.java:346	).getAsString();
+onebot/OneBotClient.java:348	).getAsString();
             }
             final String eventType = typeTmp;
             // 事件处理**必须离开 WS 接收线程**：事件回调链会走到命令回复
@@ -3839,7 +4275,7 @@ onebot/OneBotClient.java:346	).getAsString();
                             eventListener.onEvent(postType, eventType, data);
                         } catch (Exception e) {
                             LOGGER.error(
-onebot/OneBotClient.java:362	, e.toString());
+onebot/OneBotClient.java:364	, e.toString());
                         }
                     }
                 });
@@ -3848,10 +4284,17 @@ onebot/OneBotClient.java:362	, e.toString());
                 // 会持续丢最新消息；「执行器已关闭」是 stop 后残留事件。
                 // 不区分的话排障会被 warn 文案带偏。
                 String brief = raw == null ? 
-onebot/OneBotClient.java:372	[OneBot] 事件被丢弃：执行器已关闭（stop 后残留）。事件摘要: {}
-onebot/OneBotClient.java:375	[OneBot] 事件队列已满（处理速度跟不上到达速度），
-onebot/OneBotClient.java:376	丢弃最新事件。事件摘要: {}
-onebot/OneBotClient.java:384	).getAsString() : null;
+onebot/OneBotClient.java:374	[OneBot] 事件被丢弃：执行器已关闭（stop 后残留）。事件摘要: {}
+onebot/OneBotClient.java:377	[OneBot] 事件队列已满（处理速度跟不上到达速度），
+onebot/OneBotClient.java:378	), brief);
+                }
+            }
+            return;
+        }
+
+        // 动作响应
+        String echo = data.has(
+onebot/OneBotClient.java:386	).getAsString() : null;
         if (echo != null) {
             CompletableFuture<JsonObject> future = pendingActions.remove(echo);
             if (future != null) {
@@ -3874,12 +4317,36 @@ onebot/OneBotClient.java:384	).getAsString() : null;
      */
     public JsonObject callAction(String action, JsonObject params, int timeoutSeconds) {
         if (!connected.get()) {
-            throw new IllegalStateException(
-onebot/OneBotClient.java:423	OneBot 未连接
-onebot/OneBotClient.java:437	OneBot 发送超时（5s）
-onebot/OneBotClient.java:440	OneBot 发送失败: 
-onebot/OneBotClient.java:448	OneBot 动作超时: 
-onebot/OneBotClient.java:462	, params);
+            throw new IllegalStateException(Lang.t(
+onebot/OneBotClient.java:425	));
+        }
+        try {
+            synchronized (sendLock) {
+                // **必须等发送完成**（与 QQOfficialWSClient.sendJson 同理）：
+                // JDK sendText 在上一帧底层未写完时再调会抛
+                // IllegalStateException —— 只加锁不等 future 是修不全的：
+                // 线程 A 发完释放锁，线程 B 立即进入仍可能撞上。
+                java.util.concurrent.CompletableFuture<WebSocket> sf =
+                        ws.sendText(payload.toString(), true);
+                sf.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } catch (java.util.concurrent.TimeoutException te) {
+            pendingActions.remove(echo);
+            throw new IllegalStateException(Lang.t(
+onebot/OneBotClient.java:450	) + action, e);
+        }
+    }
+
+    /** 调用动作（默认 15 秒超时）。 */
+    public JsonObject callAction(String action, JsonObject params) {
+        return callAction(action, params, 15);
+    }
+
+    /** 发送群消息。 */
+    public JsonObject sendGroupMessage(String groupId, List<Segment> segments) {
+        JsonObject params = new JsonObject();
+        params.addProperty(
+onebot/OneBotClient.java:464	, params);
     }
 
     /** 发送私聊消息。 */
@@ -3887,10 +4354,10 @@ onebot/OneBotClient.java:462	, params);
     public JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
         String name = fileName == null || fileName.isEmpty()
                 ? 
-onebot/OneBotClient.java:473	, name);
+onebot/OneBotClient.java:475	, name);
         // 先让 OneBot 服务端去拉 URL（上传可能慢，给 60s）
         JsonObject resp = callAction(
-onebot/OneBotClient.java:475	, params, 60);
+onebot/OneBotClient.java:477	, params, 60);
         if (isOkResponse(resp)) {
             return resp;
         }
@@ -3902,9 +4369,9 @@ onebot/OneBotClient.java:475	, params, 60);
             java.nio.file.Path tmp = downloadToTemp(fileUrl, name);
             JsonObject retry = new JsonObject();
             retry.addProperty(
-onebot/OneBotClient.java:489	[OneBot] URL 上传失败，改用本地文件重试: {}
-onebot/OneBotClient.java:492	[OneBot] 下载文件失败，无法用本地路径重试: {}
-onebot/OneBotClient.java:507	.equals(status) || retcode == 1;
+onebot/OneBotClient.java:491	[OneBot] URL 上传失败，改用本地文件重试: {}
+onebot/OneBotClient.java:494	[OneBot] 下载文件失败，无法用本地路径重试: {}
+onebot/OneBotClient.java:509	.equals(status) || retcode == 1;
     }
 
     /** 把远端文件下载到临时目录（供 file:// 上传用）。 */
@@ -3915,39 +4382,38 @@ onebot/OneBotClient.java:507	.equals(status) || retcode == 1;
                 .build();
         java.nio.file.Path dir = java.nio.file.Paths.get(
                 System.getProperty(
-onebot/OneBotClient.java:517	);
+onebot/OneBotClient.java:519	);
         java.nio.file.Files.createDirectories(dir);
         // 文件名去掉危险字符，防止路径穿越
         String safe = name.replaceAll(
-onebot/OneBotClient.java:531	下载失败 HTTP 
-onebot/OneBotClient.java:540	, params);
+onebot/OneBotClient.java:542	, params);
     }
 
     /** 发送临时会话（群聊临时消息）。 */
     public JsonObject sendTempMessage(String groupId, String userId, List<Segment> segments) {
         JsonObject params = new JsonObject();
         params.addProperty(
-onebot/OneBotClient.java:549	, params);
+onebot/OneBotClient.java:551	, params);
     }
 
     /** 获取群成员列表。 */
     public JsonObject getGroupMemberList(String groupId) {
         JsonObject params = new JsonObject();
         params.addProperty(
-onebot/OneBotClient.java:556	, params);
+onebot/OneBotClient.java:558	, params);
     }
 
     /** 获取登录者信息（含自身 QQ 号）。 */
     public JsonObject getLoginInfo() {
         return callAction(
-onebot/OneBotClient.java:561	, new JsonObject());
+onebot/OneBotClient.java:563	, new JsonObject());
     }
 
     /** 修改群名片。 */
     public JsonObject setGroupCard(String groupId, String userId, String card) {
         JsonObject params = new JsonObject();
         params.addProperty(
-onebot/OneBotClient.java:570	, params);
+onebot/OneBotClient.java:572	, params);
     }
 
     /** 发送群名片（群公告）。 */
@@ -4082,7 +4548,7 @@ onebot/Segment.java:163	));
         if (comma >= 0) {
             String rest = body.substring(comma + 1);
             for (String pair : rest.split(
-qq/EmbeddedGensokyo.java:42	);
+qq/EmbeddedGensokyo.java:44	);
 
     private final QQOfficialClient api;
     private final IdMapper idMapper;
@@ -4115,7 +4581,7 @@ qq/EmbeddedGensokyo.java:42	);
         this.idMapper = idMapper;
         this.config = config;
         this.appId = appId == null ? 
-qq/EmbeddedGensokyo.java:74	 : appId;
+qq/EmbeddedGensokyo.java:76	 : appId;
     }
 
     @Override
@@ -4132,23 +4598,49 @@ qq/EmbeddedGensokyo.java:74	 : appId;
     public JsonObject sendGroupMessage(String groupId, List<Segment> segments) {
         String openid = resolveOpenid(groupId);
         if (openid == null) {
-            return failed(
-qq/EmbeddedGensokyo.java:91	 未映射到官方 openid（用 #绑群 指定槽位）
-qq/EmbeddedGensokyo.java:100	群消息
-qq/EmbeddedGensokyo.java:115	群 
-qq/EmbeddedGensokyo.java:115	 未映射到官方 openid
-qq/EmbeddedGensokyo.java:129	群文件
-qq/EmbeddedGensokyo.java:131	[内置转接器] 第 {} 个地址才成功（共 {} 个）
-qq/EmbeddedGensokyo.java:137	[内置转接器] 第 {}/{} 个地址上传失败: {}
-qq/EmbeddedGensokyo.java:141	发送群文件失败: 
-qq/EmbeddedGensokyo.java:142	没有可用地址
-qq/EmbeddedGensokyo.java:143	[内置转接器] {}（fileType=4, url={}）
-qq/EmbeddedGensokyo.java:150	用户 
-qq/EmbeddedGensokyo.java:150	 未映射到官方 openid
-qq/EmbeddedGensokyo.java:153	 + openid，与投递处一致）
+            return failed(Lang.t(
+qq/EmbeddedGensokyo.java:93	));
+        }
+        String content = toOfficialContent(segments, true);
+        // **交给 QQReplyPool 池化**（gensokyo 的做法）：
+        // 每条收到的消息都被 add 进池，发送时 take 出一个「还没用满 5 次」的
+        // msg_id，各自 seq 从 1 开始 —— 连发再多条也不会撞官方的单 msg_id
+        // 上限。旧实现固定用「最近一条 msg_id」，连发 5 条后只能转主动消息
+        // （有配额），这才是「短时间多条丢消息」的真正来源。
+        JsonObject resp = api.sendGroupMessage(openid, content, null, null);
+        logResult(Lang.t(
+qq/EmbeddedGensokyo.java:102	), groupId, resp);
+        return ok(resp);
+    }
+
+    /**
+     * 上传文件到群（官方富媒体通道）。
+     *
+     * <p>EmbeddedGensokyo 实现的是 {@link OneBotTransport}（由 OneBotGateway
+     * 包装），不是 QQGateway —— 所以这里返回 OneBot 风格的 JSON，而不是抛
+     * 网关异常。
+     */
+    @Override
+    public JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
+        String openid = resolveOpenid(groupId);
+        if (openid == null || openid.isEmpty()) {
+            return failed(Lang.t(
+qq/EmbeddedGensokyo.java:117	));
+        }
+        // 官方只接受 URL（腾讯服务器去拉），而 GitHub 下载地址是 302，
+        // 且国内访问不稳定 —— 依次尝试「直链 → 原地址 → 加速镜像」。
+        String mirrors = config.getString(
+qq/EmbeddedGensokyo.java:133	[内置转接器] 第 {} 个地址才成功（共 {} 个）
+qq/EmbeddedGensokyo.java:139	[内置转接器] 第 {}/{} 个地址上传失败: {}
+qq/EmbeddedGensokyo.java:145	[内置转接器] {}（fileType=4, url={}）
+qq/EmbeddedGensokyo.java:152	));
+        }
+        String content = toOfficialContent(segments, false);
+        // 同上：交给 QQReplyPool 池化（key 为 
+qq/EmbeddedGensokyo.java:155	 + openid，与投递处一致）
         JsonObject resp = api.sendUserMessage(openid, content, null, null);
-        logResult(
-qq/EmbeddedGensokyo.java:155	, userId, resp);
+        logResult(Lang.t(
+qq/EmbeddedGensokyo.java:157	), userId, resp);
         return ok(resp);
     }
 
@@ -4162,22 +4654,35 @@ qq/EmbeddedGensokyo.java:155	, userId, resp);
     public JsonObject getGroupMemberList(String groupId) {
         // 官方开放平台不提供群成员列表接口 —— 明确返回空数组而不是报错，
         // 让上层（如 #群成员）能优雅降级
-        JsonObject out = failed(
-qq/EmbeddedGensokyo.java:178	, 0);
+        JsonObject out = failed(Lang.t(
+qq/EmbeddedGensokyo.java:180	, 0);
         JsonObject data = new JsonObject();
         // 官方只有 openid / appid，没有真实 QQ 号 —— 用 appid 作为稳定标识
         data.addProperty(
-qq/EmbeddedGensokyo.java:189	官方协议不支持修改群名片
-qq/EmbeddedGensokyo.java:194	官方协议不支持群公告
-qq/EmbeddedGensokyo.java:217	@全体成员
-qq/EmbeddedGensokyo.java:230	: {
+qq/EmbeddedGensokyo.java:196	));
+    }
+
+    // ------------------------------------------------------------------ //
+    // 段 → 官方消息内容
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 把 OneBot 消息段拼成官方消息文本。
+     *
+     * <p>官方文本消息支持 {@code <@openid>} 形式的提及；这里把 at 段转成
+     * 「@显示名」（更稳，避免 openid 映射失败时整条消息发不出去）。
+     */
+    private String toOfficialContent(List<Segment> segments, boolean isGroup) {
+        StringBuilder sb = new StringBuilder();
+        for (Segment s : segments) {
+            switch (s.type) {
+                case 
+qq/EmbeddedGensokyo.java:232	: {
                     // 富媒体（msg_type=7）需要先上传再发，本版降级为可读文本；
                     // 保留 URL 便于人工点开，比直接丢更可用
                     String url = imageUrl(s);
-                    sb.append(url.isEmpty() ? 
-qq/EmbeddedGensokyo.java:234	[图片:
-qq/EmbeddedGensokyo.java:239	[表情]
-qq/EmbeddedGensokyo.java:255	 : e.getAsString();
+                    sb.append(url.isEmpty() ? Lang.t(
+qq/EmbeddedGensokyo.java:257	 : e.getAsString();
     }
 
     /** 配置形态 id（槽位/虚拟号/真实号）→ 官方 openid。 */
@@ -4214,7 +4719,7 @@ qq/EmbeddedGensokyo.java:255	 : e.getAsString();
      */
     public JsonObject toOneBotEvent(String eventType, JsonObject payload, String eventId) {
         boolean isGroup = 
-qq/EmbeddedGensokyo.java:293	.equals(eventType);
+qq/EmbeddedGensokyo.java:295	.equals(eventType);
         if (!isGroup && !isC2c) {
             return null;
         }
@@ -4230,15 +4735,15 @@ qq/EmbeddedGensokyo.java:293	.equals(eventType);
         }
         // 官方把「@机器人」渲染成 @<openid>（32 位十六进制）放在消息开头 ——
         // 不剥掉的话整条消息变成 
-qq/EmbeddedGensokyo.java:308	，不以命令前缀开头，
+qq/EmbeddedGensokyo.java:310	，不以命令前缀开头，
         // 所有命令都会失效（真机验证抓到）。
         content = stripLeadingAt(content);
         String groupOpenid = str(payload, 
-qq/EmbeddedGensokyo.java:319	);
+qq/EmbeddedGensokyo.java:321	);
         if (!msgId.isEmpty()) {
             // 群消息按 group_openid 记，私聊按 user openid 记
             String sessionKey = isGroup ? groupOpenid : (
-qq/EmbeddedGensokyo.java:329	);
+qq/EmbeddedGensokyo.java:331	);
         }
 
         // 官方 → 配置形态：群走槽位/虚拟号，用户走虚拟号
@@ -4250,7 +4755,7 @@ qq/EmbeddedGensokyo.java:329	);
             } else {
                 List<String> slots = new java.util.ArrayList<>();
                 slots.addAll(config.getIdList(
-qq/EmbeddedGensokyo.java:341	));
+qq/EmbeddedGensokyo.java:343	));
                 String bound = idMapper.autoBindSlot(groupOpenid, slots);
                 groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
             }
@@ -4260,7 +4765,7 @@ qq/EmbeddedGensokyo.java:341	));
         // 组装 OneBot v11 事件（与外部服务端推上来的结构一致）
         JsonObject raw = new JsonObject();
         raw.addProperty(
-qq/EmbeddedGensokyo.java:355	, userId);
+qq/EmbeddedGensokyo.java:357	, userId);
         // 官方把图片/语音/文件放在 attachments（content 可能只有一个 @），
         // 不解析的话纯图片消息转出来的 message 段为空 → 下游丢弃
         JsonArray segs = contentToSegments(content);
@@ -4271,8 +4776,7 @@ qq/EmbeddedGensokyo.java:355	, userId);
             }
         }
         raw.add(
-qq/EmbeddedGensokyo.java:369	QQ用户
-qq/EmbeddedGensokyo.java:371	, sender);
+qq/EmbeddedGensokyo.java:373	, sender);
         return raw;
     }
 
@@ -4298,14 +4802,14 @@ qq/EmbeddedGensokyo.java:371	, sender);
         }
         // 先跳过**前导**空白/零宽字符：官方消息可能以 \u200B 之类开头，
         // 直接 startsWith(
-qq/EmbeddedGensokyo.java:396	) 会失败（真机验证抓到的漏判）。
+qq/EmbeddedGensokyo.java:398	) 会失败（真机验证抓到的漏判）。
         int start = 0;
         while (start < content.length() && isBlankOrZeroWidth(content.charAt(start))) {
             start++;
         }
         String s = content.substring(start);
         if (!s.startsWith(
-qq/EmbeddedGensokyo.java:402	)) {
+qq/EmbeddedGensokyo.java:404	)) {
             return content;
         }
         int i = 1;
@@ -4334,7 +4838,7 @@ qq/EmbeddedGensokyo.java:402	)) {
     private static final java.util.regex.Pattern LEADING_AT =
             java.util.regex.Pattern.compile(
                     
-qq/EmbeddedGensokyo.java:431	);
+qq/EmbeddedGensokyo.java:433	);
 
     /**
      * 官方纯文本 → OneBot 消息段数组。
@@ -4352,11 +4856,7 @@ qq/EmbeddedGensokyo.java:431	);
      */
     private JsonArray attachmentsToSegments(JsonObject payload) {
         if (payload == null || !payload.has(
-qq/EmbeddedGensokyo.java:479	[视频]
-qq/EmbeddedGensokyo.java:479	[语音]
-qq/EmbeddedGensokyo.java:486	[文件]
-qq/EmbeddedGensokyo.java:486	[文件:
-qq/EmbeddedGensokyo.java:548	)) {
+qq/EmbeddedGensokyo.java:550	)) {
             if (cur == null || !cur.isJsonObject()) {
                 return def;
             }
@@ -4372,14 +4872,13 @@ qq/EmbeddedGensokyo.java:548	)) {
     private static JsonObject ok(JsonObject officialResp) {
         JsonObject out = new JsonObject();
         out.addProperty(
-qq/EmbeddedGensokyo.java:572	, 100);
+qq/EmbeddedGensokyo.java:574	, 100);
         // OneBot v11 习惯用 message，kz 习惯用 wording —— 两个都写，
         // 上层无论读哪个都能拿到原因
         out.addProperty(
-qq/EmbeddedGensokyo.java:582	[内置转接器] {} -> {} 无响应
-qq/EmbeddedGensokyo.java:587	[内置转接器] {} -> {} 官方返回: {}
-qq/EmbeddedGensokyo.java:627	[内置转接] 同一 msg_id 已回复 5 次（官方上限），本条改发主动消息
-qq/OneBotGateway.java:31	;
+qq/EmbeddedGensokyo.java:584	[内置转接器] {} -> {} 无响应
+qq/EmbeddedGensokyo.java:589	[内置转接器] {} -> {} 官方返回: {}
+qq/OneBotGateway.java:33	;
     }
 
     @Override
@@ -4398,12 +4897,17 @@ qq/OneBotGateway.java:31	;
         try {
             JsonObject resp = client.sendGroupMessage(groupId, segments);
             checkResponse(resp, 
-qq/OneBotGateway.java:51	发送群消息失败: 
-qq/OneBotGateway.java:64	发送群文件失败: 
-qq/OneBotGateway.java:74	发送私聊消息失败: 
-qq/OneBotGateway.java:97	获取群成员列表失败: 
-qq/OneBotGateway.java:109	修改群名片失败: 
-qq/OneBotGateway.java:120	);
+qq/OneBotGateway.java:53	) + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void sendGroupFile(String groupId, String fileUrl, String fileName) {
+        // 走转接层：external 模式发 upload_group_file，embedded 模式走官方富媒体
+        try {
+            com.google.gson.JsonObject resp = client.uploadGroupFile(groupId, fileUrl, fileName);
+            checkResponse(resp, 
+qq/OneBotGateway.java:122	);
                 if (userId != null && !userId.isJsonNull()) {
                     return userId.getAsString();
                 }
@@ -4412,7 +4916,7 @@ qq/OneBotGateway.java:120	);
             // 取不到不影响主流程
         }
         return 
-qq/OneBotGateway.java:128	;
+qq/OneBotGateway.java:130	;
     }
 
     /**
@@ -4420,31 +4924,30 @@ qq/OneBotGateway.java:128	;
      *
      * <p>OneBot v11 的失败响应形如
      * {@code {
-qq/OneBotGateway.java:135	}} —— HTTP 层
+qq/OneBotGateway.java:137	}} —— HTTP 层
      * 没有错误码，必须看 body。不检查的话，发送失败会被当成成功静默吞掉
      * （用户看到「消息没发出去」但日志说一切正常）。
      *
      * <p><b>成功判定必须包含 async</b>：OneBot v11 规范定义
      * {@code status=
-qq/OneBotGateway.java:140	}（retcode=1）表示「已提交处理，不回传响应」——
+qq/OneBotGateway.java:142	}（retcode=1）表示「已提交处理，不回传响应」——
      * 这是成功，不是失败。只认 
-qq/OneBotGateway.java:141	 会把异步提交的发送误判为失败。
+qq/OneBotGateway.java:143	 会把异步提交的发送误判为失败。
      */
     private static void checkResponse(JsonObject resp, String action) {
         if (resp == null) {
-            throw new QQGatewayException(action + 
-qq/OneBotGateway.java:150	).getAsInt() : -1;
+            throw new QQGatewayException(action + Lang.t(
+qq/OneBotGateway.java:152	).getAsInt() : -1;
         // ok / retcode=0 → 成功；async / retcode=1 → 已异步提交，也算成功
         if (
-qq/OneBotGateway.java:153	.equals(status) || retcode == 1) {
+qq/OneBotGateway.java:155	.equals(status) || retcode == 1) {
             return;
         }
         // 错误原因可能在 message，也可能在 wording（内置转接器的 failed()
         // 只写 wording）—— 之前只读 message，导致真实原因被吞成空字符串，
         // 用户只看到「retcode=100」根本没法排查
         String message = 
-qq/OneBotGateway.java:172	 失败 (retcode=
-qq/OneBotTransport.java:22	:...}}），
+qq/OneBotTransport.java:24	:...}}），
  * 两种实现保持一致，上层不需要区分。
  */
 public interface OneBotTransport {
@@ -4492,9 +4995,8 @@ public interface OneBotTransport {
      * @param fileName 展示文件名
      */
     default JsonObject uploadGroupFile(String groupId, String fileUrl, String fileName) {
-        throw new UnsupportedOperationException(
-qq/QQGateway.java:78	当前连接模式不支持发送文件
-qq/WsGateway.java:42	;
+        throw new UnsupportedOperationException(Lang.t(
+qq/WsGateway.java:44	;
 
     /** ID 反查回调。 */
     public interface IdResolver {
@@ -4528,7 +5030,7 @@ qq/WsGateway.java:42	;
     /** 设置 bot 自身 openid（由 READY 事件回调填充）。 */
     public void setSelfId(String selfId) {
         this.selfId = selfId == null ? 
-qq/WsGateway.java:80	;
+qq/WsGateway.java:82	;
     }
 
     @Override
@@ -4550,18 +5052,65 @@ qq/WsGateway.java:80	;
         try {
             api.sendGroupMessage(openid, content, null, null);
         } catch (QQOfficialAPIError e) {
-            throw new QQGatewayException(
-qq/WsGateway.java:104	发送群消息失败: 
-qq/WsGateway.java:125	发送群文件失败: 
-qq/WsGateway.java:126	没有可用地址
-qq/WsGateway.java:138	发送私聊消息失败: 
-qq/WsGateway.java:140	发送私聊消息失败: 
-qq/WsGateway.java:175	全体成员
-qq/WsGateway.java:178	[图片]
-qq/WsGateway.java:181	[表情]
-qq/WsGateway.java:184	[语音]
-qq/WsGateway.java:187	[视频]
-system/ActiveWhiteList.java:31	);
+            throw new QQGatewayException(Lang.t(
+qq/WsGateway.java:106	) + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void sendGroupFile(String groupId, String fileUrl, String fileName) {
+        String openid = resolveOpenid(groupId);
+        // 官方只接受 URL（腾讯服务器去拉）；GitHub 是 302 且国内不稳 →
+        // 依次尝试「直链 → 原地址 → 加速镜像」
+        // ws 网关没有 config 引用，这里用内置默认镜像
+        java.util.List<String> candidates = com.kele.serverlink.util.DirectUrl
+                .candidates(fileUrl, 
+qq/WsGateway.java:128	) : last.getMessage()), last);
+    }
+
+    @Override
+    public void sendPrivateMessage(String userId, List<Segment> segments) {
+        String content = toPlainText(segments);
+        // userId 可能是虚拟用户号 → 翻回 openid（虚拟号即 openid 映射，
+        // 非虚拟号形态直接透传）
+        String openid = resolveOpenid(userId);
+        try {
+            api.sendUserMessage(openid, content, null, null);
+        } catch (QQOfficialAPIError e) {
+            throw new QQGatewayException(Lang.t(
+qq/WsGateway.java:142	) + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public List<String> getGroupMemberList(String groupId) {
+        // 官方无此接口 → 明确返回空列表（supportsMemberList() 已告知调用方）
+        return new ArrayList<>();
+    }
+
+    @Override
+    public boolean setGroupCard(String groupId, String userId, String card) {
+        // 官方无改群名片接口 → 明确返回 false
+        return false;
+    }
+
+    @Override
+    public String getSelfId() {
+        return selfId;
+    }
+
+    /**
+     * 消息段 → 官方纯文本。
+     *
+     * <p>官方群消息接口只接受 {@code content} 纯文本（富媒体走单独的
+     * /files 上传 + msg_type=7）。这里把各段降级成可读的文本标记。
+     */
+    private static String toPlainText(List<Segment> segments) {
+        StringBuilder sb = new StringBuilder();
+        for (Segment s : segments) {
+            switch (s.type) {
+                case 
+system/ActiveWhiteList.java:33	);
             if (raw instanceof com.google.gson.JsonElement
                     && ((com.google.gson.JsonElement) raw).isJsonArray()) {
                 for (com.google.gson.JsonElement e
@@ -4645,26 +5194,14 @@ system/ActiveWhiteList.java:31	);
             arr.add(p);
         }
         data.put(
-system/ActiveWhiteList.java:114	, arr);
+system/ActiveWhiteList.java:116	, arr);
         save();
     }
 
     /** 命令：{@code #活跃白名单 [添加|删除|列表] [玩家]}。 */
     public String handleCommand(String args) {
         String arg = args == null ? 
-system/ActiveWhiteList.java:121	列表
-system/ActiveWhiteList.java:124	活跃白名单为空。\n用法：#活跃白名单 添加 <游戏ID>
-system/ActiveWhiteList.java:126	活跃白名单（
-system/ActiveWhiteList.java:126	 人）：\n· 
-system/ActiveWhiteList.java:132	用法：#活跃白名单 添加|删除 <游戏ID>
-system/ActiveWhiteList.java:134	添加
-system/ActiveWhiteList.java:135	已加入活跃白名单：
-system/ActiveWhiteList.java:135	该玩家已在名单里。
-system/ActiveWhiteList.java:137	删除
-system/ActiveWhiteList.java:138	已移出活跃白名单：
-system/ActiveWhiteList.java:138	该玩家不在名单里。
-system/ActiveWhiteList.java:140	用法：#活跃白名单 添加|删除|列表
-system/Announcer.java:22	}}，按固定间隔播报到指定群；</li>
+system/Announcer.java:23	}}，按固定间隔播报到指定群；</li>
  *   <li><b>卡顿告警</b>：TPS 连续低于阈值达到判定时长后，推一条告警到
  *       管理群，并进入冷却（默认 5 分钟），避免刷屏。</li>
  * </ul>
@@ -4676,7 +5213,7 @@ system/Announcer.java:22	}}，按固定间隔播报到指定群；</li>
 public final class Announcer {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get(
-system/Announcer.java:33	);
+system/Announcer.java:34	);
 
     private final YamlConfig config;
     private final Supplier<MinecraftServer> serverSupplier;
@@ -4721,7 +5258,7 @@ system/Announcer.java:33	);
             list = (List<?>) raw;
         } else {
             list = java.util.Arrays.asList(String.valueOf(raw).split(
-system/Announcer.java:77	));
+system/Announcer.java:78	));
         }
         for (Object o : list) {
             String s = String.valueOf(o).trim().toLowerCase();
@@ -4739,22 +5276,22 @@ system/Announcer.java:77	));
     static int weekdayOf(String s) {
         switch (s) {
             case 
-system/Announcer.java:94	周一
-system/Announcer.java:94	星期一
-system/Announcer.java:96	周二
-system/Announcer.java:96	星期二
-system/Announcer.java:98	周三
-system/Announcer.java:98	星期三
-system/Announcer.java:100	周四
-system/Announcer.java:100	星期四
-system/Announcer.java:102	周五
-system/Announcer.java:102	星期五
-system/Announcer.java:104	周六
-system/Announcer.java:104	星期六
-system/Announcer.java:106	周日
-system/Announcer.java:106	星期日
-system/Announcer.java:106	星期天
-system/Announcer.java:106	:
+system/Announcer.java:95	周一
+system/Announcer.java:95	星期一
+system/Announcer.java:97	周二
+system/Announcer.java:97	星期二
+system/Announcer.java:99	周三
+system/Announcer.java:99	星期三
+system/Announcer.java:101	周四
+system/Announcer.java:101	星期四
+system/Announcer.java:103	周五
+system/Announcer.java:103	星期五
+system/Announcer.java:105	周六
+system/Announcer.java:105	星期六
+system/Announcer.java:107	周日
+system/Announcer.java:107	星期日
+system/Announcer.java:107	星期天
+system/Announcer.java:107	:
                 return 7;
             default:
                 return -1;
@@ -4762,7 +5299,7 @@ system/Announcer.java:106	:
     }
 
     /** 解析 
-system/Announcer.java:113	 这类时间；失败返回 null。 */
+system/Announcer.java:114	 这类时间；失败返回 null。 */
     static java.time.LocalTime parseTime(Object raw) {
         if (raw == null) {
             return null;
@@ -4770,7 +5307,7 @@ system/Announcer.java:113	 这类时间；失败返回 null。 */
         String s = String.valueOf(raw).trim();
         try {
             if (s.contains(
-system/Announcer.java:121	);
+system/Announcer.java:122	);
                 return java.time.LocalTime.of(
                         Integer.parseInt(p[0].trim()), Integer.parseInt(p[1].trim()));
             }
@@ -4781,7 +5318,7 @@ system/Announcer.java:121	);
     }
 
     /** 解析 
-system/Announcer.java:131	；失败返回 null。 */
+system/Announcer.java:132	；失败返回 null。 */
     static java.time.LocalDateTime parseDateTime(Object raw) {
         if (raw == null) {
             return null;
@@ -4855,7 +5392,7 @@ system/Announcer.java:131	；失败返回 null。 */
             // 只清掉配置来源的条目，保留群内添加的（它们存 json）
             items.removeIf(it -> it.fromConfig);
             Object raw = config.getRaw(
-system/Announcer.java:213	);
+system/Announcer.java:214	);
                     if (msg == null || String.valueOf(msg).isEmpty()) {
                         continue;
                     }
@@ -4873,7 +5410,7 @@ system/Announcer.java:213	);
                     Item item = new Item(String.valueOf(msg), interval,
                             now + interval * 1000L);
                     item.weekdays = parseWeekdays(m.get(
-system/Announcer.java:233	));
+system/Announcer.java:234	));
                     // 一性性的首次计时用不到，置 0 表示「还没发」
                     if (item.at != null) {
                         item.nextDueAt = 0L;
@@ -4883,15 +5420,20 @@ system/Announcer.java:233	));
             }
         }
         if (config.getBoolean(
-system/Announcer.java:243	[广播] 已加载 {} 条定时广播
-system/Announcer.java:318	序号超范围：共 
-system/Announcer.java:318	 条。
-system/Announcer.java:322	第 
-system/Announcer.java:322	 条来自 config.yml 的 system.announce.items，
-system/Announcer.java:323	请改配置文件删除（重启或 #重载配置 生效）。
-system/Announcer.java:327	已删除第 
-system/Announcer.java:327	 条。
-system/Announcer.java:338	 + it.message;
+system/Announcer.java:244	[广播] 已加载 {} 条定时广播
+system/Announcer.java:328	);
+        }
+    }
+
+    /** 取某条的摘要（给删除/查看用）；越界返回 null。 */
+    public String summaryAt(int index) {
+        synchronized (items) {
+            if (index < 1 || index > items.size()) {
+                return null;
+            }
+            Item it = items.get(index - 1);
+            return condDesc(it) + 
+system/Announcer.java:339	 + it.message;
         }
     }
 
@@ -4909,42 +5451,12 @@ system/Announcer.java:338	 + it.message;
                 }
                 com.google.gson.JsonObject o = new com.google.gson.JsonObject();
                 o.addProperty(
-system/Announcer.java:382	[广播] 保存群内条目失败：{}
-system/Announcer.java:443	[广播] 已加载 {} 条群内添加的定时消息
-system/Announcer.java:446	[广播] 加载群内条目失败：{}
-system/Announcer.java:469	[广播] 游戏内 title 执行失败：{}
-system/Announcer.java:473	[广播] 提交游戏内播报失败：{}
-system/Announcer.java:490	· 卡顿告警：
-system/Announcer.java:490	已开启
-system/Announcer.java:490	已关闭
-system/Announcer.java:491	，阈值 
-system/Announcer.java:492	 或 
-system/Announcer.java:492	 ms/tick，持续 
-system/Announcer.java:493	 秒触发
-system/Announcer.java:495	（配置未写 enable，默认开启）
-system/Announcer.java:500	\n· 当前 TPS：
-system/Announcer.java:501	无数据
-system/Announcer.java:502	（平均 
-system/Announcer.java:505	\n· 告警目标群：
-system/Announcer.java:506	（未配置）
-system/Announcer.java:512	一次性 
-system/Announcer.java:513	（已发）
-system/Announcer.java:513	（待发）
-system/Announcer.java:517	每月 
-system/Announcer.java:517	 号
-system/Announcer.java:524	每 
-system/Announcer.java:524	 秒
-system/Announcer.java:527	周一
-system/Announcer.java:527	周二
-system/Announcer.java:527	周三
-system/Announcer.java:527	周四
-system/Announcer.java:527	周五
-system/Announcer.java:527	周六
-system/Announcer.java:527	周日
-system/Announcer.java:533	 每 
-system/Announcer.java:534	 秒
-system/Announcer.java:537	，仅在 
-system/Announcer.java:537	).append(it.timeTo);
+system/Announcer.java:383	[广播] 保存群内条目失败：{}
+system/Announcer.java:444	[广播] 已加载 {} 条群内添加的定时消息
+system/Announcer.java:447	[广播] 加载群内条目失败：{}
+system/Announcer.java:470	[广播] 游戏内 title 执行失败：{}
+system/Announcer.java:474	[广播] 提交游戏内播报失败：{}
+system/Announcer.java:538	).append(it.timeTo);
         }
         return sb.toString();
     }
@@ -4953,37 +5465,47 @@ system/Announcer.java:537	).append(it.timeTo);
     public String describe() {
         StringBuilder sb = new StringBuilder();
         boolean enabled = config.getBoolean(
-system/Announcer.java:546	定时广播：
-system/Announcer.java:546	已开启
-system/Announcer.java:546	已关闭
-system/Announcer.java:548	目标群：
-system/Announcer.java:548	（未指定，回退通知/转发群）
-system/Announcer.java:555	\n还没有配置任何定时消息。\n
-system/Announcer.java:556	在 config.yml 的 system.announce.items 里加，例如：\n
-system/Announcer.java:562	          message: \"服务器在线 {online}/{max} 人，欢迎加入！\"
-system/Announcer.java:565	共 
-system/Announcer.java:565	 条：\n
-system/Announcer.java:572	).append(condDesc(it));
+system/Announcer.java:573	).append(condDesc(it));
             // 倒计时只对「按间隔」类有意义：一次性条的 nextDueAt 恒为 0，
             // 定时类（每天/每周/每月）在等时间窗口，算出「约 0 秒后」都很怪
             if (it.at == null && it.timeFrom == null && remain > 0) {
-                sb.append(
-system/Announcer.java:576	 秒后）
-system/Announcer.java:592	还没有配置任何定时消息（见 system.announce.items）。
-system/Announcer.java:596	序号超范围：共 
-system/Announcer.java:596	 条。
-system/Announcer.java:615	[广播] 立即发送到群 {} 失败: {}
-system/Announcer.java:618	, true)) {
+                sb.append(Lang.t(
+system/Announcer.java:577	));
+            }
+            sb.append(' ').append(text).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * 立即发送第 {@code index} 条定时消息（下标从 1 开始）。
+     */
+    public String triggerNow(int index) {
+        java.util.List<Item> snapshot;
+        synchronized (items) {
+            snapshot = new ArrayList<>(items);
+        }
+        if (snapshot.isEmpty()) {
+            return Lang.t(
+system/Announcer.java:616	[广播] 立即发送到群 {} 失败: {}
+system/Announcer.java:619	, true)) {
             broadcastIngame(text);
         }
         // 重置这条的计时，避免刚手动发完又立刻自动发一次
         synchronized (items) {
             it.nextDueAt = System.currentTimeMillis() + it.intervalSeconds * 1000L;
         }
-        return 
-system/Announcer.java:625	 条到 
-system/Announcer.java:625	 个群：
-system/Announcer.java:633	, false)) {
+        return Lang.t(
+system/Announcer.java:626	) + text;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 定时广播
+    // ------------------------------------------------------------------ //
+
+    private void tickAnnounce() {
+        if (!config.getBoolean(
+system/Announcer.java:634	, false)) {
             return;
         }
         int online = 0;
@@ -5020,8 +5542,8 @@ system/Announcer.java:633	, false)) {
         for (Item it : due) {
             String text = it.message
                     .replace(
-system/Announcer.java:675	[广播] 发送到群 {} 失败: {}
-system/Announcer.java:679	, true)) {
+system/Announcer.java:676	[广播] 发送到群 {} 失败: {}
+system/Announcer.java:680	, true)) {
                 broadcastIngame(text);
             }
             // 一次性条目发完就删（只删群内添加的；config.yml 里的留给用户自己改）
@@ -5036,11 +5558,11 @@ system/Announcer.java:679	, true)) {
                 if (!it.fromConfig) {
                     saveDynamic();
                     LOGGER.info(
-system/Announcer.java:695	[广播] 一次性播报已发送并从列表移除（来自 config.yml，重启会重新加载）：{}
-system/Announcer.java:717	)) {
+system/Announcer.java:696	[广播] 一次性播报已发送并从列表移除（来自 config.yml，重启会重新加载）：{}
+system/Announcer.java:718	)) {
             // 缺省 → 开启
         } else if (!config.getBoolean(
-system/Announcer.java:719	, true)) {
+system/Announcer.java:720	, true)) {
             return;
         }
         MinecraftServer server = serverSupplier.get();
@@ -5049,7 +5571,7 @@ system/Announcer.java:719	, true)) {
         }
         // TPS 阈值：默认 17（20 是满速，17 已经明显掉档）
         double rawThreshold = config.getDouble(
-system/Announcer.java:727	, 17.0);
+system/Announcer.java:728	, 17.0);
         double threshold = rawThreshold;
         // 阈值钳制：>=20 永远不会触发（TPS 上限就是 20），<=0 则永远触发
         // —— 都给安全边界。显示时用 rawThreshold，让用户看到自己配的值。
@@ -5061,13 +5583,13 @@ system/Announcer.java:727	, 17.0);
         }
         // 单 tick 耗时阈值：默认 100ms（超过 50ms 的两倍，tick 必然在堆积）
         double msThreshold = config.getDouble(
-system/Announcer.java:738	, 100.0);
+system/Announcer.java:739	, 100.0);
         if (msThreshold <= 0) {
             msThreshold = 100.0;
         }
         // 持续多久才算卡顿：默认 2 秒
         int needSeconds = config.getInt(
-system/Announcer.java:747	, 300) * 1000L;
+system/Announcer.java:748	, 300) * 1000L;
 
         ServerQuery.TickStats stats = ServerQuery.tickStats(server);
         if (stats.samples == 0) {
@@ -5088,18 +5610,16 @@ system/Announcer.java:747	, 300) * 1000L;
                         ? (System.currentTimeMillis() - lagStartedAt) / 1000 : 0;
                 double minTps = lagMinTps;
                 LOGGER.info(
-system/Announcer.java:769	, minTps));
+system/Announcer.java:770	, minTps));
                 // **恢复后补发**：卡得最狠的时候，本模组的告警线程可能也跑不动
                 // （GC/CPU 打满），那一刻发不出 QQ 消息是物理限制。恢复后补一条
                 // 总结，至少让用户知道「刚才卡了多久、最低到多少」。
                 if (lastedSec >= 5
                         && config.getBoolean(
-system/Announcer.java:776	服务器卡顿已恢复\n持续约 %d 秒\n最低 TPS：%.2f\n当前 TPS：%.2f
-system/Announcer.java:782	[告警] 恢复通知发送到群 {} 失败: {}
-system/Announcer.java:812	【卡顿告警】服务器卡顿\n当前 TPS：%.2f（阈值 %.1f）\n平均每 tick：%.2f ms（阈值 %.0f ms）\n样本：%d
-system/Announcer.java:814	[告警] TPS {}（阈值 {}）/ 平均 tick {}ms（阈值 {}ms），推送告警
-system/Announcer.java:821	[告警] 发送到群 {} 失败: {}
-system/AnnounceWizard.java:33	);
+system/Announcer.java:783	[告警] 恢复通知发送到群 {} 失败: {}
+system/Announcer.java:815	[告警] TPS {}（阈值 {}）/ 平均 tick {}ms（阈值 {}ms），推送告警
+system/Announcer.java:822	[告警] 发送到群 {} 失败: {}
+system/AnnounceWizard.java:35	);
 
     /** 会话超时（毫秒）：太久没输入就放弃，避免长期吞掉正常聊天。 */
     private static final long TIMEOUT_MS = 10 * 60 * 1000L;
@@ -5129,7 +5649,7 @@ system/AnnounceWizard.java:33	);
         long interval = 600;
         int monthDay;
         String message = 
-system/AnnounceWizard.java:67	 + userId;
+system/AnnounceWizard.java:69	 + userId;
     }
 
     /**
@@ -5152,66 +5672,68 @@ system/AnnounceWizard.java:67	 + userId;
         Draft d = new Draft();
         drafts.put(key(groupId, userId), d);
         LOGGER.info(
-system/AnnounceWizard.java:89	, groupId, userId);
+system/AnnounceWizard.java:91	, groupId, userId);
         return firstQuestion();
     }
 
     /** 取消向导。 */
     public String cancel(String groupId, String userId) {
         Draft removed = drafts.remove(key(groupId, userId));
-        return removed == null ? 
-system/AnnounceWizard.java:96	已取消添加。
-system/AnnounceWizard.java:100	添加定时广播 —— 请选择循环类型（回复数字）：\n
-system/AnnounceWizard.java:101	1. 一次性（指定日期时间，只发一次）\n
-system/AnnounceWizard.java:102	2. 每天（每天指定时间）\n
-system/AnnounceWizard.java:103	3. 每周（指定星期 + 时间）\n
-system/AnnounceWizard.java:104	4. 每月（指定几号 + 时间）\n
-system/AnnounceWizard.java:105	5. 按间隔（每隔 N 秒）\n
-system/AnnounceWizard.java:106	9. 取消
-system/AnnounceWizard.java:126	取消
-system/AnnounceWizard.java:127	退出
-system/AnnounceWizard.java:129	已取消添加。
-system/AnnounceWizard.java:147	状态异常，已重置。请重新发 #广播 添加。
-system/AnnounceWizard.java:150	[向导] 处理输入失败：{}
-system/AnnounceWizard.java:152	输入有误，已退出添加流程。请重新发 #广播 添加。
-system/AnnounceWizard.java:165	请回复 1-5（或 9 取消）：\n
-system/AnnounceWizard.java:171	请输入**执行时刻**（完整年月日时分）\n
-system/AnnounceWizard.java:172	格式：年-月-日 时:分，例如 2027-01-01 20:00\n
-system/AnnounceWizard.java:173	只写年月日（如 2027-01-01）则默认 00:00
-system/AnnounceWizard.java:176	请输入**每天的播报时间**，格式 20:00：
-system/AnnounceWizard.java:179	请输入**星期**（可多个），例如 sat,sun 或 周六,周日 或 6,7：
-system/AnnounceWizard.java:182	请输入**每月几号**（1-31，如 15）：
-system/AnnounceWizard.java:185	请输入**间隔秒数**，例如 1800（30 分钟）：
-system/AnnounceWizard.java:193	格式不对，请按 年-月-日 时:分 回复，例如 2027-01-01 20:00（或 9 取消）：
-system/AnnounceWizard.java:198	这个时间已经过去了（现在是 
-system/AnnounceWizard.java:200	）\n请重新输入完整时刻，或写成明天/后天的日期：
-system/AnnounceWizard.java:206	时间格式不对，请按 20:00 回复（或 9 取消）：
-system/AnnounceWizard.java:217	没认出星期，请用 sat,sun / 周六,周日 / 6,7 这种写法（或 9 取消）：
-system/AnnounceWizard.java:221	请输入**播报时间**，格式 20:00：
-system/AnnounceWizard.java:229	请输入 1-31 的数字（或 9 取消）：
-system/AnnounceWizard.java:232	每月几号要在 1-31 之间，请重新输入（或 9 取消）：
-system/AnnounceWizard.java:236	请输入**播报时间**，格式 20:00：
-system/AnnounceWizard.java:244	请输入数字秒数，例如 1800（或 9 取消）：
-system/AnnounceWizard.java:247	间隔至少 10 秒，请重新输入（或 9 取消）：
-system/AnnounceWizard.java:255	请输入**播报内容**（支持 {online} / {max} 占位符）：
-system/AnnounceWizard.java:260	内容不能为空，请重新输入（或 9 取消）：
-system/AnnounceWizard.java:263	内容太长（最多 500 字），请精简后重新发送（或 9 取消）：
-system/AnnounceWizard.java:286	已添加定时广播（第 
-system/AnnounceWizard.java:286	 条）：\n
-system/AnnounceWizard.java:287	条件：
-system/AnnounceWizard.java:289	一次性 
-system/AnnounceWizard.java:291	每天 
-system/AnnounceWizard.java:293	每周 
-system/AnnounceWizard.java:294	 的 
-system/AnnounceWizard.java:296	每月 
-system/AnnounceWizard.java:296	 号 
-system/AnnounceWizard.java:298	每 
-system/AnnounceWizard.java:298	 秒
-system/AnnounceWizard.java:300	\n内容：
-system/AnnounceWizard.java:301	\n发 #广播 列表 查看全部。
-system/BanWordSystem.java:34	脏话
-system/BanWordSystem.java:34	理由
-system/BanWordSystem.java:39	);
+        return removed == null ? Lang.t(
+system/AnnounceWizard.java:108	);
+    }
+
+    /**
+     * 处理一次输入。
+     *
+     * @return 下一步提示；返回 {@code null} 表示不在向导中（交回正常流程）
+     */
+    public String input(String groupId, String userId, String text) {
+        String k = key(groupId, userId);
+        Draft d = drafts.get(k);
+        if (d == null) {
+            return null;
+        }
+        if (System.currentTimeMillis() - d.updatedAt > TIMEOUT_MS) {
+            drafts.remove(k);
+            return null;
+        }
+        d.updatedAt = System.currentTimeMillis();
+        String s = text == null ? 
+system/AnnounceWizard.java:152	[向导] 处理输入失败：{}
+system/AnnounceWizard.java:195	);
+            }
+            if (at.isBefore(java.time.LocalDateTime.now())) {
+                // 用户很容易只写「03:55」被解析成今天凌晨（已过），
+                // 之前静默标成「已发」→ 他以为添加成功了却什么都不发。
+                return Lang.t(
+system/AnnounceWizard.java:265	);
+        }
+        d.message = s;
+        drafts.remove(k);
+
+        LocalTime from = null;
+        LocalTime to = null;
+        long interval = d.interval;
+        if (d.type == 2 || d.type == 3 || d.type == 4) {
+            // 每天/每周/每月：把指定时间当成「只在那一刻附近播」——用时间窗口
+            // 表达（该分钟内触发一次），间隔取对应周期兜底。
+            from = d.time;
+            to = d.time.plusMinutes(1);
+            if (d.type == 2) {
+                interval = 24 * 3600L;
+            } else if (d.type == 3) {
+                interval = 7 * 24 * 3600L;
+            } else {
+                interval = 31L * 24 * 3600L;
+            }
+        }
+        int index = announcer.addDynamic(d.message, interval, d.at,
+                d.weekdays, d.type == 4 ? d.monthDay : 0, from, to);
+        StringBuilder sb = new StringBuilder(Lang.t(
+system/BanWordSystem.java:36	脏话
+system/BanWordSystem.java:36	理由
+system/BanWordSystem.java:41	);
 
     /** 命中的违禁词 → 理由。 */
     private final Map<String, String> banWords = new LinkedHashMap<>();
@@ -5229,7 +5751,7 @@ system/BanWordSystem.java:39	);
                 banWords.put(e.getKey(), fromJsonString((JsonElement) e.getValue()));
             }
             LOGGER.info(
-system/BanWordSystem.java:56	, banWords.size());
+system/BanWordSystem.java:58	, banWords.size());
         }
     }
 
@@ -5257,7 +5779,7 @@ system/BanWordSystem.java:56	, banWords.size());
                 String word = e.getKey();
                 if (word != null && !word.isEmpty() && text.contains(word)) {
                     return new String[]{word, e.getValue() == null ? 
-system/BanWordSystem.java:83	 : e.getValue()};
+system/BanWordSystem.java:85	 : e.getValue()};
                 }
             }
         }
@@ -5278,9 +5800,15 @@ system/BanWordSystem.java:83	 : e.getValue()};
         String word = hit[0];
         String reason = hit[1];
         StringBuilder sb = new StringBuilder();
-        sb.append(
-system/BanWordSystem.java:106	，原因：
-system/BanWordSystem.java:108	，已拦截
+        sb.append(Lang.t(
+system/BanWordSystem.java:110	));
+        return sb.toString();
+    }
+
+    /** 添加违禁词。 */
+    public void add(String word, String reason) {
+        synchronized (lock) {
+            banWords.put(word, reason == null ? 
 system/BoundSystem.java:34	: {}
  *   }
  * }
@@ -5399,53 +5927,54 @@ system/BoundSystem.java:159	);
                 }
             } catch (Exception e) {
                 LOGGER.error(
-system/ConfigChecker.java:47	connector.QQ.connection.type 为空，将按 onebot 处理
-system/ConfigChecker.java:50	connector.QQ.connection.type 取值非法（'
-system/ConfigChecker.java:51	'），只接受 onebot / ws
-system/ConfigChecker.java:54	);
+system/ConfigChecker.java:56	);
         // 内置官方转接器（type=onebot + onebot.mode=embedded）走官方栈，
         // 需要的是 appid/secret 而不是 host/port
         boolean embedded = false;
         if (isOneBot) {
             String sub = config.getString(
-system/ConfigChecker.java:61	);
+system/ConfigChecker.java:63	);
         }
 
         // ---- onebot 参数（外部服务端才需要 host/port）----
         if (isOneBot && !embedded) {
             String host = config.getString(
-system/ConfigChecker.java:68	onebot 模式：connector.QQ.connection.host 为空
-system/ConfigChecker.java:72	onebot 模式：port 非法（
-system/ConfigChecker.java:72	），应在 1-65535
-system/ConfigChecker.java:76	onebot 模式：path 建议以 / 开头（当前 '
-system/ConfigChecker.java:76	));
+system/ConfigChecker.java:78	));
             }
         }
 
         // ---- ws / 内置官方转接器的凭证 ----
         if (!isOneBot || embedded) {
             String appid = config.getString(
-system/ConfigChecker.java:85	ws 模式：必须填写 official.appid 与 official.secret
-system/ConfigChecker.java:90	official.send_throttle_min 为负，将按 0 处理
-system/ConfigChecker.java:93	official.send_throttle_min 大于 send_throttle_max，区间无效
-system/ConfigChecker.java:102	admin_ids 与 admin_group_ids 都为空：没有任何人能执行管理命令
-system/ConfigChecker.java:109	group_ids / forward_group_ids / notice_forward_groups 都为空：
-system/ConfigChecker.java:110	所有群消息都会处理，但没有任何播报目标（看起来像「不转发」）
-system/ConfigChecker.java:114	whitelist_add_with_bound=true：绑定会自动加白，请确认这是预期行为
-system/ConfigChecker.java:122	vote.shutdown.required_percentage 应在 (0,1]，当前 
-system/ConfigChecker.java:122	（会被钳制）
-system/ConfigChecker.java:127	vote.shutdown.timeout 小于 10 秒（会被钳到 10），投票几乎来不及
-system/ConfigChecker.java:132	投票关键词 yes/no 为空，无法表决
-system/ConfigChecker.java:140	announce.enable=true 但 items 为空，不会广播任何内容
-system/ConfigChecker.java:147	lag_alert.tps_threshold 应在 (0,20]，当前 
-system/ConfigChecker.java:147	（会被钳制）
-system/ConfigChecker.java:158	配置检验通过，未发现问题。
-system/ConfigChecker.java:160	配置检验发现 
-system/ConfigChecker.java:161	 项：\n
-system/ConfigChecker.java:164	严重
-system/ConfigChecker.java:164	提示
-system/ConfigChecker.java:168	有严重问题，请先修复。
-system/ConfigChecker.java:168	没有严重问题。
+system/ConfigChecker.java:95	)));
+            }
+        }
+
+        // ---- 权限 ----
+        List<String> admins = config.getIdList(
+system/ConfigChecker.java:116	)));
+        }
+
+        // ---- 投票 ----
+        if (config.getBoolean(
+system/ConfigChecker.java:134	)));
+            }
+        }
+
+        // ---- 广播 / 告警 ----
+        if (config.getBoolean(
+system/ConfigChecker.java:149	)));
+            }
+        }
+
+        return issues;
+    }
+
+    /** 渲染成可读报告。 */
+    public String report() {
+        List<Issue> issues = check();
+        if (issues.isEmpty()) {
+            return Lang.t(
 system/GroupNames.java:53	[群名] 已加载 {} 条群名
 system/GroupNames.java:55	[群名] 读取失败（忽略）：{}
 system/GroupNames.java:75	[群名] 保存失败：{}
@@ -5591,7 +6120,7 @@ system/KeyWordSystem.java:72	 : e.getValue()};
     public void add(String word, String reply) {
         synchronized (lock) {
             keyWords.put(word, reply == null ? 
-system/PlayerStats.java:18	: 3}}}
+system/PlayerStats.java:20	: 3}}}
  * </pre>
  *
  * <p>线程：登录/登出/聊天/死亡事件都在服务器主线程，写入天然串行；
@@ -5618,10 +6147,36 @@ public final class PlayerStats extends JsonStore {
 
     /** 排行维度。 */
     public enum Field {
-        ONLINE(
-system/PlayerStats.java:46	发言数
-system/PlayerStats.java:47	死亡数
-system/PlayerStats.java:88	);
+        ONLINE(Lang.t(
+system/PlayerStats.java:49	));
+
+        private final String label;
+
+        Field(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+    }
+
+    /** 每玩家记录上限：超出后淘汰在线时长最短的（防止 stats.json 无限增长）。 */
+    private static final int MAX_PLAYERS = 2000;
+
+    private final Map<String, Entry> players = new LinkedHashMap<>();
+
+    public PlayerStats(Path file) {
+        super(file);
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        synchronized (lock) {
+            players.clear();
+            Object raw = data.get(
+system/PlayerStats.java:90	);
                 players.put(name, e);
             }
         }
@@ -5733,7 +6288,7 @@ system/PlayerStats.java:88	);
         for (Map.Entry<String, Entry> e : players.entrySet()) {
             JsonObject o = new JsonObject();
             o.addProperty(
-system/StartupCommands.java:27	);
+system/StartupCommands.java:28	);
 
     private final YamlConfig config;
     private final Supplier<MinecraftServer> serverSupplier;
@@ -5749,13 +6304,13 @@ system/StartupCommands.java:27	);
     /** 是否启用。 */
     public boolean enabled() {
         return config.getBoolean(
-system/StartupCommands.java:42	, false);
+system/StartupCommands.java:43	, false);
     }
 
     /** 配置里的命令列表（保持顺序）。 */
     public List<String> commands() {
         return config.getIdList(
-system/StartupCommands.java:47	);
+system/StartupCommands.java:48	);
     }
 
     /**
@@ -5765,15 +6320,21 @@ system/StartupCommands.java:47	);
      */
     public String executeAll() {
         if (!enabled()) {
-            return 
-system/StartupCommands.java:61	没有配置启动指令。
-system/StartupCommands.java:66	服务器或命令执行器未就绪。
-system/StartupCommands.java:77	[启动指令] 执行成功: {} -> {}
-system/StartupCommands.java:78	(无输出)
-system/StartupCommands.java:82	[启动指令] 执行失败: {} -> {}
-system/StartupCommands.java:85	启动指令执行完成：成功 
-system/StartupCommands.java:87	，失败 
-system/StartupCommands.java:89	).append(f).append('\n');
+            return Lang.t(
+system/StartupCommands.java:67	);
+        }
+        int ok = 0;
+        int fail = 0;
+        List<String> failures = new ArrayList<>();
+        // 主线程执行：开服事件本身在主线程，直接执行避免 executeBlocking 自锁
+        for (String cmd : list) {
+            try {
+                // 输出上限 4000 字符：启动指令通常很短，超长输出只记前段
+                String out = executor.executeAndCapture(cmd, 4000);
+                ok++;
+                LOGGER.info(
+system/StartupCommands.java:83	[启动指令] 执行失败: {} -> {}
+system/StartupCommands.java:90	).append(f).append('\n');
             }
         }
         return sb.toString().trim();
@@ -5782,14 +6343,6 @@ system/StartupCommands.java:89	).append(f).append('\n');
     /** 命令：{@code #启动指令 [列表|执行]}。 */
     public String handleCommand(String args, boolean isAdmin) {
         String arg = args == null ? 
-system/StartupCommands.java:98	列表
-system/StartupCommands.java:101	没有配置启动指令。\n配置项：system.startup_command.commands
-system/StartupCommands.java:103	启动指令（
-system/StartupCommands.java:104	已启用
-system/StartupCommands.java:104	未启用
-system/StartupCommands.java:111	执行
-system/StartupCommands.java:113	仅管理员可执行启动指令。
-system/StartupCommands.java:117	用法：#启动指令 [列表|执行]
 system/TodoSystem.java:25	修 bug
 system/TodoSystem.java:32	);
 
@@ -5855,19 +6408,19 @@ system/TodoSystem.java:98	);
             }
             nextId = Math.max(loadedNext, maxId + 1);
             LOGGER.info(
-system/UpdateChecker.java:34	);
+system/UpdateChecker.java:36	);
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
     public static final String CURRENT_VERSION = 
-system/UpdateChecker.java:42	;
+system/UpdateChecker.java:44	;
 
     /** 从重定向后的 URL 里取 tag：{@code /releases/tag/v1.0.0}。 */
     private static final Pattern TAG_IN_URL = Pattern.compile(
-system/UpdateChecker.java:45	);
+system/UpdateChecker.java:47	);
     /** 从 API JSON 里取 tag_name。 */
     private static final Pattern TAG_IN_JSON =
             Pattern.compile(
-system/UpdateChecker.java:48	);
+system/UpdateChecker.java:50	);
 
     /** 结果。 */
     public record Result(boolean ok, String message) {
@@ -5886,7 +6439,7 @@ system/UpdateChecker.java:48	);
 
     /** 本 mod 的加载器标识（只有 NeoForge 版；将来加 Fabric 时按平台判断）。 */
     private static final String LOADER = 
-system/UpdateChecker.java:66	;
+system/UpdateChecker.java:68	;
 
     /**
      * 取最新版本的资产信息，文件名按「keleserverlink-&lt;mc版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar」
@@ -5900,7 +6453,7 @@ system/UpdateChecker.java:66	;
             return null;
         }
         String version = (tag.startsWith(
-system/UpdateChecker.java:83	 + name;
+system/UpdateChecker.java:85	 + name;
         return new Asset(tag, version, name, url);
     }
 
@@ -5917,45 +6470,37 @@ system/UpdateChecker.java:83	 + name;
         Asset asset = latestAsset(config);
         if (asset == null) {
             return new Result(false,
-                    
-system/UpdateChecker.java:107	 字节
-system/UpdateChecker.java:107	大小未知
-system/UpdateChecker.java:108	 构建
-system/UpdateChecker.java:110	 字节
-system/UpdateChecker.java:111	 上传
-system/UpdateChecker.java:111	);
+                    Lang.t(
+system/UpdateChecker.java:113	);
 
         // **MD5 优先**：内容是否相同一目了然。
         // 大小/时间都不够看 —— 回滚会让「变得更新」误判成更新，
         // 时间又受 CDN 缓存与上传延迟影响。MD5 只认内容。
         if (localMd5 != null && remote.md5 != null) {
             if (localMd5.equals(remote.md5)) {
-                return new Result(true, 
-system/UpdateChecker.java:119	· 本地：
-system/UpdateChecker.java:120	· 远端：
-system/UpdateChecker.java:122	发现更新（文件内容不同）\n
-system/UpdateChecker.java:123	· 本地：
-system/UpdateChecker.java:124	· 远端：
-system/UpdateChecker.java:125	发 #拉取更新 可把新文件直接发到本群
-system/UpdateChecker.java:131	已是最新（大小一致）\n
-system/UpdateChecker.java:132	· 本地：
-system/UpdateChecker.java:133	· 远端：
-system/UpdateChecker.java:134	（远端时间晚于本地是正常的：上传发生在构建之后）
-system/UpdateChecker.java:136	发现更新（文件大小不同）\n
-system/UpdateChecker.java:137	· 本地：
-system/UpdateChecker.java:138	· 远端：
-system/UpdateChecker.java:139	发 #拉取更新 可把新文件直接发到本群
-system/UpdateChecker.java:145	发现更新（远端上传时间明显更晚）\n
-system/UpdateChecker.java:146	· 本地：
-system/UpdateChecker.java:147	· 远端：
-system/UpdateChecker.java:148	发 #拉取更新 可把新文件直接发到本群
-system/UpdateChecker.java:150	已是最新\n
-system/UpdateChecker.java:151	· 本地：
-system/UpdateChecker.java:152	· 远端：
-system/UpdateChecker.java:153	（容差 5 分钟内视为同一文件）
-system/UpdateChecker.java:159	远端最新：
-system/UpdateChecker.java:160	本地 jar 缺少构建信息，无法比较
-system/UpdateChecker.java:173	.length()).trim());
+                return new Result(true, Lang.t(
+system/UpdateChecker.java:127	));
+        }
+
+        // 拿不到 MD5（CDN 未返回 / dev 环境）→ 退回大小
+        if (localSize > 0 && remote.size > 0) {
+            if (localSize == remote.size) {
+                return new Result(true, Lang.t(
+system/UpdateChecker.java:141	));
+        }
+
+        // 再退回时间（容差 5 分钟）
+        if (remote.time > 0 && localTime > 0) {
+            if (remote.time > localTime + 5 * 60_000L) {
+                return new Result(true, Lang.t(
+system/UpdateChecker.java:162	));
+    }
+
+    /** 本地构建时间（毫秒，来自 jar 内 META-INF/keleserverlink-build.txt）；取不到返回 0。 */
+    private static long localBuildTime() {
+        try (java.io.InputStream in = UpdateChecker.class
+                .getResourceAsStream(
+system/UpdateChecker.java:175	.length()).trim());
                 }
             }
         } catch (Exception ignored) {
@@ -5979,11 +6524,24 @@ system/UpdateChecker.java:173	.length()).trim());
     private RemoteInfo remoteInfo(String url) {
         try {
             String bust = url + (url.contains(
-system/UpdateChecker.java:209	).orElse(0L);
+system/UpdateChecker.java:211	).orElse(0L);
             // Azure Blob（GitHub Release 后端）会带文件内容的 MD5（Base64）
             String md5 = resp.headers().firstValue(
-system/UpdateChecker.java:214	[更新检查] HEAD 失败: {}
-system/UpdateChecker.java:227	);
+system/UpdateChecker.java:216	), e.toString());
+            return new RemoteInfo(0, 0, null);
+        }
+    }
+
+    /** 当前 jar 的 MD5（Base64）；dev 环境或取不到返回 null。 */
+    private static String localJarMd5() {
+        try {
+            java.nio.file.Path p = localJarPath();
+            if (p == null) {
+                return null;
+            }
+            byte[] data = java.nio.file.Files.readAllBytes(p);
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance(
+system/UpdateChecker.java:229	);
             return java.util.Base64.getEncoder().encodeToString(md.digest(data));
         } catch (Exception e) {
             return null;
@@ -6034,7 +6592,7 @@ system/UpdateChecker.java:227	);
             return java.time.Instant.ofEpochMilli(millis)
                     .atZone(java.time.ZoneId.systemDefault())
                     .format(java.time.format.DateTimeFormatter.ofPattern(
-system/UpdateChecker.java:277	));
+system/UpdateChecker.java:279	));
         } catch (Exception e) {
             return String.valueOf(millis);
         }
@@ -6051,7 +6609,7 @@ system/UpdateChecker.java:277	));
             // 非预期环境，用编译目标版本兜底
         }
         return 
-system/UpdateChecker.java:293	;
+system/UpdateChecker.java:295	;
     }
 
     /**
@@ -6096,8 +6654,8 @@ system/UpdateChecker.java:293	;
                     .followRedirects(HttpClient.Redirect.NORMAL)
                     .build();
         } catch (Exception e) {
-            return new Result(false, 
-system/UpdateChecker.java:338	 + e.getClass().getSimpleName());
+            return new Result(false, Lang.t(
+system/UpdateChecker.java:340	) + e.getClass().getSimpleName());
         }
 
         // 1) 网页重定向（不消耗 API 额度，最稳）
@@ -6113,23 +6671,48 @@ system/UpdateChecker.java:338	 + e.getClass().getSimpleName());
         }
 
         return new Result(false,
-                
-system/UpdateChecker.java:355	常见原因：网络无法访问 GitHub、或 API 被限流。\n
-system/UpdateChecker.java:356	可在配置里填 update.github_token 或 update.api_mirror 后重试。\n
-system/UpdateChecker.java:357	当前版本：v
-system/UpdateChecker.java:380	[更新检查] 网页重定向取到 tag={}
-system/UpdateChecker.java:384	[更新检查] 网页重定向未取到 tag（status={}, url={}）
-system/UpdateChecker.java:388	[更新检查] 网页方式失败: {}
-system/UpdateChecker.java:410	[更新检查] API 限流（{}），可配 update.github_token
-system/UpdateChecker.java:414	[更新检查] API 返回 {}
-system/UpdateChecker.java:422	[更新检查] API 取到 tag={}
-system/UpdateChecker.java:425	[更新检查] API 方式失败: {}
-system/UpdateChecker.java:435	已是最新版本：v
-system/UpdateChecker.java:438	发现新版本：
-system/UpdateChecker.java:438	（当前 v
-system/UpdateChecker.java:441	当前版本 v
-system/UpdateChecker.java:441	 比远端 
-system/UpdateChecker.java:441	 更新
+                Lang.t(
+system/UpdateChecker.java:359	) + CURRENT_VERSION);
+    }
+
+    /**
+     * 通过网页重定向取最新 tag。
+     *
+     * <p>{@code /releases/latest} 在仓库有 Release 时 302 到
+     * {@code /releases/tag/<tag>}，跟随之后 {@code resp.uri()} 就是最终地址。
+     * 仓库没有 Release 时会跳到 {@code /releases}（不含 /tag/）→ 返回 null。
+     */
+    private String tagViaWeb(HttpClient http) {
+        try {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(WEB_LATEST))
+                    .timeout(Duration.ofSeconds(8))
+                    .header(
+system/UpdateChecker.java:390	), e.toString());
+            return null;
+        }
+    }
+
+    /** 回退：GitHub API（支持 token 与镜像）。 */
+    private String tagViaApi(HttpClient http, YamlConfig config) {
+        String token = config == null ? 
+system/UpdateChecker.java:427	), e.toString());
+            return null;
+        }
+    }
+
+    /** 版本比较与文案。 */
+    private Result buildResult(String latest) {
+        String latestNum = latest.startsWith(
+system/UpdateChecker.java:443	));
+    }
+
+    /**
+     * 比较两个点分版本号。
+     *
+     * @return 负数 = a 旧，0 = 相同，正数 = a 新
+     */
+    static int compare(String a, String b) {
+        String[] pa = a.split(
 util/DirectUrl.java:26	);
 
     private DirectUrl() {
@@ -6195,7 +6778,7 @@ util/DirectUrl.java:65	, e.toString());
         }
         if (mirrorCsv != null && !mirrorCsv.isEmpty()) {
             for (String prefix : mirrorCsv.split(
-util/KeleFileLog.java:33	, v)}。
+util/KeleFileLog.java:35	, v)}。
  * 日志文件目录由 {@link #init(Path)} 在服务器启动时指定。
  */
 public final class KeleFileLog {
@@ -6205,7 +6788,7 @@ public final class KeleFileLog {
 
     private static final DateTimeFormatter TS =
             DateTimeFormatter.ofPattern(
-util/KeleFileLog.java:42	);
+util/KeleFileLog.java:44	);
 
     /** 日志文件（null = 未初始化，仅输出控制台）。 */
     private static volatile Path logFile;
@@ -6230,7 +6813,7 @@ util/KeleFileLog.java:42	);
             if (configDir != null) {
                 Files.createDirectories(configDir);
                 Path file = configDir.resolve(
-util/KeleFileLog.java:66	);
+util/KeleFileLog.java:68	);
                 // 已初始化过（热重载/重复调用）→ 不清空，避免把本次运行的日志删掉
                 if (logFile != null) {
                     return;
@@ -6240,17 +6823,14 @@ util/KeleFileLog.java:66	);
                 // 同时清掉轮转出来的 .1（旧实现留下的）。
                 try {
                     Files.deleteIfExists(file.resolveSibling(file.getFileName() + 
-util/KeleFileLog.java:75	));
+util/KeleFileLog.java:77	));
                     Files.deleteIfExists(file);
                 } catch (Exception ignored) {
                     // 删不掉（被占用）就追加，不影响功能
                 }
-                String header = 
-util/KeleFileLog.java:81	启动：
-util/KeleFileLog.java:82	版本：v
-util/KeleFileLog.java:84	（本文件记录本次运行；重启后会被清空重写）
-util/KeleFileLog.java:94	[Kele] 无法创建日志文件目录，日志只输出到控制台: {}
-util/KeleFileLog.java:132	, format, args);
+                String header = Lang.t(
+util/KeleFileLog.java:96	[Kele] 无法创建日志文件目录，日志只输出到控制台: {}
+util/KeleFileLog.java:134	, format, args);
     }
 
     // ------------------------------------------------------------------ //
@@ -6263,7 +6843,7 @@ util/KeleFileLog.java:132	, format, args);
             return;
         }
         String line = 
-util/KeleFileLog.java:145	 + format(format, args) + System.lineSeparator();
+util/KeleFileLog.java:147	 + format(format, args) + System.lineSeparator();
         synchronized (WRITE_LOCK) {
             try {
                 rotateIfNeeded(target);
@@ -6284,7 +6864,7 @@ util/KeleFileLog.java:145	 + format(format, args) + System.lineSeparator();
             return;
         }
         Path backup = target.resolveSibling(target.getFileName() + 
-util/KeleFileLog.java:165	);
+util/KeleFileLog.java:167	);
         Files.deleteIfExists(backup);
         Files.move(target, backup);
     }
@@ -6298,7 +6878,7 @@ util/KeleFileLog.java:165	);
     private static String format(String format, Object[] args) {
         if (format == null) {
             return 
-util/KeleFileLog.java:178	;
+util/KeleFileLog.java:180	;
         }
         if (args == null || args.length == 0) {
             return format;
@@ -6326,174 +6906,42 @@ util/KeleFileLog.java:178	;
             }
         }
         if (thrown != null) {
-            sb.append(System.lineSeparator()).append(
-util/KeleFileLog.java:220	<toString 失败>
-util/QQEmoji.java:15	得意
-util/QQEmoji.java:16	流泪
-util/QQEmoji.java:18	大哭
-util/QQEmoji.java:19	尴尬
-util/QQEmoji.java:20	调皮
-util/QQEmoji.java:21	微笑
-util/QQEmoji.java:23	可爱
-util/QQEmoji.java:24	傲慢
-util/QQEmoji.java:25	饥饿
-util/QQEmoji.java:27	惊恐
-util/QQEmoji.java:28	流汗
-util/QQEmoji.java:29	憨笑
-util/QQEmoji.java:30	悠闲
-util/QQEmoji.java:31	奋斗
-util/QQEmoji.java:32	疑问
-util/QQEmoji.java:35	敲打
-util/QQEmoji.java:36	再见
-util/QQEmoji.java:37	发抖
-util/QQEmoji.java:38	爱情
-util/QQEmoji.java:39	跳跳
-util/QQEmoji.java:40	拥抱
-util/QQEmoji.java:41	蛋糕
-util/QQEmoji.java:42	咖啡
-util/QQEmoji.java:43	玫瑰
-util/QQEmoji.java:44	爱心
-util/QQEmoji.java:45	太阳
-util/QQEmoji.java:46	月亮
-util/QQEmoji.java:48	握手
-util/QQEmoji.java:49	胜利
-util/QQEmoji.java:50	飞吻
-util/QQEmoji.java:51	西瓜
-util/QQEmoji.java:52	冷汗
-util/QQEmoji.java:53	擦汗
-util/QQEmoji.java:54	抠鼻
-util/QQEmoji.java:55	鼓掌
-util/QQEmoji.java:56	糗大了
-util/QQEmoji.java:57	坏笑
-util/QQEmoji.java:58	左哼哼
-util/QQEmoji.java:59	右哼哼
-util/QQEmoji.java:60	哈欠
-util/QQEmoji.java:61	委屈
-util/QQEmoji.java:62	左亲亲
-util/QQEmoji.java:63	可怜
-util/QQEmoji.java:64	示爱
-util/QQEmoji.java:65	抱拳
-util/QQEmoji.java:66	拳头
-util/QQEmoji.java:67	爱你
-util/QQEmoji.java:70	转圈
-util/QQEmoji.java:71	挥手
-util/QQEmoji.java:72	喝彩
-util/QQEmoji.java:73	棒棒糖
-util/QQEmoji.java:75	泪奔
-util/QQEmoji.java:76	无奈
-util/QQEmoji.java:77	卖萌
-util/QQEmoji.java:78	小纠结
-util/QQEmoji.java:80	惊喜
-util/QQEmoji.java:81	骚扰
-util/QQEmoji.java:82	笑哭
-util/QQEmoji.java:83	我最美
-util/QQEmoji.java:84	点赞
-util/QQEmoji.java:85	托脸
-util/QQEmoji.java:86	托腮
-util/QQEmoji.java:87	啵啵
-util/QQEmoji.java:88	蹭一蹭
-util/QQEmoji.java:89	抱抱
-util/QQEmoji.java:90	拍手
-util/QQEmoji.java:91	佛系
-util/QQEmoji.java:92	喷脸
-util/QQEmoji.java:93	甩头
-util/QQEmoji.java:94	加油抱抱
-util/QQEmoji.java:95	脑阔疼
-util/QQEmoji.java:96	捂脸
-util/QQEmoji.java:97	辣眼睛
-util/QQEmoji.java:98	哦哟
-util/QQEmoji.java:99	头秃
-util/QQEmoji.java:100	问号脸
-util/QQEmoji.java:101	暗中观察
-util/QQEmoji.java:103	吃瓜
-util/QQEmoji.java:104	呵呵哒
-util/QQEmoji.java:105	我酸了
-util/QQEmoji.java:106	汪汪
-util/QQEmoji.java:108	无眼笑
-util/QQEmoji.java:109	敬礼
-util/QQEmoji.java:110	面无表情
-util/QQEmoji.java:111	摸鱼
-util/QQEmoji.java:113	睁眼
-util/QQEmoji.java:114	敲开心
-util/QQEmoji.java:115	摸锦鲤
-util/QQEmoji.java:116	期待
-util/QQEmoji.java:117	拜谢
-util/QQEmoji.java:118	元宝
-util/QQEmoji.java:119	牛啊
-util/QQEmoji.java:120	右亲亲
-util/QQEmoji.java:121	牛气冲天
-util/QQEmoji.java:122	喵喵
-util/QQEmoji.java:123	仔细分析
-util/QQEmoji.java:124	加油
-util/QQEmoji.java:125	菜汪
-util/QQEmoji.java:126	崇拜
-util/QQEmoji.java:127	比心
-util/QQEmoji.java:128	庆祝
-util/QQEmoji.java:129	拒绝
-util/QQEmoji.java:130	吃糖
-util/QQEmoji.java:131	生气
-util/QQEmoji.java:132	☀ 晴天
-util/QQEmoji.java:133	☕ 咖啡
-util/QQEmoji.java:134	☺ 可爱
-util/QQEmoji.java:135	✨ 闪光
-util/QQEmoji.java:136	❌ 错误
-util/QQEmoji.java:137	❔ 问号
-util/QQEmoji.java:138	🌹 玫瑰
-util/QQEmoji.java:139	🍉 西瓜
-util/QQEmoji.java:140	🍎 苹果
-util/QQEmoji.java:141	🍓 草莓
-util/QQEmoji.java:142	🍜 拉面
-util/QQEmoji.java:143	🍞 面包
-util/QQEmoji.java:144	🍧 刨冰
-util/QQEmoji.java:145	🍺 啤酒
-util/QQEmoji.java:146	🍻 干杯
-util/QQEmoji.java:147	🎉 庆祝
-util/QQEmoji.java:148	🐛 虫
-util/QQEmoji.java:149	🐮 牛
-util/QQEmoji.java:150	🐳 鲸鱼
-util/QQEmoji.java:151	🐵 猴
-util/QQEmoji.java:152	👊 拳头
-util/QQEmoji.java:153	👌 好的
-util/QQEmoji.java:154	👍 厉害
-util/QQEmoji.java:155	👏 鼓掌
-util/QQEmoji.java:156	👙 内衣
-util/QQEmoji.java:157	👦 男孩
-util/QQEmoji.java:158	👨 爸爸
-util/QQEmoji.java:159	💓 爱心
-util/QQEmoji.java:160	💝 礼物
-util/QQEmoji.java:161	💤 睡觉
-util/QQEmoji.java:162	💦 水
-util/QQEmoji.java:163	💨 吹气
-util/QQEmoji.java:164	💪 肌肉
-util/QQEmoji.java:165	📫 邮箱
-util/QQEmoji.java:166	🔥 火
-util/QQEmoji.java:167	😁 呲牙
-util/QQEmoji.java:168	😂 激动
-util/QQEmoji.java:169	😄 高兴
-util/QQEmoji.java:170	😊 嘿嘿
-util/QQEmoji.java:171	😌 羞涩
-util/QQEmoji.java:172	😏 哼哼
-util/QQEmoji.java:173	😒 不屑
-util/QQEmoji.java:174	😓 汗
-util/QQEmoji.java:175	😔 失落
-util/QQEmoji.java:176	😘 飞吻
-util/QQEmoji.java:177	😚 亲亲
-util/QQEmoji.java:178	😜 淘气
-util/QQEmoji.java:179	😝 吐舌
-util/QQEmoji.java:180	😭 大哭
-util/QQEmoji.java:181	😰 紧张
-util/QQEmoji.java:182	😳 瞪眼
-vote/VoteStatus.java:11	进行中
-vote/VoteStatus.java:13	通过
-vote/VoteStatus.java:15	否决
-vote/VoteStatus.java:17	取消
-vote/VoteStatus.java:19	超时
-vote/VoteStatus.java:21	执行失败
-vote/VoteSystem.java:34	);
+            sb.append(System.lineSeparator()).append(Lang.t(
+util/QQEmoji.java:184	))
+    );
+
+    private QQEmoji() {
+    }
+
+    /**
+     * 表情码 → {@code [描述]}；未知码返回 {@code null}（调用方决定如何降级）。
+     */
+    public static String describe(String faceId) {
+        if (faceId == null || faceId.isEmpty()) {
+            return null;
+        }
+        String desc = FACES.get(faceId.trim());
+        return desc == null ? null : 
+vote/VoteStatus.java:13	)),
+    /** 通过。 */
+    PASSED(Lang.t(
+vote/VoteStatus.java:15	)),
+    /** 否决（剩余票数已不可能达到通过线）。 */
+    REJECTED(Lang.t(
+vote/VoteStatus.java:17	)),
+    /** 被管理员取消。 */
+    CANCELLED(Lang.t(
+vote/VoteStatus.java:19	)),
+    /** 超时。 */
+    TIMEOUT(Lang.t(
+vote/VoteStatus.java:21	)),
+    /** 通过但执行回调失败。 */
+    ERROR(Lang.t(
+vote/VoteSystem.java:35	);
 
     /** 配置里的 QQ 平台键（绑定数据按 source_name 存放，见 BoundSystem）。 */
     private static final String PLATFORM_QQ = 
-vote/VoteSystem.java:37	;
+vote/VoteSystem.java:38	;
 
     private final YamlConfig config;
     private final BoundSystem boundSystem;
@@ -6502,14 +6950,7 @@ vote/VoteSystem.java:37	;
 
     /** 全局关键词（配置可覆盖）。 */
     private volatile List<String> yesKeywords = List.of(
-vote/VoteSystem.java:45	同意
-vote/VoteSystem.java:45	赞成
-vote/VoteSystem.java:46	反对
-vote/VoteSystem.java:46	拒绝
-vote/VoteSystem.java:47	弃票
-vote/VoteSystem.java:47	撤回
-vote/VoteSystem.java:48	删除投票
-vote/VoteSystem.java:48	);
+vote/VoteSystem.java:49	);
     /** 已注册的投票类型（类型标识 → 配置）。 */
     private volatile List<VoteTypeConfig> types = List.of();
 
@@ -6532,7 +6973,7 @@ vote/VoteSystem.java:48	);
     /** 是否启用。 */
     public boolean enabled() {
         return config.getBoolean(
-vote/VoteSystem.java:70	, false);
+vote/VoteSystem.java:71	, false);
     }
 
     /**
@@ -6543,48 +6984,143 @@ vote/VoteSystem.java:70	, false);
      */
     public void reload() {
         List<String> yes = config.getIdList(
-vote/VoteSystem.java:98	关服投票
-vote/VoteSystem.java:98	关闭服务器
-vote/VoteSystem.java:103	[投票] 已加载 {} 个投票类型（{}）
-vote/VoteSystem.java:103	启用
-vote/VoteSystem.java:103	禁用
-vote/VoteSystem.java:120	关服
-vote/VoteSystem.java:164	仅管理员可删除投票。
-vote/VoteSystem.java:222	你当前没有投票资格（需要在服务器内且已绑定游戏账号）。
-vote/VoteSystem.java:226	已有进行中的「
-vote/VoteSystem.java:226	」投票。
-vote/VoteSystem.java:229	当前没有有资格的投票者（需要玩家在线且已绑定游戏账号）。
-vote/VoteSystem.java:243	已有进行中的「
-vote/VoteSystem.java:243	」投票。
-vote/VoteSystem.java:250	[投票] 发起人 {} 不在资格名单内，发起票未计入（管理员发起）
-vote/VoteSystem.java:256	【投票 #
-vote/VoteSystem.java:260	发起人：
-vote/VoteSystem.java:262	（征求模式：发起人不计入赞成）
-vote/VoteSystem.java:265	有资格：
-vote/VoteSystem.java:265	 人，需要 
-vote/VoteSystem.java:266	 同意\n
-vote/VoteSystem.java:267	限时 
-vote/VoteSystem.java:267	 秒\n
-vote/VoteSystem.java:268	发送「
-vote/VoteSystem.java:268	」赞成 / 「
-vote/VoteSystem.java:269	」反对 / 「
-vote/VoteSystem.java:270	」弃票
-vote/VoteSystem.java:279	当前没有进行中的投票。
-vote/VoteSystem.java:280	有多个进行中的投票，请带上序号（例如：「
-vote/VoteSystem.java:286	该投票已结束。
-vote/VoteSystem.java:288	你不在本次投票的资格名单里（需要在服务器内且已绑定）。
-vote/VoteSystem.java:291	赞成
-vote/VoteSystem.java:291	反对
-vote/VoteSystem.java:293	你已经投过
-vote/VoteSystem.java:293	票了
-vote/VoteSystem.java:294	已记录你的
-vote/VoteSystem.java:294	已改为
-vote/VoteSystem.java:295	（投票 #
-vote/VoteSystem.java:296	赞成 
-vote/VoteSystem.java:296	 / 反对 
-vote/VoteSystem.java:296	 / 未投 
-vote/VoteSystem.java:297	，当前同意 
-vote/VoteSystem.java:307	 + settleOne(vote, now);
+vote/VoteSystem.java:104	[投票] 已加载 {} 个投票类型（{}）
+vote/VoteSystem.java:104	启用
+vote/VoteSystem.java:104	禁用
+vote/VoteSystem.java:121	));
+        }
+        return new VoteTypeConfig(type, displayName, description, pct, timeout, start, consult, true);
+    }
+
+    /** 投票类型列表（供 #投票 类型 展示）。 */
+    public List<VoteTypeConfig> types() {
+        return types;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 关键词入口（非命令消息）
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 处理一条群消息里的投票关键词。
+     *
+     * <p>检测顺序与原版一致：弃票 → 删除（管理员）→ 发起（精确）→
+     * 征求（模糊）→ 赞成 → 反对。顺序有语义：先处理「弃票」避免
+     * 「弃票」里的字被当成别的关键词。
+     *
+     * @return 回复文本（{@code null} = 不是投票相关消息，交回上层继续处理）
+     */
+    public String handleKeyword(boolean isGroup, String groupId, String userId,
+                                String displayName, boolean isAdmin, String text) {
+        if (!enabled() || text == null || text.isEmpty()) {
+            return null;
+        }
+        if (!isGroup) {
+            // 投票是群内集体行为：私聊不参与（原版同样按群消息处理）
+            return null;
+        }
+
+        // 弃票
+        for (String kw : withdrawKeywords) {
+            if (!kw.isEmpty() && text.startsWith(kw)) {
+                return doWithdraw(userId, displayName, extractIndex(text, kw));
+            }
+        }
+
+        // 删除投票（管理员）
+        for (String kw : deleteKeywords) {
+            if (kw.equals(text)) {
+                if (!isAdmin) {
+                    return Lang.t(
+vote/VoteSystem.java:165	);
+                }
+                return doDeleteAll();
+            }
+        }
+
+        // 发起投票：精确匹配
+        for (VoteTypeConfig type : types) {
+            if (type.matchesStart(text)) {
+                return doStart(type, false, userId, displayName, isAdmin);
+            }
+        }
+
+        // 征求模式：模糊匹配
+        for (VoteTypeConfig type : types) {
+            if (type.matchesConsult(text)) {
+                return doStart(type, true, userId, displayName, isAdmin);
+            }
+        }
+
+        // 赞成 / 反对
+        for (String kw : yesKeywords) {
+            if (!kw.isEmpty() && text.startsWith(kw)) {
+                return doVote(userId, displayName, true, extractIndex(text, kw));
+            }
+        }
+        for (String kw : noKeywords) {
+            if (!kw.isEmpty() && text.startsWith(kw)) {
+                return doVote(userId, displayName, false, extractIndex(text, kw));
+            }
+        }
+        return null;
+    }
+
+    /** 从「同意 1」里取出序号 1。 */
+    private static Integer extractIndex(String text, String keyword) {
+        String rest = text.substring(keyword.length()).trim();
+        if (rest.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(rest);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 动作实现
+    // ------------------------------------------------------------------ //
+
+    /** 发起投票。 */
+    private String doStart(VoteTypeConfig type, boolean consult, String userId,
+                           String displayName, boolean isAdmin) {
+        Set<String> eligible = eligibleVoters();
+
+        if (!isAdmin) {
+            if (!eligible.contains(userId)) {
+                return Lang.t(
+vote/VoteSystem.java:244	);
+        }
+
+        // 非征求模式：发起人自动投赞成票（管理员发起且不在名单时先加入）
+        if (!consult) {
+            Vote.CastResult r = vote.castVote(userId, true);
+            if (!r.success() && isAdmin) {
+                LOGGER.info(
+vote/VoteSystem.java:271	));
+        return sb.toString();
+    }
+
+    /** 投票（赞成/反对）。 */
+    private String doVote(String userId, String displayName, boolean yes, Integer index) {
+        Vote vote = resolveVote(index);
+        if (vote == null) {
+            return manager.pendingVotes().isEmpty()
+                    ? Lang.t(
+vote/VoteSystem.java:298	) + formatPercent(p.currentPercent());
+        // 投票可能因这一票立刻通过：立刻结算并播报。
+        // **回调必须在这里也执行** —— 提前结算后状态已是终态，下一轮
+        // tick 的 settle() 会跳过它，若只等 tick 执行动作，关服投票会
+        // 显示「通过」却永远不关服（真机验证前先自查修掉）。
+        VoteStatus now = vote.checkResult();
+        if (now != null && now.isFinal()) {
+            if (now == VoteStatus.PASSED) {
+                runPassedAction(vote);
+            }
+            return body + 
+vote/VoteSystem.java:308	 + settleOne(vote, now);
         }
         return body;
     }
@@ -6593,21 +7129,58 @@ vote/VoteSystem.java:307	 + settleOne(vote, now);
     private void runPassedAction(Vote vote) {
         if (vote.runCallbackOnce()) {
             if (
-vote/VoteSystem.java:316	[投票] 关服投票通过，执行关服
-vote/VoteSystem.java:325	当前没有进行中的投票。
-vote/VoteSystem.java:328	你没有可撤回的票。
-vote/VoteSystem.java:331	已弃票（投票 #
-vote/VoteSystem.java:331	）\n赞成 
-vote/VoteSystem.java:331	 / 反对 
-vote/VoteSystem.java:332	 / 未投 
-vote/VoteSystem.java:339	当前没有进行中的投票。
-vote/VoteSystem.java:347	已取消 
-vote/VoteSystem.java:347	 个进行中的投票。
-vote/VoteSystem.java:384	.equals(vote.voteType)) {
+vote/VoteSystem.java:317	[投票] 关服投票通过，执行关服
+vote/VoteSystem.java:333	) + p.notVoted();
+    }
+
+    /** 管理员删除所有投票。 */
+    private String doDeleteAll() {
+        List<Vote> pending = manager.pendingVotes();
+        if (pending.isEmpty()) {
+            return Lang.t(
+vote/VoteSystem.java:348	);
+    }
+
+    /**
+     * 多个进行中投票时按序号/类型解析目标。
+     *
+     * <p>规则：给了序号按序号；只有一个进行中就直接用；有多个但没法确定
+     * 返回 {@code null}（由调用方提示带序号）。
+     */
+    private Vote resolveVote(Integer index) {
+        if (index != null) {
+            return manager.getPendingByIndex(index);
+        }
+        List<Vote> pending = manager.pendingVotes();
+        if (pending.size() == 1) {
+            return pending.get(0);
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ //
+    // 结算
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 周期性结算（由调度任务每秒调用）。
+     *
+     * @return 需要播报到群里的结果消息（每条一行）
+     */
+    public List<String> tick() {
+        if (!enabled()) {
+            return List.of();
+        }
+        List<String> messages = new ArrayList<>();
+        for (Vote vote : manager.settle()) {
+            VoteStatus st = vote.status();
+            messages.add(settleOne(vote, st));
+            if (st == VoteStatus.PASSED && 
+vote/VoteSystem.java:385	.equals(vote.voteType)) {
                 // 通过后执行动作（只执行一次）
                 if (vote.runCallbackOnce()) {
                     LOGGER.warn(
-vote/VoteSystem.java:387	);
+vote/VoteSystem.java:388	);
                 }
             }
         }
@@ -6617,32 +7190,26 @@ vote/VoteSystem.java:387	);
     /** 生成单个投票的结果文本。 */
     private String settleOne(Vote vote, VoteStatus status) {
         Vote.Progress p = vote.progress();
-        String detail = 
-vote/VoteSystem.java:397	 / 反对 
-vote/VoteSystem.java:397	 / 未投 
-vote/VoteSystem.java:398	（同意 
-vote/VoteSystem.java:398	，需要 
-vote/VoteSystem.java:400	【投票 #
-vote/VoteSystem.java:400	 结果：
-vote/VoteSystem.java:401	 + detail;
+        String detail = Lang.t(
+vote/VoteSystem.java:402	 + detail;
     }
 
     /** 命令：{@code #投票 ...}。 */
     public String handleCommand(String args, boolean isAdmin) {
         String arg = args == null ? 
-vote/VoteSystem.java:408	投票系统未启用（system.vote.enable = false）。
-vote/VoteSystem.java:410	帮助
-vote/VoteSystem.java:414	列表
-vote/VoteSystem.java:417	类型
-vote/VoteSystem.java:420	删除
-vote/VoteSystem.java:423	仅管理员可删除投票。
-vote/VoteSystem.java:428	未知子命令。\n
-vote/VoteSystem.java:436	暂无投票记录。
-vote/VoteSystem.java:438	投票列表：\n
-vote/VoteSystem.java:442	（发起：
-vote/VoteSystem.java:443	 赞成 
-vote/VoteSystem.java:445	 剩余 
-vote/VoteSystem.java:445	);
+vote/VoteSystem.java:415	列表
+vote/VoteSystem.java:418	类型
+vote/VoteSystem.java:421	删除
+vote/VoteSystem.java:429	) + helpText();
+        }
+    }
+
+    /** 列表：进行中 + 最近结束。 */
+    private String listText() {
+        List<Vote> all = manager.allVotes();
+        if (all.isEmpty()) {
+            return Lang.t(
+vote/VoteSystem.java:446	);
             }
             sb.append('\n');
         }
@@ -6652,13 +7219,8 @@ vote/VoteSystem.java:445	);
     /** 类型列表。 */
     private String typesText() {
         if (types.isEmpty()) {
-            return 
-vote/VoteSystem.java:457	投票类型：\n
-vote/VoteSystem.java:460	 需要 
-vote/VoteSystem.java:461	 同意，限时 
-vote/VoteSystem.java:462	  发起关键词：
-vote/VoteSystem.java:464	  征求关键词：
-vote/VoteSystem.java:464	, t.consultKeywords)).append('\n');
+            return Lang.t(
+vote/VoteSystem.java:465	, t.consultKeywords)).append('\n');
             }
         }
         return sb.toString().trim();
@@ -6667,19 +7229,13 @@ vote/VoteSystem.java:464	, t.consultKeywords)).append('\n');
     /** 帮助。 */
     public String helpText() {
         return String.join(
-vote/VoteSystem.java:473	「投票系统」
-vote/VoteSystem.java:474	群里直接发关键词即可：
-vote/VoteSystem.java:475	  发起投票
-vote/VoteSystem.java:476	  投赞成票
-vote/VoteSystem.java:477	  投反对票
-vote/VoteSystem.java:478	  弃票
-vote/VoteSystem.java:479	· 多个投票同时进行时带序号：「
-vote/VoteSystem.java:481	命令：
-vote/VoteSystem.java:482	#投票 列表    查看进行中与最近结束的投票
-vote/VoteSystem.java:483	#投票 类型    查看可用投票类型与关键词
-vote/VoteSystem.java:484	#投票 删除    取消所有进行中的投票（管理员）
-vote/VoteSystem.java:486	资格：需要在服务器内且已绑定游戏账号。
-vote/VoteSystem.java:492	（无）
+vote/VoteSystem.java:487	));
+    }
+
+    /** 取某类型的发起关键词（帮助文本用）；没有类型时给占位。 */
+    private static List<String> firstOf(List<VoteTypeConfig> list, boolean start) {
+        if (list.isEmpty()) {
+            return List.of(Lang.t(
 whitelist/WhitelistManager.java:31	);
 
     private final MinecraftServer server;
@@ -7060,7 +7616,7 @@ ws/IdMapper.java:398	, mask(openid), slot);
     private static String mask(String openid) {
         if (openid == null || openid.length() <= 8) {
             return openid == null ? 
-ws/QQOfficialClient.java:16	>bot.q.qq.com</a>
+ws/QQOfficialClient.java:18	>bot.q.qq.com</a>
  *
  * <p>要点：
  * <ul>
@@ -7076,7 +7632,7 @@ public final class QQOfficialClient {
 
     /** 生产环境 API 域名。 */
     public static final String API_BASE_PROD = 
-ws/QQOfficialClient.java:31	;
+ws/QQOfficialClient.java:33	;
     /**
      * 沙箱环境 API 域名。
      *
@@ -7086,7 +7642,7 @@ ws/QQOfficialClient.java:31	;
      * （群里 @ 机器人还会提示「服务异常」）。
      */
     public static final String API_BASE_SANDBOX = 
-ws/QQOfficialClient.java:40	;
+ws/QQOfficialClient.java:42	;
 
     /** 纯文本（content 字段）。 */
     public static final int MSG_TYPE_TEXT = 0;
@@ -7161,7 +7717,7 @@ ws/QQOfficialClient.java:40	;
             return true;
         }
         if (
-ws/QQOfficialClient.java:117	));
+ws/QQOfficialClient.java:119	));
     }
 
     /**
@@ -7179,25 +7735,23 @@ ws/QQOfficialClient.java:117	));
         // 这一枚，避免误伤其他线程刚刷新的新 token。
         String auth = tokenManager.authHeader();
         String usedToken = auth.startsWith(
-ws/QQOfficialClient.java:159	请求被中断
-ws/QQOfficialClient.java:159	);
+ws/QQOfficialClient.java:161	);
         } catch (java.net.ConnectException e) {
             // 连接阶段失败：请求未送达 → 可安全重试
             if (netAttempt < 1 && isRetrySafe(method, payload, true)) {
                 sleep(1000);
                 return request(method, path, payload, retryOnAuth, netAttempt + 1);
             }
-            throw new QQOfficialAPIError(0, 0, 
-ws/QQOfficialClient.java:166	);
+            throw new QQOfficialAPIError(0, 0, Lang.t(
+ws/QQOfficialClient.java:168	);
         } catch (java.net.http.HttpTimeoutException e) {
             // 读超时：请求**可能已被服务端处理**。只有幂等/带去重键才重试。
             if (netAttempt < 1 && isRetrySafe(method, payload, false)) {
                 sleep(1000);
                 return request(method, path, payload, retryOnAuth, netAttempt + 1);
             }
-            throw new QQOfficialAPIError(0, 0, 
-ws/QQOfficialClient.java:175	网络异常: 
-ws/QQOfficialClient.java:179	 : resp.body();
+            throw new QQOfficialAPIError(0, 0, Lang.t(
+ws/QQOfficialClient.java:181	 : resp.body();
 
         // 解析响应体（业务错误可能藏在 HTTP 200 里）
         JsonObject bodyObj = null;
@@ -7217,7 +7771,7 @@ ws/QQOfficialClient.java:179	 : resp.body();
         Integer errCode = null;
         if (bodyObj != null) {
             JsonElement raw = bodyObj.has(
-ws/QQOfficialClient.java:199	) : null);
+ws/QQOfficialClient.java:201	) : null);
             if (raw != null && raw.isJsonPrimitive()) {
                 try {
                     errCode = raw.getAsInt();
@@ -7242,15 +7796,15 @@ ws/QQOfficialClient.java:199	) : null);
         // 避免把限流误判为 token 失效导致无效刷新。
         if (resp.statusCode() == 429) {
             throw new QQOfficialAPIError(429, errCode == null ? 42900 : errCode,
-                    
-ws/QQOfficialClient.java:224	, traceId);
+                    Lang.t(
+ws/QQOfficialClient.java:226	), traceId);
         }
 
         // 业务错误（err_code != 0，HTTP 可能 200）：以 err_code 为准，
         // 不依据 message 判定（官方文档明确 message 可能随时调整）。
         if (errCode != null && errCode != 0) {
             String errMsg = bodyObj != null && bodyObj.has(
-ws/QQOfficialClient.java:280	;
+ws/QQOfficialClient.java:282	;
     }
 
     // ------------------------------------------------------------------ //
@@ -7260,7 +7814,7 @@ ws/QQOfficialClient.java:280	;
     /** 取 WebSocket 网关地址（{@code /gateway}）。 */
     public String getWssUrl() {
         JsonObject data = request(
-ws/QQOfficialClient.java:291	).getAsString();
+ws/QQOfficialClient.java:293	).getAsString();
         }
         return null;
     }
@@ -7285,7 +7839,7 @@ ws/QQOfficialClient.java:291	).getAsString();
 
         JsonObject payload = new JsonObject();
         payload.addProperty(
-ws/QQOfficialClient.java:320	, useSeq);
+ws/QQOfficialClient.java:322	, useSeq);
             }
         } 
         // msg_id 用尽 → 发主动消息（payload 不带回复字段）。
@@ -7293,7 +7847,7 @@ ws/QQOfficialClient.java:320	, useSeq);
         // 「对应事件不能回复消息」），时效还短、失败率高。
         // 只用 msg_id 池，这也是 gensokyo 的做法。
         return request(
-ws/QQOfficialClient.java:327	, payload);
+ws/QQOfficialClient.java:329	, payload);
     }
 
     /** 发送单聊消息文本。 */
@@ -7303,19 +7857,19 @@ ws/QQOfficialClient.java:327	, payload);
         Integer useSeq = msgSeq;
         if (useMsgId == null) {
             String[] taken = replyPool.take(
-ws/QQOfficialClient.java:349	, useSeq);
+ws/QQOfficialClient.java:351	, useSeq);
             }
         }
         // 同上：msg_id 用尽直接发主动消息，不用 event_id
         return request(
-ws/QQOfficialClient.java:353	, payload);
+ws/QQOfficialClient.java:355	, payload);
     }
 
     /**
      * 从 /files 上传的返回体里取出 file_info。
      *
      * <p>官方返回体形如 {@code {
-ws/QQOfficialClient.java:359	}}；历史上也见过「整个
+ws/QQOfficialClient.java:361	}}；历史上也见过「整个
      * 返回体就是 file_info 包装」的形态。两条发送路径（群聊 / 单聊）必须用
      * **同一套**判定 —— 否则同一份返回在群聊能发、单聊报「上传返回异常」。
      */
@@ -7324,7 +7878,7 @@ ws/QQOfficialClient.java:359	}}；历史上也见过「整个
             return null;
         }
         if (data.has(
-ws/QQOfficialClient.java:376	.equals(s)) {
+ws/QQOfficialClient.java:378	.equals(s)) {
                 return s;
             }
         }
@@ -7343,8 +7897,7 @@ ws/QQOfficialClient.java:376	.equals(s)) {
                                             String msgId, Integer msgSeq, int srv,
                                             boolean useReplyPool) {
         JsonObject info = uploadMedia(
-ws/QQOfficialClient.java:398	富媒体上传返回异常: 
-ws/QQOfficialClient.java:400	, groupOpenid, fileInfo,
+ws/QQOfficialClient.java:402	, groupOpenid, fileInfo,
                 msgId, msgSeq, useReplyPool, true);
     }
 
@@ -7353,19 +7906,18 @@ ws/QQOfficialClient.java:400	, groupOpenid, fileInfo,
                                            String msgId, Integer msgSeq, int srv,
                                            boolean useReplyPool) {
         JsonObject info = uploadMedia(
-ws/QQOfficialClient.java:412	富媒体上传返回异常: 
-ws/QQOfficialClient.java:440	, useSeq);
+ws/QQOfficialClient.java:442	, useSeq);
             }
         }
         // 同上：不用 event_id 通道
         return request(
-ws/QQOfficialClient.java:458	, path, payload);
+ws/QQOfficialClient.java:460	, path, payload);
     }
 
     /** 获取群成员列表（官方接口在部分场景下不可用，失败时抛异常由上层降级）。 */
     public JsonObject getGroupMemberList(String groupOpenid) {
         return request(
-ws/QQOfficialWSClient.java:43	);
+ws/QQOfficialWSClient.java:45	);
 
     /** 事件回调。 */
     public interface DispatchListener {
@@ -7404,7 +7956,7 @@ ws/QQOfficialWSClient.java:43	);
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, 
-ws/QQOfficialWSClient.java:81	);
+ws/QQOfficialWSClient.java:83	);
                 t.setDaemon(true);
                 return t;
             });
@@ -7413,7 +7965,7 @@ ws/QQOfficialWSClient.java:81	);
     private final ScheduledExecutorService heartbeatScheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, 
-ws/QQOfficialWSClient.java:89	);
+ws/QQOfficialWSClient.java:91	);
                 t.setDaemon(true);
                 return t;
             });
@@ -7427,7 +7979,7 @@ ws/QQOfficialWSClient.java:89	);
     private volatile java.util.concurrent.ExecutorService dispatchExecutor =
             Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, 
-ws/QQOfficialWSClient.java:102	);
+ws/QQOfficialWSClient.java:104	);
                 t.setDaemon(true);
                 return t;
             });
@@ -7460,7 +8012,7 @@ ws/QQOfficialWSClient.java:102	);
      *
      * <p>JDK {@code WebSocket.sendText} <b>不允许并发</b>：上一个 send 未完成时
      * 再调会抛 {@code IllegalStateException(
-ws/QQOfficialWSClient.java:135	)}。业务消息（dispatch 线程）与心跳（heartbeat 线程）会同时
+ws/QQOfficialWSClient.java:137	)}。业务消息（dispatch 线程）与心跳（heartbeat 线程）会同时
      * 发送 —— 这个异常被当成「发送失败」直接把消息丢了（真机反馈「多条消息
      * 短时间一起发会丢」）。这里串行化。
      */
@@ -7527,7 +8079,7 @@ ws/QQOfficialWSClient.java:135	)}。业务消息（dispatch 线程）与心跳�
         if (dispatchExecutor == null || dispatchExecutor.isShutdown()) {
             dispatchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, 
-ws/QQOfficialWSClient.java:201	);
+ws/QQOfficialWSClient.java:203	);
                 t.setDaemon(true);
                 return t;
             });
@@ -7596,7 +8148,7 @@ ws/QQOfficialWSClient.java:201	);
             if (prevClose == 4014) {
                 // 能力未开通/频率受限：退避递增，避免被服务端持续拒绝
                 LOGGER.info(
-ws/QQOfficialWSClient.java:269	, backoff);
+ws/QQOfficialWSClient.java:271	, backoff);
                 sleep(backoff * 1000L);
                 backoff = Math.min(backoff * 2, 300);
                 continue;
@@ -7613,27 +8165,27 @@ ws/QQOfficialWSClient.java:269	, backoff);
                 }
             } catch (Exception e) {
                 LOGGER.error(
-ws/QQOfficialWSClient.java:290	[QQ官方] {}s 后重新连接
-ws/QQOfficialWSClient.java:304	[QQ官方] 获取 wss 网关失败，使用默认地址: {}
-ws/QQOfficialWSClient.java:311	[QQ官方] 正在连接 {}
-ws/QQOfficialWSClient.java:319	[QQ官方] WebSocket 已连接，等待 Hello…
-ws/QQOfficialWSClient.java:332	[QQ官方] 消息处理异常: {}
-ws/QQOfficialWSClient.java:347	[QQ官方] WebSocket 错误: {}
-ws/QQOfficialWSClient.java:358	[QQ官方] 握手完成但已请求停止，关闭连接
-ws/QQOfficialWSClient.java:381	[QQ官方] 等待期间收到停止请求，关闭连接
-ws/QQOfficialWSClient.java:389	[QQ官方] 收到重连请求，主动结束本次连接
-ws/QQOfficialWSClient.java:414	[QQ官方] 收到非 JSON 消息: {}
-ws/QQOfficialWSClient.java:419	).getAsInt() : -1;
+ws/QQOfficialWSClient.java:292	[QQ官方] {}s 后重新连接
+ws/QQOfficialWSClient.java:306	[QQ官方] 获取 wss 网关失败，使用默认地址: {}
+ws/QQOfficialWSClient.java:313	[QQ官方] 正在连接 {}
+ws/QQOfficialWSClient.java:321	[QQ官方] WebSocket 已连接，等待 Hello…
+ws/QQOfficialWSClient.java:334	[QQ官方] 消息处理异常: {}
+ws/QQOfficialWSClient.java:349	[QQ官方] WebSocket 错误: {}
+ws/QQOfficialWSClient.java:360	[QQ官方] 握手完成但已请求停止，关闭连接
+ws/QQOfficialWSClient.java:383	[QQ官方] 等待期间收到停止请求，关闭连接
+ws/QQOfficialWSClient.java:391	[QQ官方] 收到重连请求，主动结束本次连接
+ws/QQOfficialWSClient.java:416	[QQ官方] 收到非 JSON 消息: {}
+ws/QQOfficialWSClient.java:421	).getAsInt() : -1;
         // 诊断：官方 WS 每一帧都记（定位握手/心跳问题必需）
         String frameType = data.has(
-ws/QQOfficialWSClient.java:423	[QQ官方] 收到帧 op={} t={} seq={}
-ws/QQOfficialWSClient.java:430	)) {
+ws/QQOfficialWSClient.java:425	[QQ官方] 收到帧 op={} t={} seq={}
+ws/QQOfficialWSClient.java:432	)) {
                     try {
                         // 异常数据兜底：0/负值会空转风暴；超大值饿死心跳导致断连
                         rawInterval = Math.min(Math.max(
                                 d.get(
-ws/QQOfficialWSClient.java:441	[QQ官方] 收到 Hello，心跳间隔 {}s
-ws/QQOfficialWSClient.java:472	).getAsInt();
+ws/QQOfficialWSClient.java:443	[QQ官方] 收到 Hello，心跳间隔 {}s
+ws/QQOfficialWSClient.java:474	).getAsInt();
                 } catch (Exception ignored) {
                 }
             }
@@ -7648,7 +8200,7 @@ ws/QQOfficialWSClient.java:472	).getAsInt();
                     } catch (Exception e) {
                         // 鉴权/解析异常不应杀死 WS 读循环；记录后由服务端超时踢触发重连
                         LOGGER.error(
-ws/QQOfficialWSClient.java:486	, e.toString());
+ws/QQOfficialWSClient.java:488	, e.toString());
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -7657,16 +8209,16 @@ ws/QQOfficialWSClient.java:486	, e.toString());
         } else if (op == QQProtocol.OP_HEARTBEAT_ACK) {
             hbAckMiss.set(0);
             LOGGER.info(
-ws/QQOfficialWSClient.java:495	[QQ官方] 心跳 ACK
-ws/QQOfficialWSClient.java:497	[QQ官方] 服务端要求重连（op:7）
-ws/QQOfficialWSClient.java:501	 / 0，
+ws/QQOfficialWSClient.java:497	[QQ官方] 心跳 ACK
+ws/QQOfficialWSClient.java:499	[QQ官方] 服务端要求重连（op:7）
+ws/QQOfficialWSClient.java:503	 / 0，
             // 因此不能只认恰好是布尔 False —— 漏判会让「已被官方判死的
             // session」被继续 Resume → 再次被拒 → 死循环。
             JsonElement d = data.get(
-ws/QQOfficialWSClient.java:508	[QQ官方] 会话失效（op:9 d=false），清除会话重新鉴权
-ws/QQOfficialWSClient.java:511	[QQ官方] 会话失效（op:9），稍后重试 Resume
-ws/QQOfficialWSClient.java:519	[QQ官方] 未知 op:{} 消息: {}
-ws/QQOfficialWSClient.java:529	);
+ws/QQOfficialWSClient.java:510	[QQ官方] 会话失效（op:9 d=false），清除会话重新鉴权
+ws/QQOfficialWSClient.java:513	[QQ官方] 会话失效（op:9），稍后重试 Resume
+ws/QQOfficialWSClient.java:521	[QQ官方] 未知 op:{} 消息: {}
+ws/QQOfficialWSClient.java:531	);
     }
 
     /** 处理事件（seq 已在接收线程记入 lastSeq，这里只负责业务与 ackedSeq）。 */
@@ -7678,7 +8230,7 @@ ws/QQOfficialWSClient.java:529	);
             // （收到的最大序号），所以**这个事件不会被服务端补发** ——
             // 必须明确告警，否则会静默丢失（取舍见 sendResume 注释）。
             LOGGER.warn(
-ws/QQOfficialWSClient.java:540	,
+ws/QQOfficialWSClient.java:542	,
                     seq, e.toString());
             throw e;
         }
@@ -7690,20 +8242,19 @@ ws/QQOfficialWSClient.java:540	,
 
     private void handleDispatchInner(JsonObject data, Integer seq) throws Exception {
         String eventType = data.has(
-ws/QQOfficialWSClient.java:561	) : new JsonObject();
+ws/QQOfficialWSClient.java:563	) : new JsonObject();
             connected.set(true);
             // 注意：这里**不要**清位点 —— READY 事件本身带 s（=1），外层会
             // 统一记录 lastSeq/ackedSeq；旧会话的位点作废已由「关闭码
             // 4006/4007/4900-4913」与「op:9 d=false」负责清理。
             String botId = user.has(
-ws/QQOfficialWSClient.java:568	[QQ官方] 鉴权成功（READY），bot 开放平台 ID: {}；
-ws/QQOfficialWSClient.java:569	等待群/单聊事件（在群里 @机器人 发消息即可触发绑定）
-ws/QQOfficialWSClient.java:578	[QQ官方] 会话恢复成功（RESUMED），开始接收补发事件
-ws/QQOfficialWSClient.java:582	.equals(eventType)) {
+ws/QQOfficialWSClient.java:570	[QQ官方] 鉴权成功（READY），bot 开放平台 ID: {}；
+ws/QQOfficialWSClient.java:580	[QQ官方] 会话恢复成功（RESUMED），开始接收补发事件
+ws/QQOfficialWSClient.java:584	.equals(eventType)) {
             // 频道类事件：官方群聊机器人常见场景不会订阅；若误订阅（配置
             // direct_message/guild_messages 开了但事件意外到达），显式忽略
             LOGGER.debug(
-ws/QQOfficialWSClient.java:591	;
+ws/QQOfficialWSClient.java:593	;
             // 异常**重新抛出**：让调用方知道本事件未处理成功 → 不推进
             // Resume 位点 → 断线重连时服务端补发该事件。
             // 事件处理失败被静默吞掉 = 该事件永久丢失。
@@ -7720,25 +8271,30 @@ ws/QQOfficialWSClient.java:591	;
         if (QQProtocol.isClearSessionCode(statusCode)) {
             clearSession();
             LOGGER.warn(
-ws/QQOfficialWSClient.java:608	已清除 session_id/seq，下次连接将重新 Identify
-ws/QQOfficialWSClient.java:613	[QQ官方] 连接被拒(code={} reason={})：{} 已停止重连。
-ws/QQOfficialWSClient.java:616	机器人已下架（只允许连接沙箱环境），请检查当前连接环境。
-ws/QQOfficialWSClient.java:617	机器人已被封禁，请联系官方申请解封后再连接。
-ws/QQOfficialWSClient.java:624	[QQ官方] 连接被拒(4014 disallowed intents)：机器人未开通所订阅的消息能力。\n
-ws/QQOfficialWSClient.java:625	  解决：q.qq.com → 机器人管理 → 开发/权限管理 → 申请并审核通过\n
-ws/QQOfficialWSClient.java:626	  「QQ群」与「QQ单聊」能力；审核通过前可把配置里未开通的\n
-ws/QQOfficialWSClient.java:627	  intents 关掉（connector.QQ.connection.official.intents\n
-ws/QQOfficialWSClient.java:628	  下 group_at_messages / c2c_messages 设为 false）。\n
-ws/QQOfficialWSClient.java:629	  60 秒后重试（等待你开通权限/修改配置）
-ws/QQOfficialWSClient.java:632	[QQ官方] 鉴权/参数失败(code={} reason={})：
-ws/QQOfficialWSClient.java:633	请检查 appid/secret 是否正确、token 是否过期、
-ws/QQOfficialWSClient.java:634	shard/intent 配置是否合法。停止重连。
-ws/QQOfficialWSClient.java:637	[QQ官方] WebSocket 关闭 (code={} reason={})
-ws/QQOfficialWSClient.java:675	[QQ官方] 发送 WS 帧超时（5s 未完成），判定半死连接，立即重连
-ws/QQOfficialWSClient.java:682	[QQ官方] 发送 WS 帧失败: {}: {}
-ws/QQOfficialWSClient.java:686	[QQ官方] 发送 WS 帧异常: {}
-ws/QQOfficialWSClient.java:710	[QQ官方] 发送 Identify（鉴权，intents={} shard=[0,1]）
-ws/QQOfficialWSClient.java:717	, sessionId);
+ws/QQOfficialWSClient.java:610	), statusCode);
+        }
+
+        // ② 已下架 / 已封禁：官方明确「不可以连接」→ 停止重连，避免刷屏
+        if (QQProtocol.isBannedCode(statusCode)) {
+            LOGGER.error(
+ws/QQOfficialWSClient.java:619	));
+            stopping.set(true);
+            return;
+        }
+
+        if (statusCode == 4014) {
+            // disallowed intents：机器人未开通对应能力，重连必然再被拒
+            LOGGER.error(
+ws/QQOfficialWSClient.java:631	));
+        } else if (QQProtocol.isAuthCloseCode(statusCode)) {
+            // 鉴权/参数类错误：token 无效或 shard/version/intent 不合法
+            LOGGER.error(
+ws/QQOfficialWSClient.java:639	[QQ官方] WebSocket 关闭 (code={} reason={})
+ws/QQOfficialWSClient.java:677	[QQ官方] 发送 WS 帧超时（5s 未完成），判定半死连接，立即重连
+ws/QQOfficialWSClient.java:684	[QQ官方] 发送 WS 帧失败: {}: {}
+ws/QQOfficialWSClient.java:688	[QQ官方] 发送 WS 帧异常: {}
+ws/QQOfficialWSClient.java:712	[QQ官方] 发送 Identify（鉴权，intents={} shard=[0,1]）
+ws/QQOfficialWSClient.java:719	, sessionId);
         // Resume 的 seq 用**处理完成**的位点（ackedSeq），不是收到的
         // （lastSeq）—— 否则处理失败的事件会被跳过，永久丢失。
         // Resume 用**收到的最大序号**（官方语义：seq = 客户端最后收到的
@@ -7748,11 +8304,11 @@ ws/QQOfficialWSClient.java:717	, sessionId);
         // 代价：处理失败的事件不再补发，dispatch 失败处已加明确告警。
         int resumeSeq = lastSeq == null ? 0 : lastSeq;
         d.addProperty(
-ws/QQOfficialWSClient.java:732	[QQ官方] 发送 Resume（恢复会话 {}，seq={}）
-ws/QQOfficialWSClient.java:772	[QQ官方] 心跳发送 seq={} ok={}
-ws/QQOfficialWSClient.java:778	[QQ官方] 心跳发送失败（连续 {} 次）
-ws/QQOfficialWSClient.java:780	[QQ官方] 心跳连续发送失败，判定连接失活，重连
-ws/QQOfficialWSClient.java:790	[QQ官方] 心跳连续 {} 次无 ACK，判定连接失活，重连
+ws/QQOfficialWSClient.java:734	[QQ官方] 发送 Resume（恢复会话 {}，seq={}）
+ws/QQOfficialWSClient.java:774	[QQ官方] 心跳发送 seq={} ok={}
+ws/QQOfficialWSClient.java:780	[QQ官方] 心跳发送失败（连续 {} 次）
+ws/QQOfficialWSClient.java:782	[QQ官方] 心跳连续发送失败，判定连接失活，重连
+ws/QQOfficialWSClient.java:792	[QQ官方] 心跳连续 {} 次无 ACK，判定连接失活，重连
 ws/QQReplyPool.java:44	;
         /** event_id 已用掉的被动回复次数。 */
         int eventSeq;
@@ -7940,7 +8496,7 @@ ws/QQReplyPool.java:44	;
             for (Entry info : pool.values()) {
                 if (eventId.equals(info.eventId)) {
                     info.eventId = 
-ws/QQTokenManager.java:19	>
+ws/QQTokenManager.java:21	>
  * getAppAccessToken</a> 获取 access_token。token 有效期约 7200 秒，
  * 这里提前 5 分钟刷新。
  *
@@ -7951,7 +8507,7 @@ ws/QQTokenManager.java:19	>
 public final class QQTokenManager {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get(
-ws/QQTokenManager.java:31	;
+ws/QQTokenManager.java:33	;
     /** 提前 5 分钟刷新。 */
     private static final long EXPIRE_MARGIN_SECONDS = 300;
 
@@ -7969,7 +8525,7 @@ ws/QQTokenManager.java:31	;
 
     public QQTokenManager(String appid, String secret) {
         this.appid = appid == null ? 
-ws/QQTokenManager.java:49	 : secret.trim();
+ws/QQTokenManager.java:51	 : secret.trim();
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -8004,8 +8560,8 @@ ws/QQTokenManager.java:49	 : secret.trim();
     /** 获取可用 access_token（过期自动刷新；网络失败重试 1 次）。 */
     public String getToken() {
         if (!isConfigured()) {
-            throw new IllegalStateException(
-ws/QQTokenManager.java:84	);
+            throw new IllegalStateException(Lang.t(
+ws/QQTokenManager.java:86	));
         }
 
         // 快路径：缓存有效，直接返回（不碰刷新锁）
@@ -8035,7 +8591,7 @@ ws/QQTokenManager.java:84	);
                                 + Math.max(expireIn - EXPIRE_MARGIN_SECONDS, 60) * 1000L;
                     }
                     LOGGER.debug(
-ws/QQTokenManager.java:113	);
+ws/QQTokenManager.java:115	);
                     return result[0];
                 } catch (RuntimeException e) {
                     lastErr = e;
@@ -8051,32 +8607,28 @@ ws/QQTokenManager.java:113	);
                     }
                 }
             }
-            throw new RuntimeException(
-ws/QQTokenManager.java:129	 + lastErr, lastErr);
+            throw new RuntimeException(Lang.t(
+ws/QQTokenManager.java:131	) + lastErr, lastErr);
         }
     }
 
     /** 构造官方 API 需要的 Authorization 头值（{@code QQBot <token>}）。 */
     public String authHeader() {
         return 
-ws/QQTokenManager.java:135	 + getToken();
+ws/QQTokenManager.java:137	 + getToken();
     }
 
     /** 请求新 token。返回 {@code [token, expireInSeconds]}。 */
     private String[] fetch() {
         JsonObject body = new JsonObject();
         body.addProperty(
-ws/QQTokenManager.java:156	获取 access_token 中断
-ws/QQTokenManager.java:158	获取 access_token 网络错误: 
-ws/QQTokenManager.java:161	 : resp.body();
+ws/QQTokenManager.java:163	 : resp.body();
         if (resp.statusCode() >= 400) {
             // 官方在 4xx 时会在响应体里给出具体原因（如 appid/secret 错误）。
             // 只报状态码会丢掉 body，排障时完全看不出是凭证错了还是接口变了。
             throw new RuntimeException(
-                    
-ws/QQTokenManager.java:173	获取 access_token 返回非 JSON: 
-ws/QQTokenManager.java:179	获取 access_token 失败: 
-ws/QQTokenManager.java:184	).getAsString());
+                    Lang.t(
+ws/QQTokenManager.java:186	).getAsString());
             }
         } catch (Exception ignored) {
             expireIn = 7200L;
@@ -8090,7 +8642,7 @@ ws/QQTokenManager.java:184	).getAsString());
      * <p>靠结构化状态码判断，而不是对异常文案做子串匹配 —— 后者既**漏判**
      * （官方 4xx 的中文原因不含关键词 → 白重试一次），又可能**误判**
      * （文案里恰好出现 
-ws/QQTokenManager.java:197	 子串，如 URL 含该数字）。
+ws/QQTokenManager.java:199	 子串，如 URL 含该数字）。
      */
     private static boolean isCredentialError(RuntimeException err) {
         int status = extractStatus(err);
@@ -8100,19 +8652,16 @@ ws/QQTokenManager.java:197	 子串，如 URL 含该数字）。
             return status >= 400 && status < 500 && status != 429;
         }
         String msg = err.getMessage() == null ? 
-ws/QQTokenManager.java:208	)) {
+ws/QQTokenManager.java:210	)) {
             return false; // 限流：退避重试有意义
         }
-        if (msg.contains(
-ws/QQTokenManager.java:211	不正确
-ws/QQTokenManager.java:211	无效
-ws/QQTokenManager.java:212	校验失败
-ws/QQTokenManager.java:224	)) {
+        if (msg.contains(Lang.t(
+ws/QQTokenManager.java:226	)) {
             return true;
         }
         // 独立的 401/403：要求前后不是数字/字母/斜杠（避免 URL 片段命中）
         if (msg.matches(
-ws/QQTokenManager.java:228	)) {
+ws/QQTokenManager.java:230	)) {
             return true;
         }
         return false;

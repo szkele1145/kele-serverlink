@@ -1,5 +1,7 @@
 package com.kele.serverlink.ws;
 
+import com.kele.serverlink.util.Lang;
+
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -156,23 +158,23 @@ public final class QQOfficialClient {
             resp = http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new QQOfficialAPIError(0, 0, "请求被中断", "");
+            throw new QQOfficialAPIError(0, 0, Lang.t("k.942de3445f"), "");
         } catch (java.net.ConnectException e) {
             // 连接阶段失败：请求未送达 → 可安全重试
             if (netAttempt < 1 && isRetrySafe(method, payload, true)) {
                 sleep(1000);
                 return request(method, path, payload, retryOnAuth, netAttempt + 1);
             }
-            throw new QQOfficialAPIError(0, 0, "网络异常: " + e.getMessage(), "");
+            throw new QQOfficialAPIError(0, 0, Lang.t("k.82fbbbbc34") + e.getMessage(), "");
         } catch (java.net.http.HttpTimeoutException e) {
             // 读超时：请求**可能已被服务端处理**。只有幂等/带去重键才重试。
             if (netAttempt < 1 && isRetrySafe(method, payload, false)) {
                 sleep(1000);
                 return request(method, path, payload, retryOnAuth, netAttempt + 1);
             }
-            throw new QQOfficialAPIError(0, 0, "网络异常: " + e.getMessage(), "");
+            throw new QQOfficialAPIError(0, 0, Lang.t("k.82fbbbbc34") + e.getMessage(), "");
         } catch (Exception e) {
-            throw new QQOfficialAPIError(0, 0, "网络异常: " + e.getMessage(), "");
+            throw new QQOfficialAPIError(0, 0, Lang.t("k.82fbbbbc34") + e.getMessage(), "");
         }
 
         String traceId = resp.headers().firstValue("X-Tps-Trace-Id").orElse("");
@@ -221,7 +223,7 @@ public final class QQOfficialClient {
         // 避免把限流误判为 token 失效导致无效刷新。
         if (resp.statusCode() == 429) {
             throw new QQOfficialAPIError(429, errCode == null ? 42900 : errCode,
-                    "触发流量限制（429）", traceId);
+                    Lang.t("k.16125de336"), traceId);
         }
 
         // 业务错误（err_code != 0，HTTP 可能 200）：以 err_code 为准，
@@ -395,7 +397,7 @@ public final class QQOfficialClient {
         String fileInfo = extractFileInfo(info);
         if (fileInfo == null) {
             throw new QQOfficialAPIError(500, 500,
-                    "富媒体上传返回异常: " + (info == null ? "null" : info.toString()), "");
+                    Lang.t("k.dd8bc800b4") + (info == null ? "null" : info.toString()), "");
         }
         return sendMedia("/v2/groups/" + groupOpenid + "/messages", groupOpenid, fileInfo,
                 msgId, msgSeq, useReplyPool, true);
@@ -409,7 +411,7 @@ public final class QQOfficialClient {
         String fileInfo = extractFileInfo(info);
         if (fileInfo == null) {
             throw new QQOfficialAPIError(500, 500,
-                    "富媒体上传返回异常: " + (info == null ? "null" : info.toString()), "");
+                    Lang.t("k.dd8bc800b4") + (info == null ? "null" : info.toString()), "");
         }
         return sendMedia("/v2/users/" + userOpenid + "/messages", "c2c:" + userOpenid, fileInfo,
                 msgId, msgSeq, useReplyPool, false);

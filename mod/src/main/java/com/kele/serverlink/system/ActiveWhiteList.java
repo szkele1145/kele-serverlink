@@ -1,5 +1,7 @@
 package com.kele.serverlink.system;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.config.YamlConfig;
 
 import java.nio.file.Path;
@@ -121,22 +123,22 @@ public final class ActiveWhiteList extends JsonStore {
         if (arg.isEmpty() || arg.equals("列表") || arg.equals("list")) {
             List<String> list = all();
             if (list.isEmpty()) {
-                return "活跃白名单为空。\n用法：#活跃白名单 添加 <游戏ID>";
+                return Lang.t("k.ad0f5f78f8");
             }
-            return "活跃白名单（" + list.size() + " 人）：\n· " + String.join("\n· ", list);
+            return Lang.t("k.a71c1d5c06") + list.size() + Lang.t("k.d97409b890") + String.join("\n· ", list);
         }
         String[] parts = arg.split("\\s+", 2);
         String sub = parts[0];
         String name = parts.length > 1 ? parts[1].trim() : "";
         if (name.isEmpty()) {
-            return "用法：#活跃白名单 添加|删除 <游戏ID>";
+            return Lang.t("k.05e48de4dc");
         }
         if (sub.equals("添加") || sub.equals("add")) {
-            return add(name) ? "已加入活跃白名单：" + name : "该玩家已在名单里。";
+            return add(name) ? Lang.t("k.b8cf21f280") + name : Lang.t("k.f3fc76e8e3");
         }
         if (sub.equals("删除") || sub.equals("remove")) {
-            return remove(name) ? "已移出活跃白名单：" + name : "该玩家不在名单里。";
+            return remove(name) ? Lang.t("k.33146310b8") + name : Lang.t("k.39a7e1229c");
         }
-        return "用法：#活跃白名单 添加|删除|列表";
+        return Lang.t("k.d589dd5909");
     }
 }

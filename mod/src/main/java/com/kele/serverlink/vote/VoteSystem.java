@@ -4,6 +4,7 @@ import com.kele.serverlink.util.KeleFileLog;
 import com.kele.serverlink.config.YamlConfig;
 import com.kele.serverlink.mc.ServerQuery;
 import com.kele.serverlink.system.BoundSystem;
+import com.kele.serverlink.util.Lang;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,10 +43,10 @@ public final class VoteSystem {
     private final VoteManager manager = new VoteManager();
 
     /** 全局关键词（配置可覆盖）。 */
-    private volatile List<String> yesKeywords = List.of("111", "同意", "赞成", "yes");
-    private volatile List<String> noKeywords = List.of("222", "反对", "拒绝", "no");
-    private volatile List<String> withdrawKeywords = List.of("弃票", "撤回", "abstain", "withdraw");
-    private volatile List<String> deleteKeywords = List.of("删除投票", "delete_vote");
+    private volatile List<String> yesKeywords = List.of("111", Lang.t("k.cda64d7db0"), Lang.t("k.86033a8f12"), "yes");
+    private volatile List<String> noKeywords = List.of("222", Lang.t("k.c34221affa"), Lang.t("k.82cc1b1812"), "no");
+    private volatile List<String> withdrawKeywords = List.of(Lang.t("k.597c5d09ba"), Lang.t("k.0961a5763e"), "abstain", "withdraw");
+    private volatile List<String> deleteKeywords = List.of(Lang.t("k.e85d7119a7"), "delete_vote");
     /** 已注册的投票类型（类型标识 → 配置）。 */
     private volatile List<VoteTypeConfig> types = List.of();
 
@@ -95,7 +96,7 @@ public final class VoteSystem {
         }
 
         List<VoteTypeConfig> loaded = new ArrayList<>();
-        VoteTypeConfig shutdown = loadType("shutdown", "关服投票", "关闭服务器", "system.vote.shutdown");
+        VoteTypeConfig shutdown = loadType("shutdown", Lang.t("k.46285681c2"), Lang.t("k.7a6cf50b60"), "system.vote.shutdown");
         if (shutdown != null) {
             loaded.add(shutdown);
         }
@@ -117,7 +118,7 @@ public final class VoteSystem {
         List<String> start = config.getIdList(path + ".keywords.start");
         List<String> consult = config.getIdList(path + ".keywords.consult");
         if (start.isEmpty()) {
-            start = List.of("关服");
+            start = List.of(Lang.t("k.616d867a9f"));
         }
         return new VoteTypeConfig(type, displayName, description, pct, timeout, start, consult, true);
     }
@@ -161,7 +162,7 @@ public final class VoteSystem {
         for (String kw : deleteKeywords) {
             if (kw.equals(text)) {
                 if (!isAdmin) {
-                    return "仅管理员可删除投票。";
+                    return Lang.t("k.b8e19942d1");
                 }
                 return doDeleteAll();
             }
@@ -219,14 +220,14 @@ public final class VoteSystem {
 
         if (!isAdmin) {
             if (!eligible.contains(userId)) {
-                return "你当前没有投票资格（需要在服务器内且已绑定游戏账号）。";
+                return Lang.t("k.b530cf8ef5");
             }
         }
         if (manager.getPendingByType(type.voteType) != null) {
-            return "已有进行中的「" + type.displayName + "」投票。";
+            return Lang.t("k.9399d66115") + type.displayName + Lang.t("k.c10eb55d65");
         }
         if (eligible.isEmpty() && (consult || !isAdmin)) {
-            return "当前没有有资格的投票者（需要玩家在线且已绑定游戏账号）。";
+            return Lang.t("k.8f27bbe59e");
         }
 
         Runnable onPassed = "shutdown".equals(type.voteType) ? () -> {
@@ -240,7 +241,7 @@ public final class VoteSystem {
                 displayName, userId, eligible, type.requiredPercentage,
                 type.timeoutSeconds, onPassed);
         if (vote == null) {
-            return "已有进行中的「" + type.displayName + "」投票。";
+            return Lang.t("k.9399d66115") + type.displayName + Lang.t("k.c10eb55d65");
         }
 
         // 非征求模式：发起人自动投赞成票（管理员发起且不在名单时先加入）
@@ -253,21 +254,21 @@ public final class VoteSystem {
 
         Vote.Progress p = vote.progress();
         StringBuilder sb = new StringBuilder();
-        sb.append("【投票 #").append(vote.index).append("】").append(type.displayName).append('\n');
+        sb.append(Lang.t("k.a69a89c868")).append(vote.index).append("】").append(type.displayName).append('\n');
         if (!type.description.isEmpty()) {
             sb.append(type.description).append('\n');
         }
-        sb.append("发起人：").append(displayName);
+        sb.append(Lang.t("k.41da20eb06")).append(displayName);
         if (consult) {
-            sb.append("（征求模式：发起人不计入赞成）");
+            sb.append(Lang.t("k.f5b232b412"));
         }
         sb.append('\n');
-        sb.append("有资格：").append(p.eligible()).append(" 人，需要 ")
-                .append(formatPercent(type.requiredPercentage)).append(" 同意\n");
-        sb.append("限时 ").append(type.timeoutSeconds).append(" 秒\n");
-        sb.append("发送「").append(yesKeywords.get(0)).append("」赞成 / 「")
-                .append(noKeywords.get(0)).append("」反对 / 「")
-                .append(withdrawKeywords.get(0)).append("」弃票");
+        sb.append(Lang.t("k.eca5c02983")).append(p.eligible()).append(Lang.t("k.9372f15307"))
+                .append(formatPercent(type.requiredPercentage)).append(Lang.t("k.88e7804839"));
+        sb.append(Lang.t("k.c90c335197")).append(type.timeoutSeconds).append(Lang.t("k.54d792fff1"));
+        sb.append(Lang.t("k.df8bde4f72")).append(yesKeywords.get(0)).append(Lang.t("k.c4a3fb5e61"))
+                .append(noKeywords.get(0)).append(Lang.t("k.b05327f731"))
+                .append(withdrawKeywords.get(0)).append(Lang.t("k.57cb317154"));
         return sb.toString();
     }
 
@@ -276,25 +277,25 @@ public final class VoteSystem {
         Vote vote = resolveVote(index);
         if (vote == null) {
             return manager.pendingVotes().isEmpty()
-                    ? "当前没有进行中的投票。"
-                    : "有多个进行中的投票，请带上序号（例如：「"
+                    ? Lang.t("k.d253a85b53")
+                    : Lang.t("k.a80751c4cf")
                     + yesKeywords.get(0) + " 1」）。";
         }
         Vote.CastResult result = vote.castVote(userId, yes);
         if (!result.success()) {
             if (vote.eligibleVoters().contains(userId)) {
-                return "该投票已结束。";
+                return Lang.t("k.df99e1e675");
             }
-            return "你不在本次投票的资格名单里（需要在服务器内且已绑定）。";
+            return Lang.t("k.e9da9c507b");
         }
         Vote.Progress p = vote.progress();
-        String who = yes ? "赞成" : "反对";
+        String who = yes ? Lang.t("k.86033a8f12") : Lang.t("k.c34221affa");
         String head = result.isSame()
-                ? "你已经投过" + who + "票了"
-                : (result.isNew() ? "已记录你的" + who + "票" : "已改为" + who + "票");
-        String body = head + "（投票 #" + vote.index + "）\n"
-                + "赞成 " + p.yes() + " / 反对 " + p.no() + " / 未投 " + p.notVoted()
-                + "，当前同意 " + formatPercent(p.currentPercent());
+                ? Lang.t("k.97518bffbd") + who + Lang.t("k.22131831b8")
+                : (result.isNew() ? Lang.t("k.c51127ad28") + who + Lang.t("k.e49279abc9") : Lang.t("k.8c56f50bb0") + who + Lang.t("k.e49279abc9"));
+        String body = head + Lang.t("k.897ce0d82a") + vote.index + "）\n"
+                + Lang.t("k.b407bdc3f0") + p.yes() + Lang.t("k.a775f757b3") + p.no() + Lang.t("k.fbc7c910ff") + p.notVoted()
+                + Lang.t("k.70284d8b38") + formatPercent(p.currentPercent());
         // 投票可能因这一票立刻通过：立刻结算并播报。
         // **回调必须在这里也执行** —— 提前结算后状态已是终态，下一轮
         // tick 的 settle() 会跳过它，若只等 tick 执行动作，关服投票会
@@ -322,21 +323,21 @@ public final class VoteSystem {
     private String doWithdraw(String userId, String displayName, Integer index) {
         Vote vote = resolveVote(index);
         if (vote == null) {
-            return "当前没有进行中的投票。";
+            return Lang.t("k.d253a85b53");
         }
         if (!vote.withdraw(userId)) {
-            return "你没有可撤回的票。";
+            return Lang.t("k.19b16e623c");
         }
         Vote.Progress p = vote.progress();
-        return "已弃票（投票 #" + vote.index + "）\n赞成 " + p.yes() + " / 反对 " + p.no()
-                + " / 未投 " + p.notVoted();
+        return Lang.t("k.bfafc29e89") + vote.index + Lang.t("k.87a9e7b41b") + p.yes() + Lang.t("k.a775f757b3") + p.no()
+                + Lang.t("k.fbc7c910ff") + p.notVoted();
     }
 
     /** 管理员删除所有投票。 */
     private String doDeleteAll() {
         List<Vote> pending = manager.pendingVotes();
         if (pending.isEmpty()) {
-            return "当前没有进行中的投票。";
+            return Lang.t("k.d253a85b53");
         }
         int n = 0;
         for (Vote v : pending) {
@@ -344,7 +345,7 @@ public final class VoteSystem {
                 n++;
             }
         }
-        return "已取消 " + n + " 个进行中的投票。";
+        return Lang.t("k.831b83e6a4") + n + Lang.t("k.006ece1933");
     }
 
     /**
@@ -394,10 +395,10 @@ public final class VoteSystem {
     /** 生成单个投票的结果文本。 */
     private String settleOne(Vote vote, VoteStatus status) {
         Vote.Progress p = vote.progress();
-        String detail = "赞成 " + p.yes() + " / 反对 " + p.no() + " / 未投 " + p.notVoted()
-                + "（同意 " + formatPercent(p.currentPercent()) + "，需要 "
+        String detail = Lang.t("k.b407bdc3f0") + p.yes() + Lang.t("k.a775f757b3") + p.no() + Lang.t("k.fbc7c910ff") + p.notVoted()
+                + Lang.t("k.a339d3f93e") + formatPercent(p.currentPercent()) + Lang.t("k.2d615ae0b0")
                 + formatPercent(vote.requiredPercentage) + "）";
-        return "【投票 #" + vote.index + "】" + vote.displayName + " 结果：" + status.label()
+        return Lang.t("k.a69a89c868") + vote.index + "】" + vote.displayName + Lang.t("k.24e2f3c57d") + status.label()
                 + "\n" + detail;
     }
 
@@ -405,7 +406,7 @@ public final class VoteSystem {
     public String handleCommand(String args, boolean isAdmin) {
         String arg = args == null ? "" : args.trim();
         if (!enabled()) {
-            return "投票系统未启用（system.vote.enable = false）。";
+            return Lang.t("k.61af8ccb46");
         }
         if (arg.isEmpty() || arg.equals("帮助") || arg.equals("help")) {
             return helpText();
@@ -420,12 +421,12 @@ public final class VoteSystem {
             case "删除":
             case "delete": {
                 if (!isAdmin) {
-                    return "仅管理员可删除投票。";
+                    return Lang.t("k.b8e19942d1");
                 }
                 return doDeleteAll();
             }
             default:
-                return "未知子命令。\n" + helpText();
+                return Lang.t("k.dd7b780afe") + helpText();
         }
     }
 
@@ -433,16 +434,16 @@ public final class VoteSystem {
     private String listText() {
         List<Vote> all = manager.allVotes();
         if (all.isEmpty()) {
-            return "暂无投票记录。";
+            return Lang.t("k.6594240622");
         }
-        StringBuilder sb = new StringBuilder("投票列表：\n");
+        StringBuilder sb = new StringBuilder(Lang.t("k.66a97d9cd4"));
         for (Vote v : all) {
             Vote.Progress p = v.progress();
             sb.append("#").append(v.index).append(" [").append(v.status().label()).append("] ")
-                    .append(v.displayName).append("（发起：").append(v.initiator).append("）")
-                    .append(" 赞成 ").append(p.yes()).append("/").append(p.eligible());
+                    .append(v.displayName).append(Lang.t("k.ad9908af01")).append(v.initiator).append("）")
+                    .append(Lang.t("k.c66b20e5b6")).append(p.yes()).append("/").append(p.eligible());
             if (v.status() == VoteStatus.PENDING) {
-                sb.append(" 剩余 ").append(p.remainSeconds()).append("s");
+                sb.append(Lang.t("k.85168df6fd")).append(p.remainSeconds()).append("s");
             }
             sb.append('\n');
         }
@@ -452,16 +453,16 @@ public final class VoteSystem {
     /** 类型列表。 */
     private String typesText() {
         if (types.isEmpty()) {
-            return "没有可用的投票类型。";
+            return Lang.t("k.e3eb510145");
         }
-        StringBuilder sb = new StringBuilder("投票类型：\n");
+        StringBuilder sb = new StringBuilder(Lang.t("k.85ea3f073f"));
         for (VoteTypeConfig t : types) {
             sb.append("· ").append(t.displayName).append("（").append(t.voteType).append("）")
-                    .append(" 需要 ").append(formatPercent(t.requiredPercentage))
-                    .append(" 同意，限时 ").append(t.timeoutSeconds).append("s\n")
-                    .append("  发起关键词：").append(String.join(" / ", t.startKeywords)).append('\n');
+                    .append(Lang.t("k.6057886880")).append(formatPercent(t.requiredPercentage))
+                    .append(Lang.t("k.db118dd7ce")).append(t.timeoutSeconds).append("s\n")
+                    .append(Lang.t("k.4c1cb18035")).append(String.join(" / ", t.startKeywords)).append('\n');
             if (!t.consultKeywords.isEmpty()) {
-                sb.append("  征求关键词：").append(String.join(" / ", t.consultKeywords)).append('\n');
+                sb.append(Lang.t("k.6760d60612")).append(String.join(" / ", t.consultKeywords)).append('\n');
             }
         }
         return sb.toString().trim();
@@ -470,26 +471,26 @@ public final class VoteSystem {
     /** 帮助。 */
     public String helpText() {
         return String.join("\n",
-                "「投票系统」",
-                "群里直接发关键词即可：",
-                "· " + String.join(" / ", firstOf(types, true)) + "  发起投票",
-                "· " + String.join(" / ", yesKeywords) + "  投赞成票",
-                "· " + String.join(" / ", noKeywords) + "  投反对票",
-                "· " + String.join(" / ", withdrawKeywords) + "  弃票",
-                "· 多个投票同时进行时带序号：「" + yesKeywords.get(0) + " 1」",
+                Lang.t("k.719c185156"),
+                Lang.t("k.4f0b9e2853"),
+                "· " + String.join(" / ", firstOf(types, true)) + Lang.t("k.f95485a1c8"),
+                "· " + String.join(" / ", yesKeywords) + Lang.t("k.dd5ebc3ecb"),
+                "· " + String.join(" / ", noKeywords) + Lang.t("k.2507aed810"),
+                "· " + String.join(" / ", withdrawKeywords) + Lang.t("k.cee394d60e"),
+                Lang.t("k.172ad7b81b") + yesKeywords.get(0) + " 1」",
                 "",
-                "命令：",
-                "#投票 列表    查看进行中与最近结束的投票",
-                "#投票 类型    查看可用投票类型与关键词",
-                "#投票 删除    取消所有进行中的投票（管理员）",
+                Lang.t("k.7be1526188"),
+                Lang.t("k.c708a117fe"),
+                Lang.t("k.d04c0a4d3b"),
+                Lang.t("k.50b7f2c3de"),
                 "",
-                "资格：需要在服务器内且已绑定游戏账号。");
+                Lang.t("k.3bb0ba3c1e"));
     }
 
     /** 取某类型的发起关键词（帮助文本用）；没有类型时给占位。 */
     private static List<String> firstOf(List<VoteTypeConfig> list, boolean start) {
         if (list.isEmpty()) {
-            return List.of("（无）");
+            return List.of(Lang.t("k.00c92f627e"));
         }
         return start ? list.get(0).startKeywords : list.get(0).consultKeywords;
     }

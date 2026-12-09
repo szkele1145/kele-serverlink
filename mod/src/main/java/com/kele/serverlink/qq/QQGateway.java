@@ -1,5 +1,7 @@
 package com.kele.serverlink.qq;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.onebot.Segment;
 
 import java.util.List;
@@ -75,7 +77,7 @@ public interface QQGateway {
      * @throws QQGatewayException 发送失败
      */
     default void sendGroupFile(String groupId, String fileUrl, String fileName) {
-        throw new UnsupportedOperationException("当前连接模式不支持发送文件");
+        throw new UnsupportedOperationException(Lang.t("k.6939e34731"));
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.kele.serverlink.mc;
 
 import com.kele.serverlink.util.KeleFileLog;
+import com.kele.serverlink.util.Lang;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,7 +72,7 @@ public final class CommandExecutor {
             return false;
         }
         if (blockedReason(command) != null) {
-            LOGGER.warn("[执行] 已拒绝高危命令: {}", command);
+            LOGGER.warn(Lang.t("k.606a80058a"), command);
             return false;
         }
         // 与 executeAndCapture 同样的线程约束：brigadier 执行必须在主线程
@@ -83,7 +84,7 @@ public final class CommandExecutor {
                         server.createCommandSourceStack(), command.trim());
                 ok.set(true);
             } catch (Exception e) {
-                LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
+                LOGGER.warn(Lang.t("k.57b8f022cd"), command, e.toString());
             }
         };
         if (server.isSameThread()) {
@@ -111,8 +112,8 @@ public final class CommandExecutor {
         }
         String blocked = blockedReason(command);
         if (blocked != null) {
-            return "已拒绝：命令「" + blocked + "」不允许从 QQ 执行"
-                    + "（不可逆/高危操作请到服务器控制台操作）。";
+            return Lang.t("k.88e2f12b26") + blocked + Lang.t("k.02f56332f8")
+                    + Lang.t("k.c1412834eb");
         }
 
         // brigadier 命令执行**必须在服务器主线程**：命令可能直接改世界
@@ -139,8 +140,8 @@ public final class CommandExecutor {
                 }
                 result.set(text == null ? "" : text.trim());
             } catch (Exception e) {
-                LOGGER.warn("[执行] 命令 '{}' 失败: {}", command, e.toString());
-                result.set("执行失败：" + e.getMessage());
+                LOGGER.warn(Lang.t("k.57b8f022cd"), command, e.toString());
+                result.set(Lang.t("k.0773fd2701") + e.getMessage());
             }
         };
 

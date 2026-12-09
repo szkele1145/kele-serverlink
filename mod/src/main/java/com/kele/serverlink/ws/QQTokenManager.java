@@ -1,5 +1,7 @@
 package com.kele.serverlink.ws;
 
+import com.kele.serverlink.util.Lang;
+
 import com.kele.serverlink.util.KeleFileLog;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -81,7 +83,7 @@ public final class QQTokenManager {
     /** 获取可用 access_token（过期自动刷新；网络失败重试 1 次）。 */
     public String getToken() {
         if (!isConfigured()) {
-            throw new IllegalStateException("QQ 官方平台 appid/secret 未配置");
+            throw new IllegalStateException(Lang.t("k.2b3c2aa951"));
         }
 
         // 快路径：缓存有效，直接返回（不碰刷新锁）
@@ -126,7 +128,7 @@ public final class QQTokenManager {
                     }
                 }
             }
-            throw new RuntimeException("获取 access_token 失败（已重试）: " + lastErr, lastErr);
+            throw new RuntimeException(Lang.t("k.b50180da26") + lastErr, lastErr);
         }
     }
 
@@ -153,9 +155,9 @@ public final class QQTokenManager {
             resp = http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new RuntimeException("获取 access_token 中断", e);
+            throw new RuntimeException(Lang.t("k.6e38d65ddc"), e);
         } catch (Exception e) {
-            throw new RuntimeException("获取 access_token 网络错误: " + e.getMessage(), e);
+            throw new RuntimeException(Lang.t("k.982e79d330") + e.getMessage(), e);
         }
 
         String text = resp.body() == null ? "" : resp.body();
@@ -163,20 +165,20 @@ public final class QQTokenManager {
             // 官方在 4xx 时会在响应体里给出具体原因（如 appid/secret 错误）。
             // 只报状态码会丢掉 body，排障时完全看不出是凭证错了还是接口变了。
             throw new RuntimeException(
-                    "获取 access_token 失败（HTTP " + resp.statusCode() + "）: " + trim(text, 300));
+                    Lang.t("k.1a09d6231e") + resp.statusCode() + "）: " + trim(text, 300));
         }
 
         JsonObject data;
         try {
             data = JsonParser.parseString(text).getAsJsonObject();
         } catch (Exception e) {
-            throw new RuntimeException("获取 access_token 返回非 JSON: " + trim(text, 300), e);
+            throw new RuntimeException(Lang.t("k.c09ed89245") + trim(text, 300), e);
         }
 
         String t = data.has("access_token") && !data.get("access_token").isJsonNull()
                 ? data.get("access_token").getAsString() : null;
         if (t == null || t.isEmpty()) {
-            throw new RuntimeException("获取 access_token 失败: " + trim(text, 300));
+            throw new RuntimeException(Lang.t("k.100e8c41f1") + trim(text, 300));
         }
         long expireIn = 7200L;
         try {
@@ -208,8 +210,8 @@ public final class QQTokenManager {
         if (lowered.contains("429")) {
             return false; // 限流：退避重试有意义
         }
-        if (msg.contains("不合法") || msg.contains("不正确") || msg.contains("无效")
-                || msg.contains("校验失败")) {
+        if (msg.contains(Lang.t("k.997c800429")) || msg.contains(Lang.t("k.2933de9a1c")) || msg.contains(Lang.t("k.4812105688"))
+                || msg.contains(Lang.t("k.b6f1633e6d"))) {
             if (!lowered.contains("timeout") && !lowered.contains("timed out")
                     && !lowered.contains("connection")) {
                 return true;
