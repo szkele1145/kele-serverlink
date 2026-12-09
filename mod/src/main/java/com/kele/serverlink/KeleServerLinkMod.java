@@ -370,6 +370,10 @@ public class KeleServerLinkMod {
                 if (announcer != null) {
                     announcer.tick();
                 }
+                // MCDR/#执行 结果回传：轮询回传文件，有就发群
+                if (commandSystem != null) {
+                    commandSystem.pollMcdrReplies();
+                }
                 // 每 60 秒把在线玩家的时长落盘（防崩溃丢整段）
                 if (System.currentTimeMillis() - lastOnlineFlushAt >= 60_000L) {
                     flushOnlineTime();
@@ -391,6 +395,9 @@ public class KeleServerLinkMod {
         if (commandSystem != null) {
             commandSystem.setAnnouncer(announcer);
             commandSystem.setAnnounceWizard(announceWizard);
+        // MCDR 结果回传文件（#mcdr / #执行 的执行结果 → QQ 群）
+        commandSystem.setMcdrReplyFile(serverInstance.getServerDirectory()
+                .resolve("config").resolve("keleserverlink").resolve("mcdr_reply.json"));
         // 语言持久化：各群语言存独立文件（不动 config.yml，避免抹掉用户注释）
         java.nio.file.Path langDir = serverInstance.getServerDirectory()
                 .resolve("config").resolve("keleserverlink");
