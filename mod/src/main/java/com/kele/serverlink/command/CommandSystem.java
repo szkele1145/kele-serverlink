@@ -961,8 +961,15 @@ public final class CommandSystem {
                 LOGGER.info("[MCDR] 用在线玩家 {} 的名义执行（绕过插件在线检查）", execName);
             }
         }
+        // **完全照抄真实玩家聊天的日志格式**（真机对比确认）：
+        //   真实：[Server] [20:20:27] [Server thread/INFO] [minecraft/MinecraftServer]: <kele_jiabin> !!MCDR
+        //   之前：[Server] [19:58:17] [Server thread/INFO]: <KeleBot> !!MCDR reload all
+        // 差异就是少了 [minecraft/MinecraftServer] 这一段 —— forge_handler
+        // 实际运行认的是带这段的格式（真机：带这段的真实玩家命令有反应，
+        // 不带的那段没反应）。用在线玩家名进一步保证权限/在线检查通过。
         com.kele.serverlink.mc.ConsoleTee.rawOut()
-                .println("[" + time + "] [Server thread/INFO]: <" + execName + "> " + cmd);
+                .println("[" + time + "] [Server thread/INFO] [minecraft/MinecraftServer]: <"
+                        + execName + "> " + cmd);
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
