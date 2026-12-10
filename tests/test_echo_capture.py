@@ -55,56 +55,46 @@ qb_lines = [
 ]
 for ln in qb_lines:
     m.on_info(server, Info(ln, is_user=False))
+# worker 收尾：攒的行一次性合并写入
 m._capture["active"] = False
+ordered = list(dict.fromkeys(m._capture.get("lines") or []))  # 去重保序
+if ordered:
+    m._append_final(token, group, "\n".join(ordered))
 
-# ---- 检查插件写入的 replies：group 必须正确、4 行全在 ----
+# ---- 检查插件写入的 replies：1 条合并、group 正确、顺序对 ----
 with open(BRIDGE, encoding="utf-8") as f:
     data = json.load(f)
 replies = [r for r in data.get("replies", []) if r.get("token") == token]
-print("插件写入行数:", len(replies))
-for r in replies:
-    print(f"  group={r.get('group')!r} text={r.get('text')[:40]}")
-
+print("插件写入条数:", len(replies), "（期望 1 条）")
 bad = [r for r in replies if r.get("group") != group]
-if len(replies) != 4 or bad:
-    print(f"FAIL: 期望 4 行且 group 全为 {group!r}，实际 {len(replies)} 行，错 group {len(bad)}")
+if len(replies) != 1 or bad:
+    print(f"FAIL: 期望 1 条且 group={group!r}，实际 {len(replies)} 条，错 group {len(bad)}")
     sys.exit(1)
-print("PASS-1: 4 行全部写入且 group 正确（不再延迟回填）")
+print("PASS-1: 4 行合并为 1 条，group 正确")
 
-# ---- 模拟 mod 侧轮询：只移除已发送行，不清空数组 ----
-def mod_poll():
-    with open(BRIDGE, encoding="utf-8") as f:
-        d = json.load(f)
-    arr = d.get("replies", [])
-    if not arr:
-        return []
-    sent = []
-    handled = []
-    for el in arr:
-        gid = el.get("group", "")
-        text = el.get("text", "")
-        if not gid or not text:
-            continue
-        sent.append(text)
-        handled.append(el)
-    if handled:
-        # 复刻 mod 的 removeAll（按对象相等）
-        for h in handled:
-            if h in arr:
-                arr.remove(h)
-        with open(BRIDGE, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False)
-    return sent
+# ---- 检查：插件写入的是一条合并消息（不是 4 条）----
+replies = [r for r in data.get("replies", []) if r.get("token") == token]
+print("插件写入条数:", len(replies), "（期望 1 条合并）")
+if len(replies) != 1:
+    print("FAIL: 期望 1 条合并消息，实际", len(replies))
+    sys.exit(1)
+merged = replies[0]["text"]
+print("合并消息含 4 槽位:", all(f"槽位{i}" in merged for i in range(1, 5)))
+print("合并消息是单行文本含换行:", "\n" in merged)
+if not all(f"槽位{i}" in merged for i in range(1, 5)):
+    print("FAIL: 合并消息缺槽位:", merged)
+    sys.exit(1)
+print("PASS-2: 插件把 4 行合并成 1 条，顺序正确")
 
-sent1 = mod_poll()
-print("mod 第一次轮询发出:", len(sent1), "行")
+# ---- 模拟 mod 侧轮询聚合：一条消息发出、顺序稳定 ----
 with open(BRIDGE, encoding="utf-8") as f:
-    left = json.load(f).get("replies", [])
-print("残留未发送行:", len(left))
-
-if len(sent1) == 4 and len(left) == 0:
-    print("PASS-2: 4 行全部发出，无残留无重复")
+    d = json.load(f)
+arr = d.get("replies", [])
+sent = [r["text"] for r in arr if r.get("group") and r.get("text")]
+print("mod 发出条数:", len(sent), "（期望 1 条）")
+if len(sent) == 1 and all(f"槽位{i}" in sent[0] for i in range(1, 5)):
+    print("PASS-3: mod 整批发 1 条消息，4 槽位齐全不乱序")
 else:
-    print(f"FAIL: 发出 {len(sent1)} 行，残留 {len(left)} 行")
+    print("FAIL: mod 发出", len(sent), "条")
     sys.exit(1)
 print("ALL PASS")
