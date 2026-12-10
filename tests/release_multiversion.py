@@ -8,8 +8,8 @@ TAG = "v1.0.3"
 BASE = r"F:\vibe coding工程\gugubot-qq-ws"
 ASSETS = [
     BASE + r"\keleserverlink-1.21.1-neoforge-1.0.3.jar",
-    BASE + r"\forge-1.20.1\build\libs\keleserverlink-forge-1.20.1-1.0.3.jar",
-    BASE + r"\fabric-1.20.1\build\libs\keleserverlink-fabric-1.0.3.jar",
+    BASE + r"\keleserverlink-1.20.1-forge-1.0.3.jar",
+    BASE + r"\keleserverlink-1.20.1-fabric-1.0.3.jar",
     BASE + r"\tools\mcdr-updater\kele_mod_updater.mcdr",
 ]
 
