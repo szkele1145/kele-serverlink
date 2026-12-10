@@ -1266,11 +1266,16 @@ public final class CommandSystem {
             if (arr.size() == 0) {
                 return;
             }
-            // **只移除已处理的行，不清空整个数组**：插件可能正在异步攒多行输出
-            // （如 !!qb list 的多行 / !!klsl update 的异步 reply），直接清空会把
-            // 还没写回的行丢掉，表现就是"只剩最后一行"。
+            // **等攒齐再发**：插件执行多行命令（!!qb list）时逐行写入，若每行
+            // 立刻单独发 QQ，会乱序 + 刷屏。这里检测该 token 是否还在写入
+            // （write_marker 时间戳）， unsettled 就等下一轮，攒齐后一次性发。
+            long now = System.currentTimeMillis();
             java.util.List<com.google.gson.JsonElement> handled =
                     new java.util.ArrayList<>();
+            // 按 group 聚合：一个群的一次命令输出合并成一条消息，保持写入顺序。
+            java.util.LinkedHashMap<String, java.util.List<String>> byGroup =
+                    new java.util.LinkedHashMap<>();
+            boolean unsettled = false;
             for (var el : arr) {
                 if (!el.isJsonObject()) {
                     handled.add(el);
@@ -1279,9 +1284,9 @@ public final class CommandSystem {
                 com.google.gson.JsonObject item = el.getAsJsonObject();
                 String group = item.has("group") ? item.get("group").getAsString() : "";
                 String text = item.has("text") ? item.get("text").getAsString() : "";
-                // **空 group 的行先跳过，但不标记为已处理**：等插件回填 group
-                // （或下一次轮询时带上了 group）再发，避免丢消息。
+                // 空 group（插件还没回填）→ 等下一轮，不标记处理
                 if (group == null || group.isEmpty()) {
+                    unsettled = true;
                     continue;
                 }
                 if (text.isEmpty()) {
@@ -1289,24 +1294,37 @@ public final class CommandSystem {
                     continue;
                 }
                 text = text.replaceAll("§.", "");
-                final String out = text;
-                final String gid = group;
+                // 该命令刚写了行（1.5 秒内）→ 可能还有后续行，等下一轮攒齐
+                long wt = item.has("wt") ? item.get("wt").getAsLong() : 0L;
+                if (wt > 0 && now - wt < 1500L) {
+                    unsettled = true;
+                }
+                byGroup.computeIfAbsent(group, k -> new java.util.ArrayList<>()).add(text);
                 handled.add(el);
-                // 异步发送，不阻塞秒级调度线程
-                java.util.concurrent.CompletableFuture.runAsync(() -> {
-                    if (gateway != null && gateway.isConnected()) {
-                        try {
-                            gateway.sendGroupMessage(gid,
-                                    java.util.List.of(com.kele.serverlink.onebot.Segment.text(
-                                            "[MCDR]\n" + out)));
-                        } catch (Exception e) {
-                            LOGGER.warn("[MCDR] 回传群 {} 失败：{}", gid, e.toString());
+            }
+            if (unsettled) {
+                // 暂不发送，但也不移除任何行（等下一轮一起发）
+                return;
+            }
+            if (!byGroup.isEmpty()) {
+                for (var entry : byGroup.entrySet()) {
+                    final String gid = entry.getKey();
+                    final String joined = String.join("\n", entry.getValue());
+                    // 整批一条消息、一次异步发送 → 顺序稳定、不刷屏
+                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                        if (gateway != null && gateway.isConnected()) {
+                            try {
+                                gateway.sendGroupMessage(gid,
+                                        java.util.List.of(com.kele.serverlink.onebot.Segment.text(
+                                                "[MCDR]\n" + joined)));
+                            } catch (Exception e) {
+                                LOGGER.warn("[MCDR] 回传群 {} 失败：{}", gid, e.toString());
+                            }
                         }
-                    }
-                });
+                    });
+                }
             }
             if (!handled.isEmpty()) {
-                // JsonArray 没有 removeAll，用 Iterator 逐个移除已处理的行。
                 java.util.Iterator<com.google.gson.JsonElement> it = arr.iterator();
                 while (it.hasNext()) {
                     if (handled.contains(it.next())) {

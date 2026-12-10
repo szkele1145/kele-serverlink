@@ -579,20 +579,24 @@ class BridgeSource(PluginCommandSource):
     def reply(self, message, **kwargs):
         text = re.sub(r"§.", "", str(message))
         self.lines.append(text)
-        # 每次 reply 立即写回文件（异步 reply 不等命令结束）
-        try:
-            _append_partial(self.__server, self.__token, text)
-        except Exception:
-            pass
+        # 攒进捕获窗（不逐行写文件）：多行命令一次性写，避免乱序/刷屏/丢行。
+        # 窗口未开（如异步线程的延迟 reply）才直接落盘。
+        if _capture.get("active") and _capture.get("token") == self.__token:
+            if text:
+                _capture["lines"].append(text)
+        else:
+            try:
+                _append_final(self.__token, _capture.get("group", ""), text)
+            except Exception:
+                pass
 
 
-def _append_partial(server, token, text):
+def _append_final(token, group, text):
+    """把一条完整 reply 写进桥接文件（带 wt 时间戳）。"""
     data = _read()
     replies = data.get("replies") or []
-    # **写入时就带 group**：以前写空 group、等 worker 睡 1.2 秒再回填，
-    # mod 每秒轮询会把空 group 的行当无效消息丢掉（只剩最后回填的那行）。
-    grp = _capture.get("group", "") if _capture.get("token") == token else ""
-    replies.append({"group": grp, "token": token, "text": text, "partial": True})
+    replies.append({"group": group, "token": token, "text": text,
+                    "wt": int(time.time() * 1000)})
     data["replies"] = replies
     _write(data)
 
@@ -644,20 +648,28 @@ def worker(server):
                                     "text": "执行失败: " + str(e)})
                         data2["replies"] = arr
                         _write(data2)
-                    time.sleep(1.2)
+                    time.sleep(0.8)
                     _capture["active"] = False
-                    # 如果完全没输出，补一条
-                    final = _read()
-                    arr = final.get("replies") or []
-                    if not any(r.get("token") == token for r in arr):
-                        arr.append({"group": group, "token": token,
-                                    "text": "（命令已执行，无输出）"})
+                    # 捕获窗内攒的所有行，按到达顺序一次性写入一条 reply：
+                    # mod 侧聚合后整批发一条 QQ 消息 → 顺序稳定、不刷屏。
+                    lines = list(_capture.get("lines") or [])
+                    # src.reply 的行 BridgeSource 也攒进来了，避免重复：
+                    # src.lines 与捕获窗内容去重保序
+                    seen_lines = set()
+                    ordered = []
+                    for ln in lines:
+                        if ln not in seen_lines:
+                            seen_lines.add(ln)
+                            ordered.append(ln)
+                    # 补充：命令抛异常路径已单独写了一条，这里不重复
+                    if ordered:
+                        merged = "\n".join(ordered)
+                        _append_final(token, group, merged)
                     else:
-                        for r in arr:
-                            if r.get("token") == token:
-                                r["group"] = group
-                    final["replies"] = arr
-                    _write(final)
+                        final = _read()
+                        if not any(r.get("token") == token
+                                   for r in (final.get("replies") or [])):
+                            _append_final(token, group, "（命令已执行，无输出）")
         except Exception:
             pass
         time.sleep(POLL)
@@ -714,12 +726,8 @@ def on_info(server: PluginServerInterface, info):
             text = re.sub(r"^\[[A-Za-z0-9_./-]+\]:\s*", "", text).strip()
             text = re.sub(r"^:\s*", "", text).strip()
             if text:
-                token = _capture.get("token")
-                if token:
-                    try:
-                        _append_partial(server, token, text)
-                    except Exception:
-                        pass
+                # 攒进捕获窗，等命令结束后一次性写入（保持顺序、不刷屏）
+                _capture["lines"].append(text)
 
     # ---- 2) [KELE_MCDR] 控制台标记转发 ----
     if getattr(info, "is_user", False):
