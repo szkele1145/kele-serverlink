@@ -975,10 +975,7 @@ public final class CommandSystem {
                 reply.accept(installBridgePlugin());
                 return true;
             }
-            reply.accept("[MCDR] 桥接插件未连通，当前命令无法执行。\n"
-                    + "我可以自动把内置插件装进 MCDR 的 plugins/ 目录（服务器目录的上一级），\n"
-                    + "不占用端口。确认安装请回复：#mcdr install\n"
-                    + "（装好后需重启 MCDR 才会生效）");
+            reply.accept(Lang.t("mcdr.bridge.offline"));
             return true;
         }
         writeMcdrBridgeRequest(cmd, ctx.groupId);
@@ -1044,8 +1041,7 @@ public final class CommandSystem {
         java.nio.file.Path plugins = parent.resolve("plugins");
         java.nio.file.Path target = plugins.resolve("kele_mod_updater.mcdr");
         if (java.nio.file.Files.exists(target)) {
-            return "[MCDR] 插件已存在：" + target.toAbsolutePath()
-                    + "\n如果是旧版，请手动删除后重启 MCDR 再执行 #mcdr install。";
+            return Lang.t("mcdr.bridge.exists", target.toAbsolutePath());
         }
         String res = "/keleserverlink/internal/kele_mod_updater.mcdr";
         try (java.io.InputStream in = com.kele.serverlink.command.CommandSystem.class
@@ -1057,8 +1053,7 @@ public final class CommandSystem {
             java.nio.file.Files.copy(in, target,
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             LOGGER.info("[MCDR] 桥接插件已安装到 {}", target.toAbsolutePath());
-            return "[MCDR] 插件已安装到：\n" + target.toAbsolutePath()
-                    + "\n请在面板重启 MCDR，然后重新发 #mcdr 命令。";
+            return Lang.t("mcdr.bridge.installed", target.toAbsolutePath());
         } catch (Exception e) {
             LOGGER.warn("[MCDR] 自动安装插件失败：{}", e.toString());
             return "[MCDR] 自动安装失败（" + e.toString()
@@ -1952,7 +1947,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.2hotfix6";
+    public static final String VERSION = "1.0.3";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。

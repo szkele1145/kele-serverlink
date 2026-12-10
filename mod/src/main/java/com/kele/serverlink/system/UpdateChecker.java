@@ -36,7 +36,7 @@ public final class UpdateChecker {
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
-    public static final String CURRENT_VERSION = "1.0.2hotfix6";
+    public static final String CURRENT_VERSION = "1.0.3";
 
     private static final String REPO = "szkele1145/kele-serverlink";
     private static final String WEB_LATEST = "https://github.com/" + REPO + "/releases/latest";
