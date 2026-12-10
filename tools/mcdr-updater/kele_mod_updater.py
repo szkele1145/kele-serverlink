@@ -422,7 +422,21 @@ _MARKER = re.compile(r"\[KELE_MCDR\]\s*(.+)")
 # --------------------------------------------------------------------------- #
 _here = os.path.dirname(os.path.abspath(__file__))
 _mcdr_root = os.path.dirname(os.path.dirname(_here))
-BRIDGE = os.path.join(_mcdr_root, "config", "keleserverlink", "mcdr_bridge.json")
+# 桥接文件路径：在 on_load 里按 MCDR 的 working_directory 重算，
+# 使其指向 mod 自己的 config 目录（<MCDR根>/<wd>/config/keleserverlink/）。
+BRIDGE = os.path.join(_mcdr_root, "server", "config", "keleserverlink",
+                      "mcdr_bridge.json")
+
+
+def _calc_bridge_path(server):
+    """按 working_directory 算桥接文件（与 mod 侧 config 目录一致）。"""
+    global BRIDGE
+    try:
+        wd = server.get_mcdr_config().get("working_directory", "server")
+    except Exception:
+        wd = "server"
+    BRIDGE = os.path.join(_mcdr_root, wd, "config", "keleserverlink",
+                          "mcdr_bridge.json")
 POLL = 0.3
 VERSION = "1.0"
 
@@ -544,6 +558,8 @@ def on_info(server: PluginServerInterface, info):
 # MCDR 入口
 # --------------------------------------------------------------------------- #
 def on_load(server: PluginServerInterface, prev_module):
+    # 按实际 working_directory 算桥接文件路径（与 mod 的 config 目录一致）
+    _calc_bridge_path(server)
     # 启动文件桥接（#mcdr 无端口通道）
     try:
         _start_bridge(server)
