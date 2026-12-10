@@ -961,6 +961,8 @@
   "status.todo": "· Todo: {0} pending",
   "status.tps": "· Current TPS: {0} (avg {1} ms/tick)",
   "status.tps.none": "no data",
+  "update.bridge.off": "\n[MCDR update (plugin required)]\n1. Send #mcdr install in the group for auto-install (or put kele_mod_updater.mcdr into MCDR's plugins/);\n2. Restart MCDR to load the plugin;\n3. Run !!klsl check / !!klsl update in the MCDR console;\n4. Restart the server to apply.\n(Without MCDR: just put the new jar into mods/ and restart.)",
+  "update.bridge.ok": "\n[MCDR one-click] Bridge plugin online: send #mcdr !!klsl check to check, #mcdr !!klsl update to auto-install, then restart the server.",
   "wizard.ask.content": "Enter the **message text** ({online} / {max} placeholders):",
   "wizard.ask.datetime": "Enter the **execution time** (full date and time)\nFormat: YYYY-MM-DD HH:mm, e.g. 2027-01-01 20:00\nDate only means 00:00",
   "wizard.ask.interval": "Enter the **interval in seconds**, e.g. 1800 (30 min):",

@@ -961,6 +961,8 @@
   "status.todo": "· 待办：{0} 条未完成",
   "status.tps": "· 当前 TPS：{0}（平均 {1} ms/tick）",
   "status.tps.none": "无数据",
+  "update.bridge.off": "\n【MCDR 更新（需先装插件）】\n1. 群内发 #mcdr install 自动安装桥接插件（或把 kele_mod_updater.mcdr 放进 MCDR 的 plugins/）；\n2. 重启 MCDR 加载插件；\n3. 在 MCDR 控制台执行 !!klsl check 检查、!!klsl update 下载安装；\n4. 重启服务器生效。\n（无 MCDR 也可直接手动把新版 jar 放进 mods/ 后重启）",
+  "update.bridge.ok": "\n【MCDR 一键更新】桥接插件已就绪：发 #mcdr !!klsl check 检查，#mcdr !!klsl update 自动下载安装，完成后重启服务器生效。",
   "wizard.ask.content": "请输入**播报内容**（支持 {online} / {max} 占位符）：",
   "wizard.ask.datetime": "请输入**执行时刻**（完整年月日时分）\n格式：年-月-日 时:分，例如 2027-01-01 20:00\n只写年月日则默认 00:00",
   "wizard.ask.interval": "请输入**间隔秒数**，例如 1800（30 分钟）：",
