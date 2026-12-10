@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="keleserverlink"
+version="${file.jarVersion}"
+displayName="Kele's ServerLink"
+authors="szkele1145"
+description='''
+QQ ⇄ Minecraft 双向互通（onebot / QQ官方WS）。不占用端口。
+'''
+
+[[dependencies.keleserverlink]]
+modId="forge"
+mandatory=true
+versionRange="[47,)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.keleserverlink]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+ordering="NONE"
+side="SERVER"
