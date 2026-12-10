@@ -998,42 +998,6 @@ public final class CommandSystem {
             return true;
         }
         String cmd = args.trim();
-        String name = config.getString("mcdr.executor_name", "KeleBot");
-        // **单 mod 实现**：MCDR 的 GeneralReactor 会对「来源是服务器 stdout 且能
-        // 解析出 player」的每一行调用 execute_command —— 只要输出一行标准玩家
-        // 聊天格式，MCDR 就把它当作该玩家发的 MCDR 命令执行。
-        //
-        // 格式必须精确：[HH:mm:ss] [Server thread/INFO]: <名字> 命令
-        // （已验证：多一段 [KeleServerLink] 之类的日志前缀就解析失败）
-        // 所以这里用 System.out 裸输出，不能用 LOGGER（会加模块前缀）。
-        String time = java.time.LocalTime.now()
-                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
-        // **直写裸 stdout**：System.out 被 NeoForge 包进日志系统（会加
-        // [STDOUT/]: [类:方法:行号] 前缀），MCDR 解析不出命令。
-        // **必须带 <Name>**：MCDR 的 Info.get_command_source() 只有
-        // is_from_console（控制台输入）或 is_player（带 <Name> 的玩家聊天）
-        // 才返回 command source —— 不带 <Name> 的话 GeneralReactor 根本
-        // 不会执行命令（实测源码确认）。
-        // 解析验证：MCDR ForgeHandler 能正确解析本行 →
-        //   player=KeleBot, content=!!cmd, is_player=True
-        // **用真实在线玩家名**：MCDR 插件（如 QB）常检查「玩家是否真实
-        // 在线 / 是否有权限」，伪造的机器人名 KeleBot 不在在线列表 →
-        // 命令被忽略。用在线玩家名能让命令一定被 MCDR 接受。
-        String execName = name;
-        if (config.getBoolean("mcdr.use_online_player", true) && server != null) {
-            java.util.List<String> online =
-                    com.kele.serverlink.mc.ServerQuery.onlinePlayers(server);
-            if (!online.isEmpty()) {
-                execName = online.get(0);
-                LOGGER.info("[MCDR] 用在线玩家 {} 的名义执行（绕过插件在线检查）", execName);
-            }
-        }
-        // **完全照抄真实玩家聊天的日志格式**（真机对比确认）：
-        //   真实：[Server] [20:20:27] [Server thread/INFO] [minecraft/MinecraftServer]: <kele_jiabin> !!MCDR
-        //   之前：[Server] [19:58:17] [Server thread/INFO]: <KeleBot> !!MCDR reload all
-        // 差异就是少了 [minecraft/MinecraftServer] 这一段 —— forge_handler
-        // 实际运行认的是带这段的格式（真机：带这段的真实玩家命令有反应，
-        // 不带的那段没反应）。用在线玩家名进一步保证权限/在线检查通过。
         // **文件桥接**：不占用端口，通过 config/keleserverlink/mcdr_bridge.json
         // 与 MCDR 插件通信。插件用 execute_command（console 身份）执行，
         // 无人在线也能回档；结果写回文件，mod 轮询发群。
