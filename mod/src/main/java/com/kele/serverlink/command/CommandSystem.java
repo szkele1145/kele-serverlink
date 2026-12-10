@@ -1035,25 +1035,6 @@ public final class CommandSystem {
         // 无人在线也能回档；结果写回文件，mod 轮询发群。
         // 先检测握手（plugin_ready）—— 没装插件就发下载链接，不假装执行。
         if (!bridgeReady()) {
-            // **自动安装确认**：mod 内置了插件，可解压到 MCDR 的 plugins/
-            // （服务器目录的上一级）。需要用户二次确认才执行，避免误写文件。
-            // **二次确认**：第一次 install → 问 y；第二次 y → 真装
-            if (cmd.equalsIgnoreCase("y") || cmd.equals("确认")
-                    || cmd.equalsIgnoreCase("yes")) {
-                String pendingGroup = pendingInstall.get();
-                pendingInstall.set(null);
-                if (pendingGroup == null || !pendingGroup.equals(ctx.groupId)) {
-                    reply.accept(Lang.t("mcdr.install.no_pending"));
-                    return true;
-                }
-                reply.accept(installBridgePlugin());
-                return true;
-            }
-            if (cmd.equalsIgnoreCase("install") || cmd.equals("安装")) {
-                pendingInstall.set(ctx.groupId);
-                reply.accept(Lang.t("mcdr.install.confirm"));
-                return true;
-            }
             reply.accept(Lang.t("mcdr.bridge.offline"));
             return true;
         }

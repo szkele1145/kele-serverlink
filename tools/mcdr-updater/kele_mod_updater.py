@@ -337,6 +337,29 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
     return name
 
 
+def _self_update_plugin(server, release):
+    """下载 Release 里的 kele_mod_updater.mcdr 覆盖自身（需重启 MCDR 生效）。"""
+    assets = release.get("assets") or []
+    pa = next((a for a in assets if a.get("name") == "kele_mod_updater.mcdr"), None)
+    if not pa:
+        server.logger.info("[Updater] Release 无插件资产，跳过插件自更新")
+        return
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    plugins = os.path.join(root, "plugins")
+    target = os.path.join(plugins, "kele_mod_updater.mcdr")
+    # 下载到临时文件再替换
+    tmp = target + ".new"
+    req = urllib.request.Request(pa["browser_download_url"],
+                                 headers={"User-Agent": "kele-mod-updater"})
+    with urllib.request.urlopen(req, timeout=15) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    if os.path.getsize(tmp) < 1024:
+        os.remove(tmp)
+        return
+    os.replace(tmp, target)
+    server.logger.info("[Updater] 插件已更新，重启 MCDR 后生效")
+
+
 def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> None:
     """检查并（可选）安装更新。所有异常都在这里兜住，绝不影响开服。"""
     mods_dir = _mods_dir(server, cfg["mods_dir"])
@@ -402,6 +425,12 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> No
             return
         installed = install(server, cfg, asset, mods_dir)
         server.logger.info(f"[Updater] 安装完成: {installed}")
+        # **同时更新插件自身**：Release 里带 kele_mod_updater.mcdr，
+        # 每次发版插件也在变（桥接/回显修复），不能只更新 mod jar。
+        try:
+            _self_update_plugin(server, release)
+        except Exception as e:
+            server.logger.warning(f"[Updater] 插件自更新失败（不影响 mod）: {e}")
     except urllib.error.HTTPError as e:
         server.logger.warning(
             f"[Updater] 检查失败: HTTP {e.code}"
