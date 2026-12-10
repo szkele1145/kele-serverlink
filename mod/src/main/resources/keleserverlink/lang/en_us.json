@@ -44,6 +44,7 @@
   "help.klsl": "{0}klsl                     project info / repo / disclaimer",
   "help.lag": "{0}lag threshold <tps> <mspt>  set lag alert thresholds (admin)",
   "help.language": "{0}language <en_us|zh_cn>  switch the group language",
+  "help.update": "{0}checkupdate           check for mod updates",
   "help.mcdr": "{0}mcdr <command>           forward to MCDR (e.g. !!MCDR reload)",
   "help.installplugin": "{0}installplugin          install bundled bridge plugin into MCDR (admin)",
   "help.online": "{0}online / players         list online players",

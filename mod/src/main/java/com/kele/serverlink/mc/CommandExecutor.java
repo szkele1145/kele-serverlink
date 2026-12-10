@@ -52,7 +52,13 @@ public final class CommandExecutor {
 
     /** 命令首词是否命中黑名单。 */
     private static String blockedReason(String command) {
+        // **必须剥离前导 "/" 并归一化空白**：MC 的 performPrefixedCommand 会自动
+        // 去掉前导 /，若不在这里同步处理，#执行 /stop 就会绕过黑名单真的停服。
         String head = command.trim().toLowerCase();
+        while (head.startsWith("/")) {
+            head = head.substring(1).trim();
+        }
+        head = head.replaceAll("\\s+", " ");
         for (String blocked : BLOCKED_COMMANDS) {
             if (head.equals(blocked) || head.startsWith(blocked + " ")) {
                 return blocked;

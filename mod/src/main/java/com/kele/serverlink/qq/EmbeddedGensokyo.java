@@ -133,7 +133,9 @@ public final class EmbeddedGensokyo implements OneBotTransport {
                     LOGGER.info("[内置转接器] 第 {} 个地址才成功（共 {} 个）",
                             i + 1, candidates.size());
                 }
-                return resp;
+                // 必须包成 OneBot 风格：外层 OneBotGateway.checkResponse 按
+                // status/retcode 判成功，官方原始响应没有这俩字段会被误判失败。
+                return ok(resp);
             } catch (Exception e) {
                 last = e;
                 LOGGER.warn("[内置转接器] 第 {}/{} 个地址上传失败: {}",
@@ -297,13 +299,19 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             return null;
         }
         String content = extractContent(payload);
-        if (content == null || content.isEmpty()) {
-            return null;
+        if (content == null) {
+            content = "";
         }
+        // 纯附件消息（私聊只发一张图片）content 为空、图片在 attachments。
+        // 不能在这里就判空丢弃 —— 否则 embedded 模式纯图片消息全丢。
+        boolean hasAttachment = attachmentsToSegments(payload) != null;
         // 官方表情包的 XML 标签（<faceType=6,faceId=...,ext=...>）不能原样
         // 进游戏 —— 会变成一大串乱码（用户实测）。替换成 [表情包]。
         content = com.kele.serverlink.KeleServerLinkMod.stripOfficialTags(content);
-        if (content == null || content.isEmpty()) {
+        if (content == null) {
+            content = "";
+        }
+        if (content.isEmpty() && !hasAttachment) {
             return null;
         }
         // 官方把「@机器人」渲染成 @<openid>（32 位十六进制）放在消息开头 ——

@@ -183,6 +183,12 @@ public final class MiniYaml {
             } else if (rest.contains(":") && !isFlowMap(rest)) {
                 // "- key: value" —— 列表项本身是一个映射
                 int colon = indexOfKeyColon(rest);
+                if (colon < 0) {
+                    // 含冒号但不是 key:value（如 "- http://x"、"- \"a:b\""），
+                    // 不能 substring(0,-1) 崩溃，按普通标量列表项处理。
+                    list.add(parseScalar(rest));
+                    continue;
+                }
                 Map<String, Object> item = new LinkedHashMap<>();
                 String key = rest.substring(0, colon).strip();
                 String value = rest.substring(colon + 1).strip();

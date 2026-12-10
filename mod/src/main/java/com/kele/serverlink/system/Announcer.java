@@ -232,8 +232,11 @@ public final class Announcer {
                     item.timeFrom = parseTime(m.get("time_from"));
                     item.timeTo = parseTime(m.get("time_to"));
                     item.at = parseDateTime(m.get("at"));
-                    // 一性性的首次计时用不到，置 0 表示「还没发」
+                    // 一次性 / 时间窗口条目：首次计时置 0，由 tick 按条件判断。
+                    // 否则 nextDueAt=now+interval 会落在窗口外，当天一次都不发。
                     if (item.at != null) {
+                        item.nextDueAt = 0L;
+                    } else if (item.timeFrom != null) {
                         item.nextDueAt = 0L;
                     }
                     items.add(item);

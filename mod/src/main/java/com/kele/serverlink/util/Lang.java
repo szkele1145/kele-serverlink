@@ -67,6 +67,11 @@ public final class Lang {
         CONTEXT.remove();
     }
 
+    /** 读取当前线程的原始语言上下文（未设置返回 null，不含全局兜底）。 */
+    public static String peekContextLanguage() {
+        return CONTEXT.get();
+    }
+
     private Lang() {
     }
 
@@ -215,7 +220,11 @@ public final class Lang {
             // 语言包里的占位符是 {0} / {1}（MessageFormat 语法），
             // String.format 只认 %s —— 实测 String.format("x: {0}", "y")
             // 原样返回 "x: {0}"，占位符永远不替换。
-            return java.text.MessageFormat.format(v, args);
+            // 单引号在 MessageFormat 里是转义符：文案 "kele's ServerLink v{0}"
+            // 的未配对 ' 会把 {0} 一起 quote 掉（显示成 keles ... v{0}）。
+            // 这里把单引号 doubled 转义，保证占位符正常替换、撇号正常显示。
+            String safe = v.replace("'", "''");
+            return java.text.MessageFormat.format(safe, args);
         } catch (Exception e) {
             // 参数个数不匹配等 → 原样返回，避免抛异常打断命令
             LOGGER.warn("[语言] 格式化失败 key={} err={}", key, e.toString());
