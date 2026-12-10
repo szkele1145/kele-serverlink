@@ -269,6 +269,20 @@ public final class UpdateChecker {
         } catch (Exception ignored) {
             // 继续兜底
         }
+        // **兜底 2：java.class.path**（某些面板启动器把 mod jar 放进 classpath）
+        try {
+            String cp = System.getProperty("java.class.path", "");
+            for (String entry : cp.split(java.io.File.pathSeparator)) {
+                String low = entry.toLowerCase();
+                if (low.contains("keleserverlink") && low.endsWith(".jar")) {
+                    java.nio.file.Path cpj = java.nio.file.Paths.get(entry);
+                    if (java.nio.file.Files.isRegularFile(cpj)) {
+                        return cpj;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
         // **兜底：扫描 mods/ 目录**（路径优先当前工作目录，再往上找）
         try {
             java.util.List<java.nio.file.Path> roots = new java.util.ArrayList<>();

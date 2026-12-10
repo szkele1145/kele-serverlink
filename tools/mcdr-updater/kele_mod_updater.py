@@ -294,8 +294,18 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
     target = os.path.join(mods_dir, name)
 
     existing = installed_jars(mods_dir, cfg["asset_pattern"])
-    if any(os.path.basename(p) == name for p in existing):
-        return name  # 已是同版本
+    same_name = next((p for p in existing if os.path.basename(p) == name), None)
+    if same_name:
+        # **同名 ≠ 同内容**：覆盖发布时版本号不变（如 v1.0.3），
+        # 文件名永远一样。必须按 MD5 判断内容是否真的相同，否则
+        # 修复版永远不会被下载安装（真机：本地 09:57 构建，远端 10:45 更新，
+        # 插件却一直说"已是同版本"）。
+        local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
+        remote_md5 = remote_info(
+            asset.get("browser_download_url", ""), cfg["timeout_seconds"])[2]
+        if local_md5 and remote_md5 and local_md5 == remote_md5:
+            return name  # 内容真的一样，跳过
+        server.logger.info(f"[Updater] 同名但内容不同，重新安装 {name}")
 
     os.makedirs(mods_dir, exist_ok=True)
 
