@@ -937,6 +937,8 @@
   "mcdr.bridge.exists": "[MCDR] 插件已存在：{0}\n如果它是旧版（不带桥接），请手动删除该文件后重启 MCDR，再发 #mcdr install 重新安装。",
   "mcdr.bridge.installed": "[MCDR] ✅ 插件已安装到：\n{0}\n\n【下一步】重启 MCDR：\n1. 在面板点「重启实例」（会同时重启 MCDR 和服务器），\n   或在 MCDR 控制台输入 !!MCDR restart；\n2. 等服务器重新开好后，发 #mcdr !!qb list 验证；\n3. 看到 [MCDR] 开头的回复就成功了，之后无人在线也能回档。\n注意：必须重启 MCDR（不是只重启服务器），插件才会加载。",
   "mcdr.bridge.offline": "[MCDR] 桥接插件未连通，命令无法执行。\n我需要把内置插件装进 MCDR 的 plugins/ 目录（服务器目录的上一级）才能工作。\n不占用端口、不改你的配置。\n确认安装请回复：#mcdr install\n装好后需要重启 MCDR（见下一步提示）。",
+  "mcdr.install.confirm": "[MCDR] 将把内置插件安装到 MCDR 的 plugins/（服务器目录上一级）。\\n确认请回复：#mcdr y\\n取消请忽略，或发其它命令。",
+  "mcdr.install.no_pending": "[MCDR] 没有待确认的安装请求。请先发 #mcdr install。",
   "mcdr.usage": "用法：#mcdr <命令>\n示例：#mcdr !!MCDR reload\n      #mcdr !!qb make 备份\n（以在线玩家名义执行，无需给机器人授权）",
   "status.banwords": "· 违禁词：{0} 个",
   "status.bound": "· 绑定玩家数：{0}",
