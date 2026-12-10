@@ -305,11 +305,14 @@ public final class CommandSystem {
         // **语言上下文**：命令在 QQ 事件线程里执行（不是消息处理线程），
         // ThreadLocal 不会自动带过来 —— 这里显式设一次，保证命令产生的
         // 所有文案都跟随该群的语言（实测：#状态 还是中文）。
+        // 保存外层可能已设的群语言：命令结束后要**恢复**而非清空，否则外层
+        // （handleQQMessage）后续文案会回退到全局语言（真机自查抓到）。
+        String prevLang = com.kele.serverlink.util.Lang.peekContextLanguage();
         com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.groupId));
         try {
             return executeInner(command, ctx, reply);
         } finally {
-            com.kele.serverlink.util.Lang.clearContextLanguage();
+            com.kele.serverlink.util.Lang.setContextLanguage(prevLang);
         }
     }
 
@@ -336,7 +339,17 @@ public final class CommandSystem {
                 return true;
             }
             String a = args == null ? "" : args.trim();
-            if (a.isEmpty() || a.equals("列表") || a.equals("查看")) {
+            // 开关：#告警 开启/关闭（SWITCHABLE 里登记了告警 → lag_alert.enable）
+            // 原本这个分支无条件 return，导致开关永远到不了 handleSystemSwitch。
+            if (a.equals("开启") || a.equals("关闭") || a.equals("on") || a.equals("off")
+                    || a.equals("enable") || a.equals("disable")) {
+                String sw = handleSystemSwitch(sub, args, ctx);
+                if (sw != null) {
+                    reply.accept(sw);
+                }
+                return true;
+            }
+            if (a.isEmpty() || a.equals("列表") || a.equals("查看") || a.equals("list")) {
                 double curTps = config.getDouble("system.lag_alert.tps_threshold", 17.0);
                 double curMs = config.getDouble("system.lag_alert.tick_ms_threshold", 100.0);
                 boolean on = config.getBoolean("system.lag_alert.enable", true);
@@ -400,7 +413,7 @@ public final class CommandSystem {
                     reply.accept(Lang.t("k.e79f926b68"));
                     return true;
                 }
-                String num = arg.replaceAll("\\\\D+", "");
+                String num = arg.replaceAll("\\D+", "");
                 if (num.isEmpty()) {
                     reply.accept(Lang.t("k.e4cc6c7b85"));
                     return true;
@@ -546,7 +559,9 @@ public final class CommandSystem {
                 // 只在「发现更新」时追加引导；「已是最新」不打扰
                 boolean isLatest = msg.startsWith(Lang.t("k.ed01ab702d"))
                         || msg.startsWith(Lang.t("k.d5880941dc"))
-                        || msg.startsWith(Lang.t("k.715933b905"));
+                        || msg.startsWith(Lang.t("k.715933b905"))
+                        || msg.startsWith(Lang.t("k.634537f25c"))  // 版本号回退路径的"已是最新"
+                        || msg.startsWith(Lang.t("k.2a7b86ee7c")); // "当前版本 v…"（本地更新）
                 if (!isLatest) {
                     msg += bridgeReady()
                             ? Lang.t("update.bridge.ok")
@@ -1230,16 +1245,14 @@ public final class CommandSystem {
             if (arr.size() == 0) {
                 return;
             }
-            // **等攒齐再发**：插件执行多行命令（!!qb list）时逐行写入，若每行
-            // 立刻单独发 QQ，会乱序 + 刷屏。这里检测该 token 是否还在写入
-            // （write_marker 时间戳）， unsettled 就等下一轮，攒齐后一次性发。
-            long now = System.currentTimeMillis();
+            // **按 group 聚合后整批发一条**：插件侧已把一次命令的多行输出
+            // 合并成一条 reply（带 group），这里按群聚合直接发，保持顺序、不刷屏。
+            // 不再搞「等攒齐」的 unsettled 等待 —— 那会让一条空 group 的回复
+            // 阻塞整个队列（真机自查抓到）。
             java.util.List<com.google.gson.JsonElement> handled =
                     new java.util.ArrayList<>();
-            // 按 group 聚合：一个群的一次命令输出合并成一条消息，保持写入顺序。
             java.util.LinkedHashMap<String, java.util.List<String>> byGroup =
                     new java.util.LinkedHashMap<>();
-            boolean unsettled = false;
             for (var el : arr) {
                 if (!el.isJsonObject()) {
                     handled.add(el);
@@ -1248,9 +1261,13 @@ public final class CommandSystem {
                 com.google.gson.JsonObject item = el.getAsJsonObject();
                 String group = item.has("group") ? item.get("group").getAsString() : "";
                 String text = item.has("text") ? item.get("text").getAsString() : "";
-                // 空 group（插件还没回填）→ 等下一轮，不标记处理
+                // 空 group 无法投递：用当前捕获群兜底；仍为空则丢弃这一条，
+                // 但不能因为它阻塞其它群的回复。
                 if (group == null || group.isEmpty()) {
-                    unsettled = true;
+                    group = consoleCaptureGroup;
+                }
+                if (group == null || group.isEmpty()) {
+                    handled.add(el);   // 丢弃，标记已处理，不阻塞其他
                     continue;
                 }
                 if (text.isEmpty()) {
@@ -1258,17 +1275,8 @@ public final class CommandSystem {
                     continue;
                 }
                 text = text.replaceAll("§.", "");
-                // 该命令刚写了行（1.5 秒内）→ 可能还有后续行，等下一轮攒齐
-                long wt = item.has("wt") ? item.get("wt").getAsLong() : 0L;
-                if (wt > 0 && now - wt < 1500L) {
-                    unsettled = true;
-                }
                 byGroup.computeIfAbsent(group, k -> new java.util.ArrayList<>()).add(text);
                 handled.add(el);
-            }
-            if (unsettled) {
-                // 暂不发送，但也不移除任何行（等下一轮一起发）
-                return;
             }
             if (!byGroup.isEmpty()) {
                 for (var entry : byGroup.entrySet()) {
@@ -2099,6 +2107,7 @@ public final class CommandSystem {
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.startup", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.broadcast", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.language", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.update", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.lag", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.switch", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.reload", p)).append('\n');

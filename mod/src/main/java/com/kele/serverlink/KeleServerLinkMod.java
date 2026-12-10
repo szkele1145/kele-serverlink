@@ -640,6 +640,17 @@ public class KeleServerLinkMod {
                 LOGGER.info("[Kele] 连接模式与参数均未变（{}），复用现有连接器", mode);
             }
         }
+        // **切到 ws 但凭证缺失时不要停旧连接器**：否则 startWsMode 因无凭证
+        // 直接 return，gateway 还指向已被 stop 的旧连接器，收发全断且无法自恢复。
+        // 保持旧模式继续跑，管理员修好凭证再 reload。
+        boolean wsMissingCred = "ws".equals(mode)
+                && (config.getString("connector.QQ.connection.official.appid", "").isEmpty()
+                || config.getString("connector.QQ.connection.official.secret", "").isEmpty());
+        if (modeChanged && wsMissingCred) {
+            LOGGER.error("[Kele] 已选择 ws 模式但未配置 official.appid / secret，"
+                    + "保持现有连接器继续运行；请补全凭证后重载。");
+            modeChanged = false;   // 不切换：保留旧连接器与旧 mode 显示
+        }
         if (modeChanged) {
             stopConnector();
             if ("ws".equals(mode)) {
@@ -1415,12 +1426,15 @@ public class KeleServerLinkMod {
         java.util.concurrent.ScheduledExecutorService hintSched = voteScheduler;
         if (hintSched != null) {
             try {
+                // 异步线程不继承 QQ 事件线程的 ThreadLocal 语言 —— 提前按该群
+                // 语言算好提示文本，否则延迟提示回退成全局中文（真机自查抓到）。
+                final String hintText = Lang.tl(commandSystem.langOf(groupId), "k.b18ee93cd7");
                 hintSched.schedule(() -> {
                     // 只有「命令还没结束」才提示：未知命令是同步回复的，
                     // 之前只判断 replied，导致先回「未知命令」再补一条
                     // 「正在查询」（真机看到的怪现象）。
                     if (!replied.get() && !finished.get()) {
-                        asyncReply(isGroup, groupId, userId, Lang.t("k.b18ee93cd7"));
+                        asyncReply(isGroup, groupId, userId, hintText);
                     }
                 }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
@@ -1807,10 +1821,12 @@ public class KeleServerLinkMod {
             java.util.concurrent.ScheduledExecutorService sched = voteScheduler;
             if (sched != null) {
                 try {
+                    // 消息文本在主线程按当前全局语言算好，避免异步线程拿到中文硬编码
+                    final String leftMsg = "[" + name + Lang.t("k.7a4c34368a");
                     sched.schedule(() -> {
                         if (leaveAt.remove(name) != null) {
                             for (String g : noticeGroupIds()) {
-                                sendToGroup(g, "[" + name + " \u79bb\u5f00\u6e38\u620f]");
+                                sendToGroup(g, leftMsg);
                             }
                         }
                     }, leaveCooldownMs, java.util.concurrent.TimeUnit.MILLISECONDS);

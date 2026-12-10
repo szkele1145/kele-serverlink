@@ -635,6 +635,10 @@ def worker(server):
                     if len(seen) > 200:
                         seen = set(list(seen)[-100:])
                     data["request"] = None
+                    # **立即写回清空 request**：不写回的话，异常路径/回传 reply 的
+                    # _read() 会从磁盘读回旧 request，MCDR 重启后 seen 清空 →
+                    # 重复执行这条命令（如反复 !!klsl update）。
+                    _write(data)
                     src = BridgeSource(server, token)
                     # 开 on_info 捕获窗（QB say 输出走 stdout）
                     _capture.update(active=True, token=token, group=group,
@@ -653,14 +657,14 @@ def worker(server):
                     # 捕获窗内攒的所有行，按到达顺序一次性写入一条 reply：
                     # mod 侧聚合后整批发一条 QQ 消息 → 顺序稳定、不刷屏。
                     lines = list(_capture.get("lines") or [])
-                    # src.reply 的行 BridgeSource 也攒进来了，避免重复：
-                    # src.lines 与捕获窗内容去重保序
-                    seen_lines = set()
+                    # src.reply 与 stdout 可能双路捕获同一行（相邻出现），只去掉
+                    # **连续重复**；不能按全局文本去重 —— 会吞掉命令输出里
+                    # 合法的重复行（相同分隔线、相同提示等）。
                     ordered = []
                     for ln in lines:
-                        if ln not in seen_lines:
-                            seen_lines.add(ln)
-                            ordered.append(ln)
+                        if ordered and ordered[-1] == ln:
+                            continue
+                        ordered.append(ln)
                     # 补充：命令抛异常路径已单独写了一条，这里不重复
                     if ordered:
                         merged = "\n".join(ordered)

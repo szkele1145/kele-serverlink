@@ -77,16 +77,19 @@ public final class ConsoleTee {
     }
 
     private static final class TeeStream extends java.io.OutputStream {
-        private final StringBuilder buf = new StringBuilder(256);
+        // **按字节收集，整行一次性 UTF-8 解码**：外层 PrintStream 已用 UTF-8
+        // 把 String 编码成字节，若这里逐字节 (char)(b&0xFF) 会把中文的 3~4 个
+        // 字节拆成多个 Latin-1 字符 → 控制台和回显全乱码（真机抓到）。
+        private final java.io.ByteArrayOutputStream buf =
+                new java.io.ByteArrayOutputStream(256);
 
         @Override
         public void write(int b) {
-            char c = (char) (b & 0xFF);
-            if (c == '\n') {
+            if (b == '\n') {
                 flushLine();
-            } else if (c != '\r') {
-                buf.append(c);
-                if (buf.length() > 8000) {
+            } else if (b != '\r') {
+                buf.write(b);
+                if (buf.size() > 8000) {
                     // 超长行保护：直接截断输出
                     flushLine();
                 }
@@ -95,6 +98,7 @@ public final class ConsoleTee {
 
         @Override
         public void write(byte[] b, int off, int len) {
+            // 逐字节委托 write(int)，由它按字节收集并识别 '\n' 换行。
             for (int i = 0; i < len; i++) {
                 write(b[off + i]);
             }
@@ -106,11 +110,12 @@ public final class ConsoleTee {
         }
 
         private void flushLine() {
-            if (buf.length() == 0) {
+            if (buf.size() == 0) {
                 return;
             }
-            String line = buf.toString();
-            buf.setLength(0);
+            byte[] bytes = buf.toByteArray();
+            buf.reset();
+            String line = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
             Consumer<String> l = listener;
             if (l != null) {
                 try {
@@ -119,8 +124,11 @@ public final class ConsoleTee {
                     // 监听器异常不影响控制台本身
                 }
             }
+            // 原样回写字节（不再用 println(String) 二次编码，避免换行重复）
             if (original != null) {
-                original.println(line);
+                original.write(bytes, 0, bytes.length);
+                original.write('\n');
+                original.flush();
             }
         }
     }
