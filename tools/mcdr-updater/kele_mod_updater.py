@@ -589,7 +589,10 @@ class BridgeSource(PluginCommandSource):
 def _append_partial(server, token, text):
     data = _read()
     replies = data.get("replies") or []
-    replies.append({"group": "", "token": token, "text": text, "partial": True})
+    # **写入时就带 group**：以前写空 group、等 worker 睡 1.2 秒再回填，
+    # mod 每秒轮询会把空 group 的行当无效消息丢掉（只剩最后回填的那行）。
+    grp = _capture.get("group", "") if _capture.get("token") == token else ""
+    replies.append({"group": grp, "token": token, "text": text, "partial": True})
     data["replies"] = replies
     _write(data)
 
@@ -707,6 +710,8 @@ def on_info(server: PluginServerInterface, info):
                 text = _log_prefix.sub("", text).strip()
             # 还残留「[时间] [线程/级别] [模块]:」形式的组合前缀（连同冒号）
             text = re.sub(r"^\[[^\]]+\]\s*\[[^\]]+\]\s*(?:\[[^\]]+\]\s*)?:\s*", "", text).strip()
+            # 剥掉尾部模块名前缀，如 [qb]: / [minecraft/MinecraftServer]: 等
+            text = re.sub(r"^\[[A-Za-z0-9_./-]+\]:\s*", "", text).strip()
             text = re.sub(r"^:\s*", "", text).strip()
             if text:
                 token = _capture.get("token")
