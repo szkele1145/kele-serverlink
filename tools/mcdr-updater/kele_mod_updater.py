@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import urllib.error
 import urllib.request
 
@@ -404,6 +405,103 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> No
 # --------------------------------------------------------------------------- #
 _MARKER = re.compile(r"\[KELE_MCDR\]\s*(.+)")
 
+
+# --------------------------------------------------------------------------- #
+# kele's ServerLink 文件桥接（无端口，console 身份执行命令）
+# --------------------------------------------------------------------------- #
+_here = os.path.dirname(os.path.abspath(__file__))
+_mcdr_root = os.path.dirname(os.path.dirname(_here))
+BRIDGE = os.path.join(_mcdr_root, "config", "keleserverlink", "mcdr_bridge.json")
+POLL = 0.3
+VERSION = "1.0"
+
+_hit_files = {}  # token -> list of reply lines (suppressed from console)
+
+
+class BridgeSource(PluginCommandSource):
+    """继承官方 PluginCommandSource（高权限），覆盖 reply 捕获输出。"""
+
+    def __init__(self, server, token):
+        super().__init__(server)
+        self.lines = []
+        self.__token = token
+
+    def reply(self, message, **kwargs):
+        text = re.sub(r"§.", "", str(message))
+        self.lines.append(text)
+        # 不重复打到控制台（避免刷屏），只写回文件给 mod
+        _hit_files.setdefault(self.__token, []).append(text)
+
+
+def _read():
+    try:
+        if os.path.exists(BRIDGE):
+            with open(BRIDGE, encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {}
+
+
+def _write(data):
+    try:
+        os.makedirs(os.path.dirname(BRIDGE), exist_ok=True)
+        tmp = BRIDGE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, BRIDGE)
+    except Exception:
+        pass
+
+
+def worker(server):
+    seen = set()
+    while True:
+        try:
+            data = _read()
+            req = data.get("request")
+            if req and isinstance(req, dict):
+                cmd, token, group = req.get("cmd"), req.get("token"), req.get("group")
+                if cmd and token and token not in seen:
+                    seen.add(token)
+                    if len(seen) > 200:
+                        seen = set(list(seen)[-100:])
+                    data["request"] = None
+                    src = BridgeSource(server, token)
+                    try:
+                        server._mcdr_server.command_manager.execute_command(cmd, src)
+                        result = "\n".join(src.lines) if src.lines else "（命令已执行，无输出）"
+                    except Exception as e:
+                        result = "执行失败: " + str(e)
+                    replies = data.get("replies") or []
+                    replies.append({"group": group, "token": token, "text": result})
+                    data["replies"] = replies
+                    _write(data)
+        except Exception:
+            pass
+        time.sleep(POLL)
+
+
+
+_KBridgeThread = None
+
+
+def _start_bridge(server):
+    """启动桥接线程并写握手。"""
+    global _KBridgeThread
+    # 握手：写 plugin_ready
+    data = _read()
+    data["plugin_ready"] = True
+    data["plugin_version"] = VERSION
+    data["bridge_from"] = "kele_mod_updater"
+    _write(data)
+    if _KBridgeThread is None:
+        _KBridgeThread = threading.Thread(
+            target=worker, args=(server,), daemon=True, name="KeleBridge")
+        _KBridgeThread.start()
+        server.logger.info("[KeleBridge] 文件桥接已加载（由 updater 插件提供，无端口）")
+
+
 def on_info(server: PluginServerInterface, info):
     """监听服务器输出里的 [KELE_MCDR] 标记，把内容交给 MCDR 执行。
 
@@ -435,6 +533,11 @@ def on_info(server: PluginServerInterface, info):
 # MCDR 入口
 # --------------------------------------------------------------------------- #
 def on_load(server: PluginServerInterface, prev_module):
+    # 启动文件桥接（#mcdr 无端口通道）
+    try:
+        _start_bridge(server)
+    except Exception as e:
+        server.logger.warning(f"[KeleBridge] 桥接启动失败: {e}")
     cfg = load_config(server)
     server.logger.info(f"[Updater] 已加载，仓库={cfg['repo']}，自动更新={cfg['auto_update_on_start']}")
 

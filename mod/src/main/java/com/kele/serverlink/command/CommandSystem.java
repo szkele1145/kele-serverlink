@@ -937,10 +937,6 @@ public final class CommandSystem {
         // 所以这里用 System.out 裸输出，不能用 LOGGER（会加模块前缀）。
         String time = java.time.LocalTime.now()
                 .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
-        // **结果回传（控制台捕获）**：mod 重定向了 System.out，MCDR 及
-        // 所有插件的输出都会流经 ConsoleTee。命令发出后开 10 秒捕获窗，
-        // 期间的控制台输出发回发起群 —— 通用方案，任何插件无需适配。
-        startMcdrCapture(ctx.groupId);
         // **直写裸 stdout**：System.out 被 NeoForge 包进日志系统（会加
         // [STDOUT/]: [类:方法:行号] 前缀），MCDR 解析不出命令。
         // **必须带 <Name>**：MCDR 的 Info.get_command_source() 只有
@@ -967,41 +963,25 @@ public final class CommandSystem {
         // 差异就是少了 [minecraft/MinecraftServer] 这一段 —— forge_handler
         // 实际运行认的是带这段的格式（真机：带这段的真实玩家命令有反应，
         // 不带的那段没反应）。用在线玩家名进一步保证权限/在线检查通过。
-        // **没有在线玩家时**（用户人在外地、服务器空着）：execName 还是
-        // executor_name（如 KeleBot），MCDR 认为他离线 → QB 这类插件检查
-        // 「玩家是否在线」会拒绝回档命令。先伪造一条玩家加入日志让 MCDR
-        // 把他加进在线列表，命令执行完再伪造离开行清理。
-        // （已用真 MCDR 2.16 ForgeHandler 验证 join 行能解析出 player）
-        final String fName = execName;
-        final String fCmd = cmd;
-        final String fTime = time;
-        boolean needFakeJoin = server != null && com.kele.serverlink.mc.ServerQuery
-                .onlinePlayers(server).isEmpty();
-        final boolean fNeedJoin = needFakeJoin;
-        // 异步串行输出，避免阻塞 QQ 事件线程：join → (150ms) → cmd → (2s) → leave
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
-            try {
-                if (fNeedJoin) {
-                    com.kele.serverlink.mc.ConsoleTee.rawOut().println(
-                            "[" + fTime + "] [Server thread/INFO] [minecraft/MinecraftServer]: "
-                                    + fName + "[/127.0.0.1:25565] logged in with entity id 9999 at (0.0, 64.0, 0.0)");
-                    Thread.sleep(150);
-                }
-                com.kele.serverlink.mc.ConsoleTee.rawOut().println(
-                        "[" + fTime + "] [Server thread/INFO] [minecraft/MinecraftServer]: <"
-                                + fName + "> " + fCmd);
-                if (fNeedJoin) {
-                    Thread.sleep(2000);
-                    String t2 = java.time.LocalTime.now()
-                            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
-                    com.kele.serverlink.mc.ConsoleTee.rawOut().println(
-                            "[" + t2 + "] [Server thread/INFO] [minecraft/MinecraftServer]: "
-                                    + fName + " left the game");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
+        // **文件桥接**：不占用端口，通过 config/keleserverlink/mcdr_bridge.json
+        // 与 MCDR 插件通信。插件用 execute_command（console 身份）执行，
+        // 无人在线也能回档；结果写回文件，mod 轮询发群。
+        // 先检测握手（plugin_ready）—— 没装插件就发下载链接，不假装执行。
+        if (!bridgeReady()) {
+            // **自动安装确认**：mod 内置了插件，可解压到 MCDR 的 plugins/
+            // （服务器目录的上一级）。需要用户二次确认才执行，避免误写文件。
+            if (cmd.equalsIgnoreCase("install") || cmd.equalsIgnoreCase("y")
+                    || cmd.equals("安装") || cmd.equals("确认")) {
+                reply.accept(installBridgePlugin());
+                return true;
             }
-        });
+            reply.accept("[MCDR] 桥接插件未连通，当前命令无法执行。\n"
+                    + "我可以自动把内置插件装进 MCDR 的 plugins/ 目录（服务器目录的上一级），\n"
+                    + "不占用端口。确认安装请回复：#mcdr install\n"
+                    + "（装好后需重启 MCDR 才会生效）");
+            return true;
+        }
+        writeMcdrBridgeRequest(cmd, ctx.groupId);
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
@@ -1009,104 +989,145 @@ public final class CommandSystem {
     /** MCDR 转发标记（与 kelе_mod_updater 插件里的正则保持一致）。 */
     public static final String MCDR_MARKER = "[KELE_MCDR]";
 
-    /**
-     * MCDR 输出捕获状态。
-     *
-     * <p><b>通用方案（用户指出的正确思路）</b>：mod 自己重定向 System.out
-     * （见 {@link com.kele.serverlink.mc.ConsoleTee}），MCDR 及任何插件的
-     * 控制台输出都会流经这里 —— 捕获命令执行后的输出发回群，
-     * <b>不需要每个插件单独适配</b>。
-     */
-    private volatile String mcdrCaptureGroup;
-    private volatile long mcdrCaptureUntil;
-    private final StringBuilder mcdrCaptureBuf = new StringBuilder();
-    private volatile java.util.function.Consumer<String> mcdrCaptureSink;
+    /** MCDR 桥接文件（mod ↔ 桥接插件，无端口）。 */
+    private java.nio.file.Path mcdrBridgeFile;
 
-    /** 设置输出捕获（由主类在启动时接 ConsoleTee）。 */
-    public void setConsoleSink(java.util.function.Consumer<String> sink) {
-        this.mcdrCaptureSink = sink;
+    /** 设置 MCDR 桥接文件路径（启动时调用）。 */
+    public void setMcdrBridgeFile(java.nio.file.Path file) {
+        this.mcdrBridgeFile = file;
     }
 
-    /** 当前是否有正在进行的 MCDR 输出捕获。 */
-    public boolean isCapturing() {
-        return mcdrCaptureSink != null && mcdrCaptureGroup != null;
-    }
-
-    /** 开始捕获控制台输出（10 秒窗口），期间输出发到该群。 */
-    private void startMcdrCapture(String groupId) {
-        synchronized (mcdrCaptureBuf) {
-            mcdrCaptureBuf.setLength(0);
+    /** 读桥接文件（不存在返回空对象）。 */
+    private com.google.gson.JsonObject readBridge() {
+        java.nio.file.Path f = mcdrBridgeFile;
+        if (f == null || !java.nio.file.Files.exists(f)) {
+            return new com.google.gson.JsonObject();
         }
-        mcdrCaptureGroup = groupId;
-        mcdrCaptureUntil = System.currentTimeMillis() + 10_000L;
-    }
-
-    /** 由 ConsoleTee 回调：一行控制台输出。 */
-    public void onConsoleLine(String line) {
-        java.util.function.Consumer<String> sink = mcdrCaptureSink;
-        if (sink == null) {
-            return;
-        }
-        String g = mcdrCaptureGroup;
-        if (g == null) {
-            return;
-        }
-        // 捕获窗过期 → 结束，把攒到的输出发出去
-        if (System.currentTimeMillis() > mcdrCaptureUntil) {
-            mcdrCaptureGroup = null;
-            flushCapture(g);
-            return;
-        }
-        // 过滤噪音：自己伪造的玩家聊天行、心跳、以及常见日志前缀
-        if (line.contains("<" + config.getString("mcdr.executor_name", "KeleBot") + ">")
-                || line.contains("心跳") || line.contains("收到帧")) {
-            return;
-        }
-        synchronized (mcdrCaptureBuf) {
-            if (mcdrCaptureBuf.length() < 3500) {
-                mcdrCaptureBuf.append(line).append('\n');
-            }
-        }
-    }
-
-    /** 把捕获到的输出发到群（异步）。 */
-    private void flushCapture(String groupId) {
-        String text;
-        synchronized (mcdrCaptureBuf) {
-            if (mcdrCaptureBuf.length() == 0) {
-                return;
-            }
-            text = mcdrCaptureBuf.toString();
-            mcdrCaptureBuf.setLength(0);
-        }
-        // 去掉 § 颜色码与时间戳前缀，压缩空白行
-        text = text.replaceAll("§.", "")
-                .replaceAll("\\[\\d{2}:\\d{2}:\\d{2}\\] ", "")
-                .replaceAll("\\n{2,}", "\n").trim();
-        if (text.isEmpty() || groupId == null) {
-            return;
-        }
-        String out = text;
-        // gateway 内部有发送队列（OneBot sendLock / 官方节流），直接调用即可
         try {
-            if (gateway != null && gateway.isConnected()) {
-                gateway.sendGroupMessage(groupId,
-                        java.util.List.of(com.kele.serverlink.onebot.Segment.text(
-                                "[MCDR]\n" + out)));
-            }
+            String text = java.nio.file.Files.readString(f, java.nio.charset.StandardCharsets.UTF_8);
+            return com.google.gson.JsonParser.parseString(text).getAsJsonObject();
         } catch (Exception e) {
-            LOGGER.warn("[MCDR] 回传到群 {} 失败：{}", groupId, e.toString());
+            return new com.google.gson.JsonObject();
+        }
+    }
+
+    /** 检测桥接插件是否连通（握手）。 */
+    private boolean bridgeReady() {
+        com.google.gson.JsonObject data = readBridge();
+        return data.has("plugin_ready") && data.get("plugin_ready").isJsonPrimitive()
+                && data.get("plugin_ready").getAsBoolean();
+    }
+
+    /**
+     * 把 jar 内置的桥接插件解压到 MCDR 的 plugins 目录（服务器目录上一级）。
+     *
+     * <p>路径：{@code server.getServerDirectory().getParent()/plugins/kele_mod_updater.mcdr}
+     * —— MCDR 的 working_directory 是 server/，所以上一级就是 MCDR 根目录。
+     *
+     * <p><b>二次确认</b>由命令层保证（用户回复 #mcdr install 才调到这里）。
+     * 不覆盖已存在的文件（避免升级时丢用户配置），除非文件明显是旧版。
+     */
+    private String installBridgePlugin() {
+        java.nio.file.Path serverDir = server == null ? null : server.getServerDirectory();
+        if (serverDir == null || serverDir.getParent() == null) {
+            return "[MCDR] 无法确定服务器目录，自动安装失败。请手动把插件放进 MCDR 的 plugins/。";
+        }
+        java.nio.file.Path plugins = serverDir.getParent().resolve("plugins");
+        java.nio.file.Path target = plugins.resolve("kele_mod_updater.mcdr");
+        if (java.nio.file.Files.exists(target)) {
+            return "[MCDR] 插件已存在：" + target.toAbsolutePath()
+                    + "\n如果是旧版，请手动删除后重启 MCDR 再执行 #mcdr install。";
+        }
+        String res = "/keleserverlink/internal/kele_mod_updater.mcdr";
+        try (java.io.InputStream in = com.kele.serverlink.command.CommandSystem.class
+                .getResourceAsStream(res)) {
+            if (in == null) {
+                return "[MCDR] 内置插件资源缺失，自动安装失败。";
+            }
+            java.nio.file.Files.createDirectories(plugins);
+            java.nio.file.Files.copy(in, target,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            LOGGER.info("[MCDR] 桥接插件已安装到 {}", target.toAbsolutePath());
+            return "[MCDR] 插件已安装到：\n" + target.toAbsolutePath()
+                    + "\n请在面板重启 MCDR，然后重新发 #mcdr 命令。";
+        } catch (Exception e) {
+            LOGGER.warn("[MCDR] 自动安装插件失败：{}", e.toString());
+            return "[MCDR] 自动安装失败（" + e.toString()
+                    + "）。\n请手动下载 kele_mod_updater.mcdr 放进 MCDR 的 plugins/ 目录。";
+        }
+    }
+
+    /** 把命令 + 群号写进桥接文件。 */
+    private void writeMcdrBridgeRequest(String cmd, String groupId) {
+        java.nio.file.Path f = mcdrBridgeFile;
+        if (f == null) {
+            return;
+        }
+        try {
+            com.google.gson.JsonObject data = readBridge();
+            com.google.gson.JsonObject req = new com.google.gson.JsonObject();
+            req.addProperty("cmd", cmd);
+            req.addProperty("group", groupId == null ? "" : groupId);
+            req.addProperty("token", String.valueOf(System.currentTimeMillis())
+                    + "-" + java.util.concurrent.ThreadLocalRandom.current().nextInt(100000));
+            data.add("request", req);
+            java.nio.file.Files.createDirectories(f.getParent());
+            java.nio.file.Files.writeString(f, data.toString(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            LOGGER.warn("[MCDR] 写桥接文件失败：{}", e.toString());
         }
     }
 
     /**
-     * 秒级调度回调：捕获窗过期就把攒到的输出发群。
+     * 秒级调度：轮询桥接文件的 replies，发到对应群并清空。
+     * 同时把 mod 侧状态写入文件（供插件/诊断查看）。
      */
     public void pollMcdrReplies() {
-        String g = mcdrCaptureGroup;
-        if (g != null && System.currentTimeMillis() > mcdrCaptureUntil) {
-            mcdrCaptureGroup = null;
-            flushCapture(g);
+        java.nio.file.Path f = mcdrBridgeFile;
+        if (f == null || !java.nio.file.Files.exists(f)) {
+            return;
+        }
+        try {
+            com.google.gson.JsonObject data = readBridge();
+            if (!data.has("replies") || !data.get("replies").isJsonArray()) {
+                return;
+            }
+            com.google.gson.JsonArray arr = data.getAsJsonArray("replies");
+            if (arr.size() == 0) {
+                return;
+            }
+            for (var el : arr) {
+                if (!el.isJsonObject()) {
+                    continue;
+                }
+                com.google.gson.JsonObject item = el.getAsJsonObject();
+                String group = item.has("group") ? item.get("group").getAsString() : "";
+                String text = item.has("text") ? item.get("text").getAsString() : "";
+                if (text.isEmpty()) {
+                    continue;
+                }
+                text = text.replaceAll("§.", "");
+                final String out = text;
+                final String gid = group;
+                // 异步发送，不阻塞秒级调度线程
+                java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    if (gid != null && !gid.isEmpty() && gateway != null && gateway.isConnected()) {
+                        try {
+                            gateway.sendGroupMessage(gid,
+                                    java.util.List.of(com.kele.serverlink.onebot.Segment.text(
+                                            "[MCDR]\n" + out)));
+                        } catch (Exception e) {
+                            LOGGER.warn("[MCDR] 回传群 {} 失败：{}", gid, e.toString());
+                        }
+                    }
+                });
+            }
+            data.add("replies", new com.google.gson.JsonArray());
+            java.nio.file.Files.writeString(f, data.toString(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            LOGGER.warn("[MCDR] 轮询桥接失败：{}", e.toString());
         }
     }
 
@@ -1922,7 +1943,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.2hotfix5";
+    public static final String VERSION = "1.0.2hotfix6";
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
