@@ -247,14 +247,58 @@ public final class UpdateChecker {
     private static java.nio.file.Path localJarPath() {
         try {
             java.security.CodeSource cs = UpdateChecker.class.getProtectionDomain().getCodeSource();
-            if (cs == null || cs.getLocation() == null) {
-                return null;
+            if (cs != null && cs.getLocation() != null) {
+                java.net.URL loc = cs.getLocation();
+                String ext = loc.toExternalForm();
+                java.nio.file.Path p = null;
+                if (ext.startsWith("jar:file:")) {
+                    // 面板服 NeoForge classloader 常返回 jar:file:/path/to.jar!/
+                    String inner = ext.substring("jar:file:".length());
+                    int bang = inner.indexOf('!');
+                    if (bang > 0) {
+                        inner = inner.substring(0, bang);
+                    }
+                    p = java.nio.file.Paths.get(java.net.URI.create(inner));
+                } else if ("file".equalsIgnoreCase(loc.getProtocol())) {
+                    p = java.nio.file.Paths.get(loc.toURI());
+                }
+                if (p != null && java.nio.file.Files.isRegularFile(p)) {
+                    return p;
+                }
             }
-            java.nio.file.Path p = java.nio.file.Paths.get(cs.getLocation().toURI());
-            return java.nio.file.Files.isRegularFile(p) ? p : null;
-        } catch (Exception e) {
-            return null;
+        } catch (Exception ignored) {
+            // 继续兜底
         }
+        // **兜底：扫描 mods/ 目录**（路径优先当前工作目录，再往上找）
+        try {
+            java.util.List<java.nio.file.Path> roots = new java.util.ArrayList<>();
+            java.nio.file.Path cwd = java.nio.file.Paths.get("").toAbsolutePath();
+            roots.add(cwd);
+            if (cwd.getParent() != null) {
+                roots.add(cwd.getParent());
+            }
+            for (java.nio.file.Path root : roots) {
+                java.nio.file.Path mods = root.resolve("mods");
+                if (!java.nio.file.Files.isDirectory(mods)) {
+                    continue;
+                }
+                try (java.util.stream.Stream<java.nio.file.Path> s =
+                             java.nio.file.Files.list(mods)) {
+                    java.util.Optional<java.nio.file.Path> hit = s
+                            .filter(p -> p.getFileName().toString().toLowerCase()
+                                    .startsWith("keleserverlink-")
+                                    && p.getFileName().toString().toLowerCase().endsWith(".jar"))
+                            .filter(java.nio.file.Files::isRegularFile)
+                            .findFirst();
+                    if (hit.isPresent()) {
+                        return hit.get();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /** 解析 HTTP 日期（RFC 1123）。 */
