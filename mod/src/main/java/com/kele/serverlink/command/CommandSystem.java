@@ -484,10 +484,18 @@ public final class CommandSystem {
                 reply.accept(activeWhiteList.handleCommand(args));
                 return true;
             case "检查更新":
-            case "update":
-                reply.accept(new com.kele.serverlink.system.UpdateChecker()
-                    .checkByDate(config).message());
+            case "update": {
+                // mod 自带检查（按日期/MD5，见 UpdateChecker）
+                String msg = new com.kele.serverlink.system.UpdateChecker()
+                        .checkByDate(config).message();
+                // 追加 MCDR 插件引导（插件有完整的检查更新逻辑）：
+                // 桥接连通 → 群里一键执行；不连通 → 给 MCDR 手动步骤
+                msg += bridgeReady()
+                        ? Lang.t("update.bridge.ok")
+                        : Lang.t("update.bridge.off");
+                reply.accept(msg);
                 return true;
+            }
             case "投票":
             case "vote":
                 if (voteSystem == null) {
@@ -1040,9 +1048,9 @@ public final class CommandSystem {
         }
         java.nio.file.Path plugins = parent.resolve("plugins");
         java.nio.file.Path target = plugins.resolve("kele_mod_updater.mcdr");
-        if (java.nio.file.Files.exists(target)) {
-            return Lang.t("mcdr.bridge.exists", target.toAbsolutePath());
-        }
+        // **总是覆盖安装**：不要求用户手动删旧文件。覆盖后提示重启 MCDR。
+        // （Windows/Linux 上覆盖正在被 MCDR 读取的 .mcdr 一般没问题；
+        //  即使失败也有下面的异常兜底提示。）
         String res = "/keleserverlink/internal/kele_mod_updater.mcdr";
         try (java.io.InputStream in = com.kele.serverlink.command.CommandSystem.class
                 .getResourceAsStream(res)) {
