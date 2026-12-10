@@ -490,9 +490,15 @@ public final class CommandSystem {
                         .checkByDate(config).message();
                 // 追加 MCDR 插件引导（插件有完整的检查更新逻辑）：
                 // 桥接连通 → 群里一键执行；不连通 → 给 MCDR 手动步骤
-                msg += bridgeReady()
-                        ? Lang.t("update.bridge.ok")
-                        : Lang.t("update.bridge.off");
+                // 只在「发现更新」时追加引导；「已是最新」不打扰
+                boolean isLatest = msg.startsWith(Lang.t("k.ed01ab702d"))
+                        || msg.startsWith(Lang.t("k.d5880941dc"))
+                        || msg.startsWith(Lang.t("k.715933b905"));
+                if (!isLatest) {
+                    msg += bridgeReady()
+                            ? Lang.t("update.bridge.ok")
+                            : Lang.t("update.bridge.off");
+                }
                 reply.accept(msg);
                 return true;
             }
@@ -1450,6 +1456,10 @@ public final class CommandSystem {
             }
         }
         sb.append(Lang.t("k.88cf949964")).append(boundSystem.size());
+        // MCDR 桥接连通状态（便于确认 #检查更新/#mcdr 的引导依据）
+        sb.append("\n").append(Lang.t("status.mcdr.bridge",
+                bridgeReady() ? Lang.t("status.mcdr.online")
+                        : Lang.t("status.mcdr.offline")));
         // TPS / 卡顿告警诊断：用户反馈「TPS 警告不生效」时靠这一段定位
         if (announcer != null) {
             try {
