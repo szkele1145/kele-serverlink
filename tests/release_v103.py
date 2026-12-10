@@ -23,8 +23,8 @@ Highlights:
   executes it with a console command source (works with **no players online**, e.g. remote rollback),
   and writes the result back for the mod to forward to QQ.
 - If the bridge plugin is missing, the mod offers to **install its bundled plugin** into MCDR's
-  `plugins/` (parent of the server dir) — with confirmation via `#mcdr install` and clear
-  restart instructions.
+  `plugins/` (parent of the server dir) — use `#installplugin` (`#安装插件` in Chinese) with
+  `#installplugin y` confirmation and clear restart instructions. `#mcdr` forwards any command.
 - **Multilingual** (zh_cn / en_us): `#语言 en_us` per group, `/kele language en_us` globally,
   persisted in config.yml.
 - Config **diff migration** on update: your values are preserved, new options added,
@@ -41,7 +41,7 @@ Highlights:
 - `#mcdr` 改用**文件桥接**（不占端口）：mod 写请求，内置 MCDR 插件用 console 身份执行
   （**无人在线也能回档**，比如异地操作），结果写回文件由 mod 转发到 QQ。
 - 未装桥接插件时 mod 会询问是否**自动安装内置插件**到 MCDR 的 `plugins/`（服务器目录上一级），
-  回复 `#mcdr install` 确认，并有清楚的重启引导。
+  发 `#安装插件` 后再回复 `#安装插件 y` 确认，并有清楚的重启引导。
 - **多语言**（zh_cn / en_us）：群内 `#语言 en_us`，游戏内 `/kele language en_us`，配置持久化。
 - 更新时配置**差异迁移**：保留用户值、补新选项、删旧版独有键（MD5 缓存防重复）。
 - 在线时长每 60 秒落盘 + 关服兜底（崩溃不丢时长）。

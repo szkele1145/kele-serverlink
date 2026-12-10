@@ -45,6 +45,7 @@
   "help.lag": "{0}lag threshold <tps> <mspt>  set lag alert thresholds (admin)",
   "help.language": "{0}language <en_us|zh_cn>  switch the group language",
   "help.mcdr": "{0}mcdr <command>           forward to MCDR (e.g. !!MCDR reload)",
+  "help.installplugin": "{0}installplugin          install bundled bridge plugin into MCDR (admin)",
   "help.online": "{0}online / players         list online players",
   "help.pull": "{0}pull                     download latest mod file into this group",
   "help.rank": "{0}rank online|msg|deaths   player leaderboards",

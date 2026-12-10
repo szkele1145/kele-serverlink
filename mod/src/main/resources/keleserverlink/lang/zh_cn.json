@@ -45,6 +45,7 @@
   "help.lag": "{0}告警 阈值 <tps> <mspt>  设置卡顿告警阈值（管理员）",
   "help.language": "{0}语言 <en_us|zh_cn>     切换群内语言",
   "help.mcdr": "{0}mcdr <命令>              转给 MCDR 执行（如 !!MCDR reload）",
+  "help.installplugin": "{0}安装插件                 把内置桥接插件装到 MCDR（管理员，需确认）",
   "help.online": "{0}在线 / 玩家列表          查看在线玩家",
   "help.pull": "{0}拉取更新                 下载最新模组文件发到本群",
   "help.rank": "{0}排行 在线|发言|死亡     玩家排行榜",
