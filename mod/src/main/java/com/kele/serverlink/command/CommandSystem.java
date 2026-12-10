@@ -30,7 +30,17 @@ public final class CommandSystem {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Cmd");
 
-    /** 平台标识（绑定关系里用）。 */
+    /**
+     * ConsoleTee 捕获状态（与文件桥接并存）。
+     *
+     * <p>文件桥接负责执行命令；QB 等插件的输出走 server.say() →
+     * MC stdout → ConsoleTee（JVM 内部 hook，不受面板前缀影响）。
+     */
+    private volatile String consoleCaptureGroup;
+    private volatile long consoleCaptureUntil;
+    private final StringBuilder consoleCaptureBuf = new StringBuilder();
+
+    /** 等待二次确认的安装请求（群号）；防止别的群抢先确认。 */
     public static final String PLATFORM_QQ = "QQ";
 
     /** 命令执行上下文。 */
@@ -1048,6 +1058,10 @@ public final class CommandSystem {
             return true;
         }
         writeMcdrBridgeRequest(cmd, ctx.groupId);
+        // 同时开控制台捕获窗（QB 等插件用 say 输出，文件里拿不到）
+        consoleCaptureGroup = ctx.groupId;
+        consoleCaptureBuf.setLength(0);
+        consoleCaptureUntil = System.currentTimeMillis() + 8000L;
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
         return true;
     }
@@ -1160,7 +1174,67 @@ public final class CommandSystem {
      * 秒级调度：轮询桥接文件的 replies，发到对应群并清空。
      * 同时把 mod 侧状态写入文件（供插件/诊断查看）。
      */
+    /** ConsoleTee 回调：捕获一行控制台输出。 */
+    public void onConsoleLine(String line) {
+        String g = consoleCaptureGroup;
+        if (g == null) {
+            return;
+        }
+        if (System.currentTimeMillis() > consoleCaptureUntil) {
+            consoleCaptureGroup = null;
+            flushConsoleCapture(g);
+            return;
+        }
+        // 过滤：自己的伪造行、心跳、纯日志噪音
+        if (line.contains("KeleServerLink") || line.contains("心跳")
+                || line.contains("收到帧") || line.trim().isEmpty()) {
+            return;
+        }
+        synchronized (consoleCaptureBuf) {
+            if (consoleCaptureBuf.length() < 4000) {
+                consoleCaptureBuf.append(line).append('\n');
+            }
+        }
+    }
+
+    /** 把捕获到的控制台输出发群。 */
+    private void flushConsoleCapture(String groupId) {
+        String text;
+        synchronized (consoleCaptureBuf) {
+            if (consoleCaptureBuf.length() == 0) {
+                return;
+            }
+            text = consoleCaptureBuf.toString();
+            consoleCaptureBuf.setLength(0);
+        }
+        // 去时间戳/颜色码/空行
+        text = text.replaceAll("§.", "")
+                .replaceAll("\\[\\d{2}:\\d{2}:\\d{2}\\] ", "")
+                .replaceAll("\\[(?:Server thread|User Anticheat Thread)/[^\\]]+\\] ", "")
+                .replaceAll("\\n{2,}", "\n").trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        final String out = "[MCDR]\n" + text;
+        final String gid = groupId;
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            if (gateway != null && gateway.isConnected()) {
+                try {
+                    gateway.sendGroupMessage(gid,
+                            java.util.List.of(com.kele.serverlink.onebot.Segment.text(out)));
+                } catch (Exception e) {
+                    LOGGER.warn("[MCDR] 捕获回传失败：{}", e.toString());
+                }
+            }
+        });
+    }
+
     public void pollMcdrReplies() {
+        String g = consoleCaptureGroup;
+        if (g != null && System.currentTimeMillis() > consoleCaptureUntil) {
+            consoleCaptureGroup = null;
+            flushConsoleCapture(g);
+        }
         java.nio.file.Path f = mcdrBridgeFile;
         if (f == null || !java.nio.file.Files.exists(f)) {
             return;

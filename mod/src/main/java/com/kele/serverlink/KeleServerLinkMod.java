@@ -399,6 +399,12 @@ public class KeleServerLinkMod {
         // 不占用端口，不依赖控制台输出捕获（面板给 stdout 加前缀会破坏解析）
         commandSystem.setMcdrBridgeFile(serverInstance.getServerDirectory()
                 .resolve("config").resolve("keleserverlink").resolve("mcdr_bridge.json"));
+        // ConsoleTee：JVM 内部 hook System.out，捕获 QB 等插件用 say 输出到游戏的
+        // 完整内容（面板的 [Server] 前缀是外层加的，不影响内部 hook）——
+        // 与文件桥接并存：桥接执行命令，ConsoleTee 抓回显
+        com.kele.serverlink.mc.ConsoleTee.install();
+        com.kele.serverlink.mc.ConsoleTee.setListener(
+                line -> commandSystem.onConsoleLine(line));
         // 语言持久化：各群语言存独立文件（不动 config.yml，避免抹掉用户注释）
         java.nio.file.Path langDir = serverInstance.getServerDirectory()
                 .resolve("config").resolve("keleserverlink");
