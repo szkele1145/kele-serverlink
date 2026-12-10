@@ -1029,10 +1029,19 @@ public final class CommandSystem {
      */
     private String installBridgePlugin() {
         java.nio.file.Path serverDir = server == null ? null : server.getServerDirectory();
-        if (serverDir == null || serverDir.getParent() == null) {
-            return "[MCDR] 无法确定服务器目录，自动安装失败。请手动把插件放进 MCDR 的 plugins/。";
+        if (serverDir == null) {
+            return "[MCDR] 服务器实例未就绪，自动安装失败。请稍后再试。";
         }
-        java.nio.file.Path plugins = serverDir.getParent().resolve("plugins");
+        // **先转绝对路径**：getServerDirectory() 在开发环境下返回相对路径
+        // （如 "run"），getParent() 会是 null → 误判为「无法确定服务器目录」。
+        // 面板服通常是绝对路径，但转成绝对路径对两种情况都正确。
+        serverDir = serverDir.toAbsolutePath().normalize();
+        java.nio.file.Path parent = serverDir.getParent();
+        if (parent == null) {
+            return "[MCDR] 服务器目录没有上一级（" + serverDir
+                    + "），自动安装失败。请手动把插件放进 MCDR 的 plugins/。";
+        }
+        java.nio.file.Path plugins = parent.resolve("plugins");
         java.nio.file.Path target = plugins.resolve("kele_mod_updater.mcdr");
         if (java.nio.file.Files.exists(target)) {
             return "[MCDR] 插件已存在：" + target.toAbsolutePath()
