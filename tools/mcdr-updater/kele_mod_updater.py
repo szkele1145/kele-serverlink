@@ -33,7 +33,7 @@ DEFAULT_CONFIG = {
     "include_prerelease": False,
     "keep_backup": True,
     "github_token": "",
-    "timeout_seconds": 30,
+    "timeout_seconds": 8,
     # mod 端 #mcdr 转发：允许执行的 MCDR 命令前缀；空列表 = 不限制
     "mcdr_command_allow": [],
     # 按日期判断更新（推荐）：远端资产 Last-Modified vs 本地 jar 修改时间。
@@ -564,13 +564,17 @@ def on_load(server: PluginServerInterface, prev_module):
             lines.append("§7已安装：§c无")
         src.reply("\n".join(lines))
 
+    @new_thread("KeleCheck")
     def cmd_check(src):
+        # **必须异步**：check_and_update 里有网络请求（urlopen），
+        # 跑在 MCDR 同步命令线程会卡住 TaskExecutor（WatchDog 报警）。
         check_and_update(server, load_config(server), auto=False)
         src.reply("§a检查完成（详见控制台日志）")
 
 
+    @new_thread("KeleUpdate")
     def cmd_update(src):
-
+        # **必须异步**：网络下载可能几秒到几十秒，不能占 MCDR 同步线程。
         src.reply("§e开始下载最新版本…")
         check_and_update(server, load_config(server), auto=True)
         src.reply("§a完成，§l重启服务器§r§a后生效")
