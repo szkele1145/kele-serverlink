@@ -450,12 +450,24 @@ class BridgeSource(PluginCommandSource):
         super().__init__(server)
         self.lines = []
         self.__token = token
+        self.__server = server
 
     def reply(self, message, **kwargs):
         text = re.sub(r"§.", "", str(message))
         self.lines.append(text)
-        # 不重复打到控制台（避免刷屏），只写回文件给 mod
-        _hit_files.setdefault(self.__token, []).append(text)
+        # 每次 reply 立即写回文件（异步 reply 不等命令结束）
+        try:
+            _append_partial(self.__server, self.__token, text)
+        except Exception:
+            pass
+
+
+def _append_partial(server, token, text):
+    data = _read()
+    replies = data.get("replies") or []
+    replies.append({"group": "", "token": token, "text": text, "partial": True})
+    data["replies"] = replies
+    _write(data)
 
 
 def _read():
@@ -493,20 +505,35 @@ def worker(server):
                         seen = set(list(seen)[-100:])
                     data["request"] = None
                     src = BridgeSource(server, token)
+                    # 开 on_info 捕获窗（QB say 输出走 stdout）
+                    _capture.update(active=True, token=token, group=group,
+                                    lines=[], until=time.time() + 3.0)
                     try:
                         server._mcdr_server.command_manager.execute_command(cmd, src)
-                        result = "\n".join(src.lines) if src.lines else "（命令已执行，无输出）"
                     except Exception as e:
-                        result = "执行失败: " + str(e)
-                    replies = data.get("replies") or []
-                    replies.append({"group": group, "token": token, "text": result})
-                    data["replies"] = replies
-                    _write(data)
+                        data2 = _read()
+                        arr = data2.get("replies") or []
+                        arr.append({"group": group, "token": token,
+                                    "text": "执行失败: " + str(e)})
+                        data2["replies"] = arr
+                        _write(data2)
+                    time.sleep(1.2)
+                    _capture["active"] = False
+                    # 如果完全没输出，补一条
+                    final = _read()
+                    arr = final.get("replies") or []
+                    if not any(r.get("token") == token for r in arr):
+                        arr.append({"group": group, "token": token,
+                                    "text": "（命令已执行，无输出）"})
+                    else:
+                        for r in arr:
+                            if r.get("token") == token:
+                                r["group"] = group
+                    final["replies"] = arr
+                    _write(final)
         except Exception:
             pass
         time.sleep(POLL)
-
-
 
 _KBridgeThread = None
 
