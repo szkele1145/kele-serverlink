@@ -57,6 +57,7 @@ Write-Output "COMPILE OK: $((Get-ChildItem $OUT -Recurse -Filter '*.class').Coun
 Copy-Item -Recurse -Force "$ROOT\common\src\main\resources\*" $RES
 Copy-Item -Recurse -Force "$FORGE\src\main\resources\*" $RES
 Remove-Item "$RES\META-INF\neoforge.mods.toml" -Force -ErrorAction SilentlyContinue
+Remove-Item "$RES\fabric.mod.json" -Force -ErrorAction SilentlyContinue
 # 展开 mods.toml 版本
 $modsToml = "$RES\META-INF\mods.toml"
 (Get-Content $modsToml -Raw) -replace '\$\{file\.jarVersion\}', '1.0.3' | Set-Content $modsToml -Encoding UTF8
