@@ -1,0 +1,4 @@
+Manifest-Version: 1.0
+Implementation-Version: 1.0.3
+Created-By: 21.0.12.1 (Eclipse Adoptium)
+

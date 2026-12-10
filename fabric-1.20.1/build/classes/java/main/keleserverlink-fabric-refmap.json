@@ -1,0 +1,20 @@
+{
+  "mappings": {
+    "com/kele/serverlink/fabric/mixins/PlayerAdvancementsAccessor": {
+      "player": "field_13391:Lnet/minecraft/class_3222;"
+    },
+    "com/kele/serverlink/fabric/mixins/PlayerAdvancementsMixin": {
+      "award": "Lnet/minecraft/class_2985;method_12878(Lnet/minecraft/class_161;Ljava/lang/String;)Z"
+    }
+  },
+  "data": {
+    "named:intermediary": {
+      "com/kele/serverlink/fabric/mixins/PlayerAdvancementsAccessor": {
+        "player": "field_13391:Lnet/minecraft/class_3222;"
+      },
+      "com/kele/serverlink/fabric/mixins/PlayerAdvancementsMixin": {
+        "award": "Lnet/minecraft/class_2985;method_12878(Lnet/minecraft/class_161;Ljava/lang/String;)Z"
+      }
+    }
+  }
+}
