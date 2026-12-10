@@ -584,6 +584,10 @@ public final class CommandSystem {
             case "mcdr":
             case "MCDR":
                 return handleMcdr(args, ctx, reply);
+            case "安装插件":
+            case "安装桥接插件":
+            case "installplugin":
+                return handleInstallPlugin(args, ctx, reply);
             case "拉取更新":
             case "下载更新":
             case "检查更新并拉取":
@@ -1127,6 +1131,39 @@ public final class CommandSystem {
             return "[MCDR] 自动安装失败（" + e.toString()
                     + "）。\n请手动下载 kele_mod_updater.mcdr 放进 MCDR 的 plugins/ 目录。";
         }
+    }
+
+    /**
+     * {@code #安装插件}：把 jar 内置的 MCDR 桥接插件装到 MCDR 的 plugins/。
+     *
+     * <p>二次确认：第一次发只给提示，回复 {@code #安装插件 y} 才真正覆盖安装。
+     * 注意 {@code #mcdr install} 是纯转发（任何命令都转给 MCDR），
+     * 不会走到这里 —— 用户反馈过这个歧义。
+     */
+    private boolean handleInstallPlugin(String args,
+                                        Context ctx,
+                                        java.util.function.Consumer<String> reply) {
+        if (!ctx.isAdmin) {
+            reply.accept(Lang.t("k.0a218a2ed6"));
+            return true;
+        }
+        String a = args == null ? "" : args.trim();
+        boolean confirm = a.equalsIgnoreCase("y") || a.equalsIgnoreCase("yes")
+                || a.equals("确认") || a.equals("是");
+        String key = ctx.isGroup && ctx.groupId != null && !ctx.groupId.isEmpty()
+                ? ctx.groupId : "console";
+        if (confirm) {
+            if (!key.equals(pendingInstall.get())) {
+                reply.accept(Lang.t("mcdr.install.no_pending"));
+                return true;
+            }
+            pendingInstall.set(null);
+            reply.accept(installBridgePlugin());
+            return true;
+        }
+        pendingInstall.set(key);
+        reply.accept(Lang.t("mcdr.install.confirm"));
+        return true;
     }
 
     /** 把命令 + 群号写进桥接文件。 */
@@ -2066,6 +2103,7 @@ public final class CommandSystem {
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.groupname", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.pull", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.mcdr", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.installplugin", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.help", p));
         return sb.toString();
     }
