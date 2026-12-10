@@ -395,11 +395,10 @@ public class KeleServerLinkMod {
         if (commandSystem != null) {
             commandSystem.setAnnouncer(announcer);
             commandSystem.setAnnounceWizard(announceWizard);
-        // **控制台输出接管**：MCDR 及所有插件的输出流经 ConsoleTee，
-        // #mcdr 命令执行后的输出发回发起群（通用方案，插件无需适配）
-        com.kele.serverlink.mc.ConsoleTee.install();
-        com.kele.serverlink.mc.ConsoleTee.setListener(
-                line -> commandSystem.onConsoleLine(line));
+        // #mcdr 走文件桥接（config/keleserverlink/mcdr_bridge.json）——
+        // 不占用端口，不依赖控制台输出捕获（面板给 stdout 加前缀会破坏解析）
+        commandSystem.setMcdrBridgeFile(serverInstance.getServerDirectory()
+                .resolve("config").resolve("keleserverlink").resolve("mcdr_bridge.json"));
         // 语言持久化：各群语言存独立文件（不动 config.yml，避免抹掉用户注释）
         java.nio.file.Path langDir = serverInstance.getServerDirectory()
                 .resolve("config").resolve("keleserverlink");
