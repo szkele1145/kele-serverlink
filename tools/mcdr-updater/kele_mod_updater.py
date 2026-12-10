@@ -337,107 +337,198 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
     return name
 
 
-def _self_update_plugin(server, release):
-    """下载 Release 里的 kele_mod_updater.mcdr 覆盖自身（需重启 MCDR 生效）。"""
-    assets = release.get("assets") or []
-    pa = next((a for a in assets if a.get("name") == "kele_mod_updater.mcdr"), None)
-    if not pa:
-        server.logger.info("[Updater] Release 无插件资产，跳过插件自更新")
-        return
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    plugins = os.path.join(root, "plugins")
-    target = os.path.join(plugins, "kele_mod_updater.mcdr")
-    # 下载到临时文件再替换
-    tmp = target + ".new"
-    req = urllib.request.Request(pa["browser_download_url"],
-                                 headers={"User-Agent": "kele-mod-updater"})
-    with urllib.request.urlopen(req, timeout=15) as r, open(tmp, "wb") as f:
-        shutil.copyfileobj(r, f)
-    if os.path.getsize(tmp) < 1024:
-        os.remove(tmp)
-        return
-    os.replace(tmp, target)
-    server.logger.info("[Updater] 插件已更新，重启 MCDR 后生效")
+def _plugin_asset_url(cfg, tag):
+    """按 tag 拼插件资产直链。
+
+    网页 latest 模式没有 assets 数组（asset_from_tag 只返回 jar），
+    所以不能依赖 release["assets"]，必须自己拼。
+    """
+    return (f"https://github.com/{cfg['repo']}/releases/download/{tag}/"
+            "kele_mod_updater.mcdr")
 
 
-def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> None:
-    """检查并（可选）安装更新。所有异常都在这里兜住，绝不影响开服。"""
+def _plugin_local_path():
+    """MCDR plugins/ 下本插件 .mcdr 的路径；找不到返回 None。"""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        # MCDR 把 .mcdr 解压到 plugins/kele_mod_updater/ 下，
+        # 往上两级就是 MCDR 根目录。
+        root = os.path.dirname(os.path.dirname(here))
+        target = os.path.join(root, "plugins", "kele_mod_updater.mcdr")
+        return target if os.path.isfile(target) else None
+    except Exception:
+        return None
+
+
+def _md5_of_file(path):
+    """文件内容的 Base64 MD5（与 remote_info/local_jar_md5 同格式）。"""
+    try:
+        import hashlib
+        import base64
+        with open(path, "rb") as f:
+            return base64.b64encode(hashlib.md5(f.read()).digest()).decode()
+    except Exception:
+        return None
+
+
+def _plugin_needs_update(server, cfg, tag):
+    """独立判断插件自身是否需要更新 → (need: bool, detail: str)。
+
+    即使 mod jar 内容一致（覆盖发版时版本号不变），插件代码也可能变了，
+    必须单独比对，否则用户永远拿不到修好的插件。
+    """
+    url = _plugin_asset_url(cfg, tag)
+    timeout = min(int(cfg.get("timeout_seconds", 8)), 6)
+    _, remote_size, remote_md5 = remote_info(url, timeout)
+    local = _plugin_local_path()
+    if not local:
+        return True, "本地插件文件未找到"
+    local_md5 = _md5_of_file(local)
+    if remote_md5 and local_md5:
+        if local_md5 == remote_md5:
+            return False, "插件内容一致"
+        return True, f"插件 MD5 不同（{local_md5[:8]} → {remote_md5[:8]}）"
+    local_size = os.path.getsize(local) if os.path.isfile(local) else 0
+    if remote_size > 0 and local_size > 0:
+        if local_size == remote_size:
+            return False, "插件大小一致（无 MD5，视为相同）"
+        return True, f"插件大小不同（{local_size} → {remote_size}）"
+    # 啥都拿不到 → 报"需要更新"没意义，交给调用方按失败处理
+    return False, "无法比较插件（远端信息缺失）"
+
+
+def _self_update_plugin(server, cfg, tag):
+    """下载插件资产覆盖自身；返回是否真的替换了文件（需重启 MCDR 生效）。"""
+    local = _plugin_local_path()
+    if not local:
+        server.logger.warning("[Updater] 找不到本地 .mcdr，跳过插件自更新")
+        return False
+    url = _plugin_asset_url(cfg, tag)
+    tmp = local + ".new"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "kele-mod-updater"})
+        with urllib.request.urlopen(req, timeout=max(15, int(cfg.get("timeout_seconds", 8)))) as r, \
+                open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if os.path.getsize(tmp) < 1024:
+            os.remove(tmp)
+            server.logger.warning("[Updater] 插件下载内容过小，放弃自更新")
+            return False
+        os.replace(tmp, local)
+        server.logger.info("[Updater] 插件已更新，重启 MCDR 后生效")
+        return True
+    except Exception as e:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        server.logger.warning(f"[Updater] 插件自更新失败: {e}")
+        return False
+
+
+def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tuple:
+    """检查并（可选）安装更新，返回 ``(status, detail)``。
+
+    status 取值（命令层据此回复，**绝不再无条件说"重启生效"**）：
+      - ``found``   发现新版本（auto=False，只报告未安装）
+      - ``updated`` 真的替换了 mod jar 或插件文件
+      - ``latest``  明确比对后确认两边都无需更新
+      - ``failed``  网络失败 / 超时 / 查不到 —— **不能当成"已是最新"**
+
+    所有异常都在这里兜住，绝不影响开服。
+    """
     mods_dir = _mods_dir(server, cfg["mods_dir"])
     try:
         release = fetch_release(cfg)
         tag = release.get("tag_name", "?")
         asset = pick_asset(release, cfg["asset_pattern"])
         if asset is None:
-            server.logger.warning(
-                f"[Updater] Release {tag} 里没有匹配 {cfg['asset_pattern']} 的组件")
-            return
+            msg = f"Release {tag} 里没有匹配 {cfg['asset_pattern']} 的组件"
+            server.logger.warning(f"[Updater] {msg}")
+            return "failed", msg
 
         name = asset["name"]
-        existing = installed_jars(mods_dir, cfg["asset_pattern"])
-        already = any(os.path.basename(p) == name for p in existing)
 
-        # **按日期判断**（默认）：远端上传时间 vs 本地 jar 修改时间。
-        # 版本号可能重复使用（都叫 v1.0.0），日期才是真相。
-        if cfg.get("compare_by_date", True):
-            remote_ts, remote_size, remote_md5 = remote_info(
-                asset.get("browser_download_url", ""), cfg["timeout_seconds"])
-            local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
-            local_ts = newest_local_jar_time(mods_dir, cfg["asset_pattern"])
-            local_size = local_jar_size(mods_dir, cfg["asset_pattern"])
+        # ---- 1) mod jar 是否需要更新（MD5 → 大小 → 时间）----
+        remote_ts, remote_size, remote_md5 = remote_info(
+            asset.get("browser_download_url", ""), cfg["timeout_seconds"])
+        local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
+        local_ts = newest_local_jar_time(mods_dir, cfg["asset_pattern"])
+        local_size = local_jar_size(mods_dir, cfg["asset_pattern"])
 
-            # **MD5 优先**：唯一能准确回答「是不是同一个文件」的依据。
-            # 大小会被回滚欺骗（变小也可能是退回旧版），时间又受上传延迟
-            # 与 CDN 缓存影响。
-            if local_md5 and remote_md5:
-                if local_md5 == remote_md5:
-                    server.logger.info(
-                        f"[Updater] 已是最新（内容一致 {local_size} 字节；"
-                        f"远端 {fmt_ts(remote_ts) if remote_ts else '未知'} 上传）")
-                    return
-                server.logger.info(
-                    f"[Updater] 发现更新（内容不同 {local_size} → {remote_size} 字节，{tag}）")
-            elif local_size > 0 and remote_size > 0:
-                # 没 MD5 → 退回大小
-                if local_size == remote_size:
-                    server.logger.info(
-                        f"[Updater] 已是最新（大小一致 {local_size} 字节，无法比对内容）")
-                    return
-                server.logger.info(
-                    f"[Updater] 发现更新：{local_size} → {remote_size} 字节（{tag}）")
-            elif remote_size > 0 and local_size <= 0:
-                server.logger.info(f"[Updater] mods 里没有匹配的 jar，开始下载 {name}")
-            elif remote_ts > 0 and local_ts > 0:
-                # 再退回时间，容差 5 分钟
-                if remote_ts > local_ts + 300:
-                    server.logger.info(
-                        f"[Updater] 远端更新：{fmt_ts(local_ts)} → {fmt_ts(remote_ts)}（{tag}）")
-                else:
-                    server.logger.info(
-                        f"[Updater] 已是最新（本地 {fmt_ts(local_ts)}，"
-                        f"远端 {fmt_ts(remote_ts)}，5 分钟内视为同一文件）")
-                    return
-            elif already:
-                server.logger.info(f"[Updater] 已是最新（{name}, {tag}，无法比较）")
-                return
+        mod_need = None       # True / False / None(无法判断)
+        mod_detail = ""
+        if local_md5 and remote_md5:
+            mod_need = local_md5 != remote_md5
+            mod_detail = (f"内容{'不同' if mod_need else '一致'}"
+                          f"（本地 {local_size} → 远端 {remote_size} 字节）")
+        elif local_size > 0 and remote_size > 0:
+            mod_need = local_size != remote_size
+            mod_detail = f"大小{'不同' if mod_need else '一致'}（{local_size} → {remote_size} 字节）"
+        elif remote_ts > 0 and local_ts > 0:
+            mod_need = remote_ts > local_ts + 300
+            mod_detail = (f"远端{'较新' if mod_need else '未更新'}"
+                          f"（本地 {fmt_ts(local_ts)}，远端 {fmt_ts(remote_ts)}）")
+        elif local_size <= 0:
+            mod_need = True
+            mod_detail = "mods 目录里没有匹配的 jar"
+        else:
+            mod_detail = "远端信息缺失，无法判断 mod 是否需要更新"
 
-        server.logger.info(f"[Updater] 发现新版本 {tag} → {name}")
+        # ---- 2) 插件自身是否需要更新（独立于 mod）----
+        plugin_need, plugin_detail = _plugin_needs_update(server, cfg, tag)
+
+        # ---- 3) 完全查不到远端 → 失败，绝不报"已是最新" ----
+        if remote_md5 is None and remote_size <= 0 and remote_ts <= 0:
+            msg = "查不到远端资产信息（网络超时 / 不可达），未做任何更改，也无需重启"
+            server.logger.warning(f"[Updater] {msg}")
+            return "failed", msg
+
+        server.logger.info(f"[Updater] mod: {mod_detail}；插件: {plugin_detail}")
+
+        any_need = (mod_need is True) or plugin_need
+        if not any_need:
+            if mod_need is None:
+                msg = f"mod 状态无法确认（{mod_detail}），插件已是最新"
+            else:
+                msg = f"已是最新（{tag}）：mod 与插件内容均一致，无需重启"
+            server.logger.info(f"[Updater] {msg}")
+            return "latest", msg
+
+        what = []
+        if mod_need is True:
+            what.append("mod")
+        if plugin_need:
+            what.append("插件")
+        desc = "、".join(what)
+
         if not auto:
-            return
-        installed = install(server, cfg, asset, mods_dir)
-        server.logger.info(f"[Updater] 安装完成: {installed}")
-        # **同时更新插件自身**：Release 里带 kele_mod_updater.mcdr，
-        # 每次发版插件也在变（桥接/回显修复），不能只更新 mod jar。
-        try:
-            _self_update_plugin(server, release)
-        except Exception as e:
-            server.logger.warning(f"[Updater] 插件自更新失败（不影响 mod）: {e}")
+            msg = f"发现更新（{tag}）：{desc}；发送 !!klsl update 安装"
+            server.logger.info(f"[Updater] {msg}")
+            return "found", msg
+
+        # ---- 4) 真正安装 ----
+        changed = []
+        if mod_need is True:
+            installed = install(server, cfg, asset, mods_dir)
+            server.logger.info(f"[Updater] mod 安装完成: {installed}")
+            changed.append("mod")
+        if plugin_need and _self_update_plugin(server, cfg, tag):
+            changed.append("插件")
+        if changed:
+            msg = f"已安装更新（{'、'.join(changed)}），重启后生效"
+            return "updated", msg
+        return "failed", "更新流程执行了但文件未发生变化"
     except urllib.error.HTTPError as e:
-        server.logger.warning(
-            f"[Updater] 检查失败: HTTP {e.code}"
-            + ("（API 限流：可填 github_token，或检查网络能否访问 github.com）"
-               if e.code in (403, 429) else ""))
+        msg = (f"检查失败：HTTP {e.code}"
+               + ("（API 限流，可填 github_token）" if e.code in (403, 429) else ""))
+        server.logger.warning(f"[Updater] {msg}")
+        return "failed", msg
     except Exception as e:
-        server.logger.warning(f"[Updater] 检查更新失败（不影响开服）: {e}")
+        msg = f"检查更新失败（不影响开服）: {e}"
+        server.logger.warning(f"[Updater] {msg}")
+        return "failed", msg
 
 
 # --------------------------------------------------------------------------- #
@@ -470,6 +561,10 @@ POLL = 0.3
 VERSION = "1.0"
 
 _hit_files = {}  # token -> list of reply lines (suppressed from console)
+
+# worker 执行命令期间开的 stdout 捕获窗。on_info 收到服务器输出行时，
+# 若窗口 active 就回传到桥接 replies（QB 等多行输出走 stdout，reply 拿不到）。
+_capture = {"active": False, "token": None, "group": None, "lines": [], "until": 0.0}
 
 
 class BridgeSource(PluginCommandSource):
@@ -584,15 +679,47 @@ def _start_bridge(server):
 
 
 def on_info(server: PluginServerInterface, info):
-    """监听服务器输出里的 [KELE_MCDR] 标记，把内容交给 MCDR 执行。
-
-    链路：mod 收到 #mcdr <命令> 后把它写进服务器控制台输出（带标记），
-    这里捕获标记后用 server.execute() 送回 MCDR 的命令解析器 ——
-    于是 !!MCDR reload / !!qb make 这类 MCDR 命令就能从 QQ 触发。
+    """两条职责：
+    1. **捕获窗**（worker 执行 #mcdr 命令期间）：把服务器 stdout 行回传 QQ。
+       QB 的 !!qb list 等多行输出走 stdout，BridgeSource.reply 只能拿到第一行，
+       之前 worker 开了 _capture 却没人往里写 → 槽位只剩「【槽位信息】」标题。
+    2. 旧的 [KELE_MCDR] 控制台标记转发（兼容旧路径）。
     """
-    if info is None or getattr(info, "is_user", False):
+    if info is None:
         return
-    m = _MARKER.search(info.content or "")
+    content = info.content or ""
+
+    # ---- 1) 捕获窗：收集 stdout 行到桥接 replies ----
+    if _capture.get("active") and not getattr(info, "is_user", False):
+        text = re.sub(r"§.", "", content).strip()
+        # 过滤噪音：空行、本插件自己的日志
+        if text and "[KeleBridge]" not in text and "[Updater]" not in text:
+            # 剥掉日志前缀，只留正文：
+            #   [Server] [12:00:00] [Server thread/INFO]: 【槽位信息】
+            #   → 【槽位信息】
+            # 面板服可能多套一层 [Server]，_log_prefix 正则循环剥。
+            _log_prefix = re.compile(
+                r"^\[(?:Server|MCDR|\d{2}:\d{2}:\d{2}[^\]]*|"
+                r"[A-Za-z]+ thread/[A-Z]+|minecraft/[A-Za-z]+)\]\s*")
+            prev = None
+            while prev != text:
+                prev = text
+                text = _log_prefix.sub("", text).strip()
+            # 还残留「[时间] [线程/级别] [模块]:」形式的组合前缀（连同冒号）
+            text = re.sub(r"^\[[^\]]+\]\s*\[[^\]]+\]\s*(?:\[[^\]]+\]\s*)?:\s*", "", text).strip()
+            text = re.sub(r"^:\s*", "", text).strip()
+            if text:
+                token = _capture.get("token")
+                if token:
+                    try:
+                        _append_partial(server, token, text)
+                    except Exception:
+                        pass
+
+    # ---- 2) [KELE_MCDR] 控制台标记转发 ----
+    if getattr(info, "is_user", False):
+        return
+    m = _MARKER.search(content)
     if not m:
         return
     cmd = m.group(1).strip()
@@ -650,16 +777,28 @@ def on_load(server: PluginServerInterface, prev_module):
     def cmd_check(src):
         # **必须异步**：check_and_update 里有网络请求（urlopen），
         # 跑在 MCDR 同步命令线程会卡住 TaskExecutor（WatchDog 报警）。
-        check_and_update(server, load_config(server), auto=False)
-        src.reply("§a检查完成（详见控制台日志）")
+        status, detail = check_and_update(server, load_config(server), auto=False)
+        # 按真实状态回复 —— 不再无条件"检查完成/已是最新"。
+        prefix = {"found": "§e发现更新", "updated": "§e发现更新",
+                  "latest": "§a已是最新", "failed": "§c检查失败"}.get(status, "§c检查失败")
+        src.reply(f"{prefix}：{detail}")
 
 
     @new_thread("KeleUpdate")
     def cmd_update(src):
         # **必须异步**：网络下载可能几秒到几十秒，不能占 MCDR 同步线程。
-        src.reply("§e开始下载最新版本…")
-        check_and_update(server, load_config(server), auto=True)
-        src.reply("§a完成，§l重启服务器§r§a后生效")
+        src.reply("§e正在检查更新…")
+        status, detail = check_and_update(server, load_config(server), auto=True)
+        # **按真实状态回复**：失败 / 已是最新都说清楚"无需重启"，
+        # 只有真的替换了文件才提示重启（用户反馈：原来失败也报"重启生效"）。
+        if status == "updated":
+            src.reply(f"§a已更新：{detail}")
+        elif status == "latest":
+            src.reply(f"§a{detail}")
+        elif status == "found":
+            src.reply(f"§e发现更新但未安装：{detail}")
+        else:
+            src.reply(f"§c{detail}")
 
 
     root = Literal("!!klsl").runs(show_help)
