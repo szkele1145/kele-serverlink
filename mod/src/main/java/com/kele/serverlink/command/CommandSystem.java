@@ -1266,22 +1266,35 @@ public final class CommandSystem {
             if (arr.size() == 0) {
                 return;
             }
+            // **只移除已处理的行，不清空整个数组**：插件可能正在异步攒多行输出
+            // （如 !!qb list 的多行 / !!klsl update 的异步 reply），直接清空会把
+            // 还没写回的行丢掉，表现就是"只剩最后一行"。
+            java.util.List<com.google.gson.JsonElement> handled =
+                    new java.util.ArrayList<>();
             for (var el : arr) {
                 if (!el.isJsonObject()) {
+                    handled.add(el);
                     continue;
                 }
                 com.google.gson.JsonObject item = el.getAsJsonObject();
                 String group = item.has("group") ? item.get("group").getAsString() : "";
                 String text = item.has("text") ? item.get("text").getAsString() : "";
+                // **空 group 的行先跳过，但不标记为已处理**：等插件回填 group
+                // （或下一次轮询时带上了 group）再发，避免丢消息。
+                if (group == null || group.isEmpty()) {
+                    continue;
+                }
                 if (text.isEmpty()) {
+                    handled.add(el);
                     continue;
                 }
                 text = text.replaceAll("§.", "");
                 final String out = text;
                 final String gid = group;
+                handled.add(el);
                 // 异步发送，不阻塞秒级调度线程
                 java.util.concurrent.CompletableFuture.runAsync(() -> {
-                    if (gid != null && !gid.isEmpty() && gateway != null && gateway.isConnected()) {
+                    if (gateway != null && gateway.isConnected()) {
                         try {
                             gateway.sendGroupMessage(gid,
                                     java.util.List.of(com.kele.serverlink.onebot.Segment.text(
@@ -1292,9 +1305,17 @@ public final class CommandSystem {
                     }
                 });
             }
-            data.add("replies", new com.google.gson.JsonArray());
-            java.nio.file.Files.writeString(f, data.toString(),
-                    java.nio.charset.StandardCharsets.UTF_8);
+            if (!handled.isEmpty()) {
+                // JsonArray 没有 removeAll，用 Iterator 逐个移除已处理的行。
+                java.util.Iterator<com.google.gson.JsonElement> it = arr.iterator();
+                while (it.hasNext()) {
+                    if (handled.contains(it.next())) {
+                        it.remove();
+                    }
+                }
+                java.nio.file.Files.writeString(f, data.toString(),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            }
         } catch (Exception e) {
             LOGGER.warn("[MCDR] 轮询桥接失败：{}", e.toString());
         }
