@@ -319,6 +319,49 @@ public final class CommandSystem {
         String sub = space < 0 ? cmd : cmd.substring(0, space);
         String args = space < 0 ? "" : cmd.substring(space + 1).trim();
 
+        // ---- 卡顿告警阈值（#告警 阈值 <tps> <mspt>）----
+        if ("告警".equals(sub) || "lag".equals(sub)) {
+            if (!ctx.isAdmin) {
+                reply.accept(Lang.t("k.0a218a2ed6"));
+                return true;
+            }
+            String a = args == null ? "" : args.trim();
+            if (a.isEmpty() || a.equals("列表") || a.equals("查看")) {
+                double curTps = config.getDouble("system.lag_alert.tps_threshold", 17.0);
+                double curMs = config.getDouble("system.lag_alert.tick_ms_threshold", 100.0);
+                boolean on = config.getBoolean("system.lag_alert.enable", true);
+                reply.accept(Lang.t("lag.title",
+                        on ? Lang.t("lag.on") : Lang.t("lag.off"), curTps, curMs));
+                return true;
+            }
+            String[] pp = a.split("\\s+");
+            if (pp.length >= 3 && pp[0].equals("阈值")) {
+                try {
+                    double tps = Double.parseDouble(pp[1]);
+                    double ms = Double.parseDouble(pp[2]);
+                    config.set("system.lag_alert.tps_threshold", tps);
+                    config.set("system.lag_alert.tick_ms_threshold", ms);
+                    try {
+                        config.save();
+                    } catch (Exception se) {
+                        LOGGER.warn("[告警] 保存配置失败：{}", se.toString());
+                    }
+                    if (announcer != null) {
+                        try {
+                            announcer.reload();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    reply.accept(Lang.t("lag.set", tps, ms));
+                } catch (NumberFormatException ne) {
+                    reply.accept(Lang.t("lag.badnum"));
+                }
+            } else {
+                reply.accept(Lang.t("lag.usage"));
+            }
+            return true;
+        }
+
         // ---- 定时广播（#广播 列表 / #广播 立即 [序号]）----
         // 必须在 handleSystemSwitch 之前拦截，否则「列表/立即」会被当成
         // 非法的开启/关闭参数。
@@ -1961,6 +2004,7 @@ public final class CommandSystem {
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.startup", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.broadcast", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.language", p)).append('\n');
+        sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.lag", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.switch", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.reload", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.klsl", p)).append('\n');
