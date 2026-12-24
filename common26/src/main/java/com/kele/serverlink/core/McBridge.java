@@ -1,0 +1,39 @@
+package com.kele.serverlink.core;
+
+import net.minecraft.server.MinecraftServer;
+
+/**
+ * 平台/版本差异隔离层（抽象基类：需要可变的全局 INSTANCE 字段）。
+ *
+ * <p>把 1.20.1 与 1.21.1 之间、以及各加载器之间不一致的 MC API 收拢到这里，
+ * 上层 ServerLinkCore 只依赖这个接口 —— 三平台共享同一份业务代码。
+ *
+ * <p>每个平台模块提供自己的实现（通过 {@link #set(McBridge)} 在入口注入）。
+ */
+public abstract class McBridge {
+    /** 服务端数据目录（1.20.1 返回 File，1.21.1 返回 Path，统一成 Path）。 */
+    public abstract java.nio.file.Path dataDir(MinecraftServer server);
+
+    /** 每 tick 耗时数组（纳秒）。1.20.1 是字段 tickTimes，1.21.1 是 getTickTimesNanos()。 */
+    public abstract long[] tickTimes(MinecraftServer server);
+
+    /** 当前加载器名（neoforge / forge / fabric），用于状态显示与更新检查文件名。 */
+    public abstract String loader();
+
+    /** 当前 MC 版本（如 1.20.1 / 1.21.1）。 */
+    public abstract String mcVersion();
+
+    // ---- 全局实例（平台入口在初始化时注入） ----
+    private static McBridge instance = null;
+
+    public static void set(McBridge bridge) {
+        instance = bridge;
+    }
+
+    public static McBridge get() {
+        if (instance == null) {
+            throw new IllegalStateException("McBridge 未初始化（平台入口必须先 McBridge.set）");
+        }
+        return instance;
+    }
+}
