@@ -153,6 +153,12 @@ connector:
 - Modrinth：<https://modrinth.com/mod/keleserverlink>
 - 反馈 QQ 群：1129543042
 
+## 🙏 致谢
+
+本模组的产品思路与功能设计参考了 MCDReforged 插件 **GUGUBot** —— 一个在 MC 服务器上长期运行的 QQ 与 Minecraft 聊天互通方案。
+
+特别感谢 GUGUBot 项目及其作者提出的原始思路，以及围绕它形成的社区。
+
 ## 📄 免责声明
 
 本模组为开源软件（MIT），按「现状」提供，不附带任何担保。使用即表示你理解：

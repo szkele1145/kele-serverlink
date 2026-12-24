@@ -33,6 +33,18 @@ public abstract class McBridge {
      */
     public abstract com.mojang.brigadier.arguments.ArgumentType<String> wordArg();
 
+    /**
+     * /kele setconfig &lt;args&gt; 的贪婪字符串参数类型（含空格，路径+值）。
+     *
+     * <p>与 {@link #wordArg()} 同理：26.4 必须用 vanilla 的
+     * {@code net.minecraft.commands.arguments.StringArgument.greedyString()}，
+     * 其余平台用 {@code StringArgumentType.greedyString()}。
+     */
+    public com.mojang.brigadier.arguments.ArgumentType<String> greedyArg() {
+        // 默认实现：Brigadier 原生（26.1–26.3 / 1.20.x 都安全）
+        return com.mojang.brigadier.arguments.StringArgumentType.greedyString();
+    }
+
     /** 从命令上下文取字符串参数值（与 {@link #wordArg()} 配对）。 */
     public abstract String getStringArg(com.mojang.brigadier.context.CommandContext<?> ctx, String name);
 

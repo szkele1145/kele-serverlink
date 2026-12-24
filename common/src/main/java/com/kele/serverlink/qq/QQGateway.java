@@ -30,15 +30,18 @@ import java.util.List;
  * 的策略 —— 而不是让上层用 {@code if (mode == ...)} 分叉，那会重新引入
  * 模式间的不一致。
  */
-public interface QQGateway {
+public interface QQGateway extends com.kele.serverlink.gateway.ChatGateway {
 
     /** 网关类型标识。 */
+    @Override
     String type();
 
     /** 是否已连接。 */
+    @Override
     boolean isConnected();
 
     /** 是否支持获取群成员列表。 */
+    @Override
     boolean supportsMemberList();
 
     /**
@@ -48,6 +51,7 @@ public interface QQGateway {
      * @param segments 消息段
      * @throws QQGatewayException 发送失败
      */
+    @Override
     void sendGroupMessage(String groupId, List<Segment> segments);
 
     /**
@@ -57,6 +61,7 @@ public interface QQGateway {
      * @param segments 消息段
      * @throws QQGatewayException 发送失败
      */
+    @Override
     void sendPrivateMessage(String userId, List<Segment> segments);
 
     /**
@@ -76,6 +81,7 @@ public interface QQGateway {
      * @param fileName 展示用文件名
      * @throws QQGatewayException 发送失败
      */
+    @Override
     default void sendGroupFile(String groupId, String fileUrl, String fileName) {
         throw new UnsupportedOperationException(Lang.t("k.6939e34731"));
     }
@@ -86,6 +92,7 @@ public interface QQGateway {
      * @param groupId 群标识
      * @return 成员标识列表；不支持时返回空列表
      */
+    @Override
     List<String> getGroupMemberList(String groupId);
 
     /**
@@ -96,6 +103,7 @@ public interface QQGateway {
      * @param card    新名片
      * @return 是否成功
      */
+    @Override
     boolean setGroupCard(String groupId, String userId, String card);
 
     /**
@@ -103,7 +111,14 @@ public interface QQGateway {
      *
      * @return 标识；取不到返回空串
      */
+    @Override
     String getSelfId();
+
+    /** QQ 平台标识（绑定系统分组、语言分组用）。 */
+    @Override
+    default String platform() {
+        return "QQ";
+    }
 
     /** 网关层异常（连接失败、协议错误、限额等）。 */
     class QQGatewayException extends RuntimeException {

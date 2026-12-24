@@ -143,6 +143,18 @@ public final class VoteSystem {
      */
     public String handleKeyword(boolean isGroup, String groupId, String userId,
                                 String displayName, boolean isAdmin, String text) {
+        return handleKeyword(isGroup, groupId, userId, displayName, isAdmin, text,
+                PLATFORM_QQ);
+    }
+
+    /**
+     * 处理一条群消息里的投票关键词（v1.0.4 多通道：指定平台）。
+     *
+     * @param platform 平台标识（QQ / Telegram / Discord）
+     */
+    public String handleKeyword(boolean isGroup, String groupId, String userId,
+                                String displayName, boolean isAdmin, String text,
+                                String platform) {
         if (!enabled() || text == null || text.isEmpty()) {
             return null;
         }
@@ -150,7 +162,25 @@ public final class VoteSystem {
             // 投票是群内集体行为：私聊不参与（原版同样按群消息处理）
             return null;
         }
+        // 平台上下文（投票资格按平台算：QQ 群只认 QQ 账号，TG 群只认 TG 账号）
+        String prevPlatform = currentPlatform.get();
+        currentPlatform.set(platform == null || platform.isEmpty() ? PLATFORM_QQ : platform);
+        try {
+            return handleKeywordInner(isGroup, groupId, userId, displayName, isAdmin, text);
+        } finally {
+            if (prevPlatform == null) {
+                currentPlatform.remove();
+            } else {
+                currentPlatform.set(prevPlatform);
+            }
+        }
+    }
 
+    /** 当前投票所在的平台（线程级上下文）。 */
+    private static final ThreadLocal<String> currentPlatform = new ThreadLocal<>();
+
+    private String handleKeywordInner(boolean isGroup, String groupId, String userId,
+                                      String displayName, boolean isAdmin, String text) {
         // 弃票
         for (String kw : withdrawKeywords) {
             if (!kw.isEmpty() && text.startsWith(kw)) {
@@ -216,7 +246,7 @@ public final class VoteSystem {
     /** 发起投票。 */
     private String doStart(VoteTypeConfig type, boolean consult, String userId,
                            String displayName, boolean isAdmin) {
-        Set<String> eligible = eligibleVoters();
+        Set<String> eligible = eligibleVoters(currentPlatform.get());
 
         if (!isAdmin) {
             if (!eligible.contains(userId)) {
@@ -504,30 +534,39 @@ public final class VoteSystem {
     // ------------------------------------------------------------------ //
 
     /**
-     * 计算有资格投票者（QQ 号集合）。
+     * 计算有资格投票者（某平台的账号 id 集合）。
      *
      * <p>规则：在线 **且** 已绑定。未绑定的在线玩家**跳过**，不影响别人
      * （原版旧实现直接 return 空集合，一个人没绑定就让全员失去资格）。
+     *
+     * <p>v1.0.4：投票按平台隔离 —— QQ 群的投票只认 QQ 账号，TG 群的
+     * 投票只认 TG 账号（绑定系统本来就按平台分组）。
      */
-    public Set<String> eligibleVoters() {
+    public Set<String> eligibleVoters(String platform) {
         Set<String> eligible = new LinkedHashSet<>();
         MinecraftServer server = serverSupplier.get();
         if (server == null) {
             return eligible;
         }
+        String plat = platform == null || platform.isEmpty() ? PLATFORM_QQ : platform;
         List<String> online = ServerQuery.onlinePlayers(server);
         for (String name : online) {
             BoundSystem.Player p = boundSystem.findByName(name);
             if (p == null) {
                 continue;
             }
-            for (String account : p.accounts.getOrDefault(PLATFORM_QQ, List.of())) {
+            for (String account : p.accounts.getOrDefault(plat, List.of())) {
                 if (account != null && !account.isEmpty()) {
                     eligible.add(account);
                 }
             }
         }
         return eligible;
+    }
+
+    /** 兼容旧调用（按 QQ 平台）。 */
+    public Set<String> eligibleVoters() {
+        return eligibleVoters(PLATFORM_QQ);
     }
 
     /** 管理器（供上层查询/测试）。 */

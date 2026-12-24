@@ -34,6 +34,12 @@ public final class FabricMcBridge extends McBridge {
     }
 
     @Override
+    public com.mojang.brigadier.arguments.ArgumentType<String> greedyArg() {
+        // 26.4：同 wordArg，贪婪匹配也要 vanilla 包装
+        return net.minecraft.commands.arguments.StringArgument.greedyString();
+    }
+
+    @Override
     public String getStringArg(com.mojang.brigadier.context.CommandContext<?> ctx, String name) {
         return net.minecraft.commands.arguments.StringArgument.getString(ctx, name);
     }
