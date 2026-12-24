@@ -1,0 +1,92 @@
+// Forge 1.20.1 构建（v1.0.4 起改用 ForgeGradle）
+//
+// 为什么改：之前这个平台是用 javac 手工编译的（tools/build_forge.ps1），
+// 依赖写死在脚本里指向本机 Gradle 缓存 —— 缓存一清理就构建不了
+// （"forge-1.20.1-47.3.0.jar" 找不到）。改用 Gradle 后依赖由仓库解析，
+// 缓存清空也能重新拉。
+//
+// 插件来源：ForgeGradle 只在 maven.minecraftforge.net，
+// 阿里云镜像没有 → 必须显式加回仓库列表（见 C:\gradle-home\init.d\mirror.init.gradle）。
+buildscript {
+    repositories {
+        maven { url 'https://maven.minecraftforge.net/' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.+'
+    }
+}
+
+apply plugin: 'net.minecraftforge.gradle'
+apply plugin: 'java'
+
+version = '1.0.4'
+group = 'com.kele.serverlink'
+
+base {
+    // 发布资产统一命名：keleserverlink-<游戏版本>-<加载器>-<模组版本>.jar
+    // （ForgeGradle 默认会在版本里拼 -47.2.0 后缀，这里用 archivesName + version 控制）
+    archivesName = 'keleserverlink-1.20.1-forge'
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+    // 注意：这里不能再写 version 语句 —— ForgeGradle 会用它覆盖 project.version，
+    // 导致 mods.toml 里的 ${version} 展开成 1.20.1-47.2.0。
+    // Forge 版本由下方 dependencies 的坐标指定。
+    runs {
+        client {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            mods {
+                keleserverlink {
+                    source sourceSets.main
+                }
+            }
+        }
+        server {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            mods {
+                keleserverlink {
+                    source sourceSets.main
+                }
+            }
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+    // 模组端只用到 MC + gson（语言包解析），无三方依赖
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+    withSourcesJar()
+}
+
+// 共享业务源码
+sourceSets.main.java.srcDirs += ['../common/src/main/java']
+sourceSets.main.resources.srcDirs += ['../common/src/main/resources']
+
+// 排除其它平台的元数据（common 资源里带了 neoforge.mods.toml，
+// 混进 forge jar 会让 Modrinth 的 loader 检测混乱）
+processResources {
+    exclude 'META-INF/neoforge.mods.toml'
+    inputs.property 'version', project.version
+    filesMatching('META-INF/mods.toml') {
+        expand version: project.version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}

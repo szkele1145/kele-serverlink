@@ -504,30 +504,39 @@ public final class VoteSystem {
     // ------------------------------------------------------------------ //
 
     /**
-     * 计算有资格投票者（QQ 号集合）。
+     * 计算有资格投票者（某平台的账号 id 集合）。
      *
      * <p>规则：在线 **且** 已绑定。未绑定的在线玩家**跳过**，不影响别人
      * （原版旧实现直接 return 空集合，一个人没绑定就让全员失去资格）。
+     *
+     * <p>v1.0.4：投票按平台隔离 —— QQ 群的投票只认 QQ 账号，TG 群的
+     * 投票只认 TG 账号（绑定系统本来就按平台分组）。
      */
-    public Set<String> eligibleVoters() {
+    public Set<String> eligibleVoters(String platform) {
         Set<String> eligible = new LinkedHashSet<>();
         MinecraftServer server = serverSupplier.get();
         if (server == null) {
             return eligible;
         }
+        String plat = platform == null || platform.isEmpty() ? PLATFORM_QQ : platform;
         List<String> online = ServerQuery.onlinePlayers(server);
         for (String name : online) {
             BoundSystem.Player p = boundSystem.findByName(name);
             if (p == null) {
                 continue;
             }
-            for (String account : p.accounts.getOrDefault(PLATFORM_QQ, List.of())) {
+            for (String account : p.accounts.getOrDefault(plat, List.of())) {
                 if (account != null && !account.isEmpty()) {
                     eligible.add(account);
                 }
             }
         }
         return eligible;
+    }
+
+    /** 兼容旧调用（按 QQ 平台）。 */
+    public Set<String> eligibleVoters() {
+        return eligibleVoters(PLATFORM_QQ);
     }
 
     /** 管理器（供上层查询/测试）。 */

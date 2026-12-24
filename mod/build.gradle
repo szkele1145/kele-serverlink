@@ -18,30 +18,37 @@
 // 用固定路径而非版本坐标：这些 jar 只存在于本机缓存，离线构建时
 // 坐标解析会因 metadata 索引版本不匹配而失败（详见上方注释）。
 buildscript {
+    repositories {
+        // 本地 file:// 仓库优先：JVM 直连 maven.neoforged.net 会 SSL 超时
+        // （中间盒问题，见 C:\gradle-home\init.d\mirror.init.gradle 顶部说明），
+        // 依赖用 PowerShell 下载后放进本地仓库。
+        // 注意：路径含中文（"vibe coding工程"）→ 必须用 file() 而不是
+        // url 'file://...' 字符串，后者会在 Gradle 内部 URI→File 转换时报
+        // "Cannot convert URI ... to a file"。
+        maven {
+            name = 'localrepo'
+            url = uri(new File(rootDir, '../localrepo').toURI())
+        }
+        maven { url = 'https://maven.neoforged.net/releases' }
+        mavenCentral()
+    }
     dependencies {
-        // 直接用本地缓存里的 jar 文件做 classpath：Gradle 对 **文件依赖**
-        // 不做仓库解析，因此完全绕开 marker 解析与离线元数据匹配问题。
-        // 插件本体只有一个运行时依赖（gradle-idea-ext），也在同一缓存里，
-        // 显式一并引入。
-        //
-        // 注意：buildscript {} 有独立作用域，看不到外层脚本的变量，
-        // 所以路径必须在块内重新计算。
-        def gradleHome = System.getenv('GRADLE_USER_HOME') ?: "${System.getProperty('user.home')}\\.gradle"
-        classpath files(
-            "${gradleHome}/caches/modules-2/files-2.1/net.neoforged/moddev-gradle/2.0.78/eea2c79510c9f1abca885f9379328a376684185e/moddev-gradle-2.0.78.jar",
-            "${gradleHome}/caches/modules-2/files-2.1/gradle.plugin.org.jetbrains.gradle.plugin.idea-ext/gradle-idea-ext/1.1.9/9d2149869b8d078281559e55eb3c8a7ce3005ede/gradle-idea-ext-1.1.9.jar",
-        )
+        // 标准坐标：插件本体（不是 marker）。
+        // 之前写死本机缓存的 jar 路径，缓存被清理后构建直接失败
+        // （"Plugin with id 'net.neoforged.moddev' not found" —— 文件依赖
+        //  不参与仓库解析，路径失效就再也拉不回来）。
+        classpath 'net.neoforged:moddev-gradle:2.0.78'
     }
 }
 
 apply plugin: 'java'
 apply plugin: 'net.neoforged.moddev'
 
-version = '1.0.3'
+version = '1.0.4'
 group = 'com.kele.serverlink'
 
 base {
-    archivesName = 'keleserverlink'
+    archivesName = 'keleserverlink-1.21.1-neoforge'
 }
 
 java {
@@ -109,7 +116,12 @@ jar {
 processResources {
     def stamp = System.currentTimeMillis()
     inputs.property('buildStamp', stamp)
+    inputs.property 'version', project.version
     filesMatching('META-INF/keleserverlink-build.txt') {
         expand(buildTime: stamp)
+    }
+    // 版本号随构建走（发版时只改 build.gradle 一处，避免漏改）
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand version: project.version
     }
 }

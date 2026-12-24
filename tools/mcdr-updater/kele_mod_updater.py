@@ -25,8 +25,13 @@ from mcdreforged.api.all import *
 # --------------------------------------------------------------------------- #
 DEFAULT_CONFIG = {
     "repo": "szkele1145/kele-serverlink",
-    "minecraft_version": "1.21.1",
+    # "auto" = 自动检测服务端 MC 版本与加载器（v1.1 新增，推荐）
+    # 填具体值则强制使用，例如 "1.21.1" / "26.4"
+    "minecraft_version": "auto",
+    # "auto" = 自动检测（neoforge / forge / fabric）；其他值强制指定
+    "loader": "auto",
     "prefer_web": True,
+    # 自动检测时按「加载器」匹配资产；手动指定时用这个模式
     "asset_pattern": r"keleserverlink-.*-neoforge-.*\.jar",
     "mods_dir": "mods",
     "auto_update_on_start": True,
@@ -40,6 +45,116 @@ DEFAULT_CONFIG = {
     # 版本号可能被重复使用（都叫 v1.0.0），日期不会。
     "compare_by_date": True,
 }
+
+
+# --------------------------------------------------------------------------- #
+# 服务端版本 / 加载器自动检测（v1.1）
+# --------------------------------------------------------------------------- #
+# 各加载器在 Release 资产名里的标识
+LOADER_TOKENS = ("neoforge", "forge", "fabric")
+
+# 加载器 → 对应资产名里的标识（fabric 的文件名是 keleserverlink-fabric-…）
+LOADER_ALIAS = {
+    "neoforge": "neoforge",
+    "forge": "forge",
+    "fabric": "fabric",
+    "quilt": "fabric",     # Quilt 兼容 Fabric
+}
+
+
+def detect_minecraft_version(server: PluginServerInterface) -> str:
+    """检测服务端 MC 版本。
+
+    优先用 MCDR 自己解析出来的 server_information.version（它从服务端
+    启动输出里提取，最准）；拿不到时回退到看服务端目录里的 jar 名。
+    """
+    try:
+        info = server.get_server_information()
+        v = getattr(info, "version", None)
+        if v:
+            m = re.match(r"\s*(\d+(?:\.\d+)*)", str(v))
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    # 回退：服务端目录里的 jar 名（forge-1.20.1-47.2.0.jar / fabric-server-*.jar）
+    # 优先匹配「已知加载器前缀 + 版本号」的形态，避免把别的数字
+    # （如 universal jar 的构建号）当成 MC 版本。
+    try:
+        d = _server_dir(server)
+        for n in sorted(os.listdir(d)):
+            if not n.endswith(".jar"):
+                continue
+            if n.startswith("keleserverlink"):
+                continue
+            for pat in (r"^(?:neoforge|forge|fabric-server|fabric|quilt)[-.]"
+                        r"(\d+\.\d+(?:\.\d+)?)",
+                        r"^minecraft_server[.-](\d+\.\d+(?:\.\d+)?)",
+                        r"(\d+\.\d+\.\d+)"):
+                m = re.search(pat, n, re.IGNORECASE)
+                if m:
+                    return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def detect_loader(server: PluginServerInterface) -> str:
+    """检测服务端加载器（neoforge / forge / fabric）。
+
+    判据（按可靠性排序）：
+    1. 服务端目录里有 {@code neoforge-*.jar} / {@code forge-*.jar}
+       / {@code fabric-server-*.jar} → 对应加载器；
+    2. mods 目录里有 {@code neoforge-*.jar}（NeoForge 的版本 jar 放 mods）
+       / {@code forge-*.jar}；
+    3. 启动脚本或服务端目录里的 universal jar。
+    """
+    dirs = []
+    try:
+        dirs.append(_server_dir(server))
+    except Exception:
+        pass
+    try:
+        dirs.append(_mods_dir(server, "mods"))
+    except Exception:
+        pass
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except Exception:
+            continue
+        for n in names:
+            low = n.lower()
+            if not low.endswith(".jar"):
+                continue
+            if low.startswith("neoforge-") or "neoforge-" in low:
+                return "neoforge"
+            if low.startswith("forge-") or "forge-" in low:
+                # neoforge 已先判掉，剩下的是 forge
+                return "forge"
+            if "fabric-server" in low or low.startswith("fabric-"):
+                return "fabric"
+    # 服务端本体是 universal jar 时，看 libs 里的加载器
+    return ""
+
+
+def asset_pattern_for(loader: str) -> str:
+    """按加载器生成资产匹配模式。
+
+    资产命名：keleserverlink-&lt;mc版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar
+    例：keleserverlink-26.4-fabric-1.0.4.jar / keleserverlink-1.21.1-neoforge-1.0.4.jar
+    """
+    tok = LOADER_ALIAS.get(loader.lower(), loader.lower())
+    if not tok:
+        return r"keleserverlink-.*\.jar"
+    return rf"keleserverlink-.*-{re.escape(tok)}-.*\.jar"
+
+
+def asset_name_for(mc_version: str, loader: str, tag: str) -> str:
+    """按规则拼出资产文件名（网页方式拿不到 assets 列表时用）。"""
+    version = tag[1:] if tag[:1] in ("v", "V") else tag
+    tok = LOADER_ALIAS.get(loader.lower(), loader.lower())
+    return f"keleserverlink-{mc_version}-{tok}-{version}.jar"
 
 
 def _config_path(server: PluginServerInterface):
@@ -62,6 +177,48 @@ def load_config(server: PluginServerInterface) -> dict:
                 json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
     except Exception as e:
         server.logger.warning(f"[Updater] 读取配置失败，使用默认值: {e}")
+    return cfg
+
+
+def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
+    """把 'auto' 占位解析成实际值（v1.1）。
+
+    - {@code minecraft_version: "auto"} → 检测服务端 MC 版本
+    - {@code loader: "auto"} → 检测加载器
+    - {@code asset_pattern} → 按检测到的加载器重新生成
+
+    结果写回 cfg（内存副本，不落盘 —— 用户改配置仍然优先）。
+    检测失败时保持原配置并给出明确提示，不静默用错版本。
+    """
+    mc = str(cfg.get("minecraft_version", "auto")).strip()
+    loader = str(cfg.get("loader", "auto")).strip().lower()
+
+    if mc == "auto":
+        detected = detect_minecraft_version(server)
+        if detected:
+            mc = detected
+            server.logger.info(f"[Updater] 自动检测到服务端 MC 版本：{mc}")
+        else:
+            mc = "1.21.1"
+            server.logger.warning(
+                "[Updater] 未能自动检测 MC 版本，回退 1.21.1"
+                "（可在 config.json 里显式填写 minecraft_version）")
+
+    if loader == "auto":
+        detected = detect_loader(server)
+        if detected:
+            loader = detected
+            server.logger.info(f"[Updater] 自动检测到服务端加载器：{loader}")
+        else:
+            loader = "neoforge"
+            server.logger.warning(
+                "[Updater] 未能自动检测加载器，回退 neoforge"
+                "（可在 config.json 里显式填写 loader）")
+
+    cfg["minecraft_version"] = mc
+    cfg["loader"] = loader
+    cfg["_detected_loader"] = loader
+    cfg["asset_pattern"] = asset_pattern_for(loader)
     return cfg
 
 
@@ -96,11 +253,14 @@ def fetch_latest_tag_via_web(cfg: dict):
 def asset_from_tag(cfg: dict, tag: str):
     """按文件名规则从 tag 拼出资产（网页方式拿不到 assets 列表时用）。
 
-    规则：keleserverlink-<mc版本>-neoforge-<版本>.jar，版本 = tag 去掉 v。
+    规则：keleserverlink-&lt;mc版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar，版本 = tag 去掉 v。
     """
     version = tag[1:] if tag[:1] in ("v", "V") else tag
     mc = cfg.get("minecraft_version", "1.21.1")
-    name = f"keleserverlink-{mc}-neoforge-{version}.jar"
+    loader = cfg.get("loader", "auto")
+    if loader == "auto":
+        loader = cfg.get("_detected_loader", "neoforge")
+    name = asset_name_for(mc, loader, tag)
     url = f"https://github.com/{cfg['repo']}/releases/download/{tag}/{name}"
     return {"name": name, "browser_download_url": url, "tag_name": tag}
 
@@ -313,11 +473,23 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
     download(server, cfg, asset["browser_download_url"], target + ".download")
     os.replace(target + ".download", target)
 
-    # 备份/清理旧版
-    if cfg.get("keep_backup") and existing:
+    # 备份/清理旧版。兜底扫整个 mods 目录里所有 keleserverlink jar：
+    # 旧版本（≤1.0.3）的文件名是旧格式（keleserverlink-fabric-…-1.0.3.jar），
+    # 不匹配新 asset_pattern，不兜底的话会和新 jar 同时留在 mods/ 里造成重复加载。
+    stale = []
+    try:
+        for n in os.listdir(mods_dir):
+            if (n.endswith(".jar") and n.lower().startswith("keleserverlink")
+                    and n != name and "sources" not in n):
+                stale.append(os.path.join(mods_dir, n))
+    except Exception:
+        pass
+    # pattern 内的旧 jar（重名/旧版本）+ 兜底扫出的旧命名 jar，合并去重
+    all_old = list(dict.fromkeys(existing + stale))
+    if cfg.get("keep_backup") and all_old:
         backup_dir = os.path.join(mods_dir, ".backup")
         os.makedirs(backup_dir, exist_ok=True)
-        for old in existing:
+        for old in all_old:
             if os.path.basename(old) == name:
                 continue
             try:
@@ -325,8 +497,8 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
                 server.logger.info(f"[Updater] 旧版已备份: {os.path.basename(old)}")
             except Exception as e:
                 server.logger.warning(f"[Updater] 备份旧版失败: {e}")
-    else:
-        for old in existing:
+    elif all_old:
+        for old in all_old:
             if os.path.basename(old) != name:
                 try:
                     os.remove(old)
@@ -438,6 +610,11 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tu
 
     所有异常都在这里兜住，绝不影响开服。
     """
+    # 自动检测服务端版本与加载器（v1.1）：配置里写 "auto" 时在此解析
+    try:
+        cfg = resolve_runtime_config(server, cfg)
+    except Exception as e:
+        server.logger.warning(f"[Updater] 自动检测服务端信息失败（沿用配置）: {e!r}")
     mods_dir = _mods_dir(server, cfg["mods_dir"])
     try:
         release = fetch_release(cfg)
@@ -472,7 +649,15 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tu
                           f"（本地 {fmt_ts(local_ts)}，远端 {fmt_ts(remote_ts)}）")
         elif local_size <= 0:
             mod_need = True
-            mod_detail = "mods 目录里没有匹配的 jar"
+            # 旧版本（≤1.0.3）jar 是旧命名格式，匹配不到新 pattern ——
+            # 提示用户这是「命名升级」，装完新 jar 旧 jar 会被自动备份/清理。
+            stale = [n for n in (os.listdir(mods_dir) if os.path.isdir(mods_dir) else [])
+                     if n.lower().startswith("keleserverlink") and n.endswith(".jar")]
+            if stale:
+                mod_detail = (f"检测到旧命名格式的 jar（{stale[0]}），"
+                              f"将安装新命名 jar 并自动备份旧版")
+            else:
+                mod_detail = "mods 目录里没有匹配的 jar"
         else:
             mod_detail = "远端信息缺失，无法判断 mod 是否需要更新"
 
@@ -558,7 +743,7 @@ def _calc_bridge_path(server):
     BRIDGE = os.path.join(_mcdr_root, wd, "config", "keleserverlink",
                           "mcdr_bridge.json")
 POLL = 0.3
-VERSION = "1.0"
+VERSION = "1.1"
 
 _hit_files = {}  # token -> list of reply lines (suppressed from console)
 

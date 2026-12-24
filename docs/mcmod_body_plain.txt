@@ -1,0 +1,10 @@
+kele's ServerLink（可乐的群服互通）是一款将 QQ 群、Telegram、Discord 与 Minecraft 服务器互联的服务端模组。
+
+支持群聊与游戏的聊天互通、玩家进出、死亡及成就播报、账号绑定与白名单、群内命令管理、关键词自动回复、投票表决、定时广播等功能。模组以单个服务端 mod 的形态实现，不需要额外的插件框架，也不需要开启 RCON。在群聊里可以直接和服务器里的玩家说话，游戏里的聊天也会转发回群里。
+
+支持 Fabric 1.20.1、Fabric 26.1 至 26.4、Forge 1.20.1、NeoForge 1.21.1。仅服务端需要安装，Fabric 版还需额外安装 Fabric API。
+
+本模组的产品思路与功能设计参考了 MCDReforged 插件 GUGUBot。特别感谢 GUGUBot 项目及其作者提出的原始思路，以及围绕它形成的社区。
+
+问题反馈：https://github.com/szkele1145/kele-serverlink/issues
+Modrinth：https://modrinth.com/mod/keleserverlink

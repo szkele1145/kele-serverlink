@@ -1002,5 +1002,7 @@
   "wizard.type.3": "3. Weekly (weekday + time)",
   "wizard.type.4": "4. Monthly (day of month + time)",
   "wizard.type.5": "5. Every N seconds",
-  "wizard.type.cancel": "9. Cancel"
+  "wizard.type.cancel": "9. Cancel",
+  "kele.help.test": "/kele test  self-check report",
+  "k.6f2a09a1b3": "not enabled"
 }

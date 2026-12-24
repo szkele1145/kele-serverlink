@@ -1002,5 +1002,7 @@
   "wizard.type.3": "3. 每周（指定星期 + 时间）",
   "wizard.type.4": "4. 每月（指定几号 + 时间）",
   "wizard.type.5": "5. 按间隔（每隔 N 秒）",
-  "wizard.type.cancel": "9. 取消"
+  "wizard.type.cancel": "9. 取消",
+  "kele.help.test": "/kele test  一键自检报告",
+  "k.6f2a09a1b3": "未启用"
 }

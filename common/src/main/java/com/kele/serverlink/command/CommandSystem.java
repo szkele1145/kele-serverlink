@@ -45,6 +45,8 @@ public final class CommandSystem {
 
     /** 命令执行上下文。 */
     public static final class Context {
+        /** 平台标识（QQ / Telegram / Discord）—— 绑定系统按平台分组。 */
+        public final String platform;
         /** 是否群聊。 */
         public final boolean isGroup;
         /** 群标识。 */
@@ -57,19 +59,33 @@ public final class CommandSystem {
          * 不用实例字段传状态）。 */
         public final boolean isAdmin;
 
-        public Context(boolean isGroup, String groupId, String userId, String displayName,
-                       boolean isAdmin) {
+        public Context(String platform, boolean isGroup, String groupId, String userId,
+                       String displayName, boolean isAdmin) {
+            this.platform = platform == null || platform.isEmpty() ? PLATFORM_QQ : platform;
             this.isGroup = isGroup;
             this.groupId = groupId;
             this.userId = userId;
             this.displayName = displayName == null ? "" : displayName;
             this.isAdmin = isAdmin;
         }
+
+        /** 兼容旧构造（默认 QQ 平台）。 */
+        public Context(boolean isGroup, String groupId, String userId, String displayName,
+                       boolean isAdmin) {
+            this(PLATFORM_QQ, isGroup, groupId, userId, displayName, isAdmin);
+        }
+
+        /** 绑定系统用的平台名。 */
+        public String bindPlatform() {
+            return platform;
+        }
     }
 
     private final YamlConfig config;
     private final BoundSystem boundSystem;
     private final QQGateway gateway;
+    /** 多通道网关管理器（v1.0.4）。 */
+    private final com.kele.serverlink.gateway.ChatGatewayManager gatewayManager;
     /** 白名单管理（可为 null —— 服务器尚未就绪时）。 */
     private com.kele.serverlink.whitelist.WhitelistManager whitelistManager;
     /** 违禁词系统。 */
@@ -151,6 +167,36 @@ public final class CommandSystem {
         return groupLanguages.getOrDefault(groupId, com.kele.serverlink.util.Lang.current());
     }
 
+    /**
+     * 取某平台某群的语言（v1.0.4 多通道）。
+     *
+     * <p>键统一用「平台:群号」，不同平台的同名 id 彻底隔离；
+     * QQ 平台兼容 v1.0.3 的旧键（纯群号），升级不丢设置。
+     */
+    public String langOf(String platform, String groupId) {
+        if (groupId == null || groupId.isEmpty()) {
+            return com.kele.serverlink.util.Lang.current();
+        }
+        String key = langKey(platform, groupId);
+        String v = groupLanguages.get(key);
+        if (v != null) {
+            return v;
+        }
+        if (PLATFORM_QQ.equals(platform)) {
+            String legacy = groupLanguages.get(groupId);
+            if (legacy != null) {
+                return legacy;
+            }
+        }
+        return com.kele.serverlink.util.Lang.current();
+    }
+
+    /** 语言分组键：平台:群号。 */
+    public static String langKey(String platform, String groupId) {
+        String plat = platform == null || platform.isEmpty() ? PLATFORM_QQ : platform;
+        return plat + ":" + (groupId == null ? "" : groupId);
+    }
+
     /** 设置该群的语言（并写进 config.yml 持久化）。 */
     public void setGroupLanguage(String groupId, String lang) {
         if (groupId == null || groupId.isEmpty() || lang == null || lang.isEmpty()) {
@@ -201,6 +247,13 @@ public final class CommandSystem {
     private com.kele.serverlink.system.StartupCommands startupCommands;
     /** 配置检验。 */
     private com.kele.serverlink.system.ConfigChecker configChecker;
+    /** 配置编辑（v1.0.4：群里/私聊直接改 config.yml）。 */
+    private com.kele.serverlink.system.ConfigEditor configEditor;
+
+    /** 注入配置编辑。 */
+    public void setConfigEditor(com.kele.serverlink.system.ConfigEditor editor) {
+        this.configEditor = editor;
+    }
     /** 活跃白名单。 */
     private com.kele.serverlink.system.ActiveWhiteList activeWhiteList;
 
@@ -232,9 +285,16 @@ public final class CommandSystem {
     private net.minecraft.server.MinecraftServer server;
 
     public CommandSystem(YamlConfig config, BoundSystem boundSystem, QQGateway gateway) {
+        this(config, boundSystem, gateway, null);
+    }
+
+    /** 多通道构造（v1.0.4）。 */
+    public CommandSystem(YamlConfig config, BoundSystem boundSystem, QQGateway gateway,
+                         com.kele.serverlink.gateway.ChatGatewayManager gatewayManager) {
         this.config = config;
         this.boundSystem = boundSystem;
         this.gateway = gateway;
+        this.gatewayManager = gatewayManager;
     }
 
     /** 设置白名单管理器。 */
@@ -308,7 +368,7 @@ public final class CommandSystem {
         // 保存外层可能已设的群语言：命令结束后要**恢复**而非清空，否则外层
         // （handleQQMessage）后续文案会回退到全局语言（真机自查抓到）。
         String prevLang = com.kele.serverlink.util.Lang.peekContextLanguage();
-        com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.groupId));
+        com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.platform, ctx.groupId));
         try {
             return executeInner(command, ctx, reply);
         } finally {
@@ -489,6 +549,10 @@ public final class CommandSystem {
             case "项目信息":
                 reply.accept(projectInfoText());
                 return true;
+            case "测试":
+            case "test":
+            case "自检":
+                return handleSelfTest(reply);
             case "设置群名":
             case "群名":
                 return handleSetGroupName(args, ctx, reply);
@@ -521,6 +585,11 @@ public final class CommandSystem {
                 }
                 reply.accept(startupCommands.handleCommand(args, ctx.isAdmin));
                 return true;
+            case "改配置":
+            case "改设置":
+            case "setconfig":
+            case "config":
+                return handleEditConfig(args, ctx, reply);
             case "配置检验":
             case "configcheck":
                 if (configChecker == null) {
@@ -1021,7 +1090,10 @@ public final class CommandSystem {
             reply.accept(Lang.t("mcdr.bridge.offline"));
             return true;
         }
-        writeMcdrBridgeRequest(cmd, ctx.groupId);
+        // group 带平台前缀（qq:123 / telegram:456 / discord:789）：多平台
+        // 接入同一 MCDR 时回传能区分来源，不会把 A 平台的消息发到 B 群
+        writeMcdrBridgeRequest(cmd, ctx.bindPlatform().toLowerCase()
+                + ":" + (ctx.groupId == null ? "" : ctx.groupId));
         // 同时开控制台捕获窗（QB 等插件用 say 输出，文件里拿不到）
         consoleCaptureGroup = ctx.groupId;
         consoleCaptureBuf.setLength(0);
@@ -1260,7 +1332,21 @@ public final class CommandSystem {
                     continue;
                 }
                 com.google.gson.JsonObject item = el.getAsJsonObject();
-                String group = item.has("group") ? item.get("group").getAsString() : "";
+        // 回传 group 带平台前缀（写入时就是 qq:123 格式），剥前缀得到群号，
+        // 前缀决定发到哪个平台
+        String group = item.has("group") ? item.get("group").getAsString() : "";
+        String replyPlatform = "QQ";
+        if (group.contains(":")) {
+            int ci = group.indexOf(':');
+            String pf = group.substring(0, ci).toLowerCase();
+            replyPlatform = switch (pf) {
+                case "qq", "onebot" -> "QQ";
+                case "telegram", "tg" -> "Telegram";
+                case "discord", "dc" -> "Discord";
+                default -> "QQ";
+            };
+            group = group.substring(ci + 1);
+        }
                 String text = item.has("text") ? item.get("text").getAsString() : "";
                 // 空 group 无法投递：用当前捕获群兜底；仍为空则丢弃这一条，
                 // 但不能因为它阻塞其它群的回复。
@@ -1276,12 +1362,17 @@ public final class CommandSystem {
                     continue;
                 }
                 text = text.replaceAll("§.", "");
-                byGroup.computeIfAbsent(group, k -> new java.util.ArrayList<>()).add(text);
+                // 同一群号可能来自不同平台（前缀区分），key 带平台避免串台
+                byGroup.computeIfAbsent(replyPlatform + "|" + group,
+                        k -> new java.util.ArrayList<>()).add(text);
                 handled.add(el);
             }
             if (!byGroup.isEmpty()) {
                 for (var entry : byGroup.entrySet()) {
-                    final String gid = entry.getKey();
+                    // key = "平台|群号"（写入时前缀决定平台）
+                    int sep = entry.getKey().indexOf('|');
+                    final String gid = sep >= 0
+                            ? entry.getKey().substring(sep + 1) : entry.getKey();
                     final String joined = String.join("\n", entry.getValue());
                     // 整批一条消息、一次异步发送 → 顺序稳定、不刷屏
                     java.util.concurrent.CompletableFuture.runAsync(() -> {
@@ -1440,7 +1531,7 @@ public final class CommandSystem {
 
         // 玩家名已被其他账号绑定 → 拒绝（旧插件 is_name_bound_by_other_user
         // 等价检查；同一账号重复绑同名是幂等操作，放行）
-        if (boundSystem.isNameBoundByOther(playerName, PLATFORM_QQ, targetUser)) {
+        if (boundSystem.isNameBoundByOther(playerName, ctx.bindPlatform(), targetUser)) {
             reply.accept(Lang.t("k.bb757d94ba") + playerName + Lang.t("k.37f7518657"));
             return true;
         }
@@ -1449,7 +1540,7 @@ public final class CommandSystem {
         int maxJava = config.getInt("system.bound.max_java_bound", 1);
         int maxBedrock = config.getInt("system.bound.max_bedrock_bound", 1);
         if (!ctx.isAdmin) {
-            BoundSystem.Player existing = boundSystem.findByAccount(PLATFORM_QQ, targetUser);
+            BoundSystem.Player existing = boundSystem.findByAccount(ctx.bindPlatform(), targetUser);
             int count = 0;
             if (existing != null) {
                 count = isBedrock ? existing.bedrockName.size() : existing.javaName.size();
@@ -1461,7 +1552,7 @@ public final class CommandSystem {
             }
         }
 
-        BoundSystem.Player player = boundSystem.bind(PLATFORM_QQ, targetUser, playerName, isBedrock);
+        BoundSystem.Player player = boundSystem.bind(ctx.bindPlatform(), targetUser, playerName, isBedrock);
         if (player == null) {
             reply.accept(Lang.t("k.a3cdc0e629"));
             return true;
@@ -1515,13 +1606,13 @@ public final class CommandSystem {
         // **先取快照再解绑**：unbind 会清掉账号索引，之后再 findByAccount
         // 必然返回 null，白名单就永远清不掉（审查发现）。查询顺序不能反。
         java.util.List<String> namesBefore = new java.util.ArrayList<>();
-        BoundSystem.Player beforeAcc = boundSystem.findByAccount(PLATFORM_QQ, targetAccount);
+        BoundSystem.Player beforeAcc = boundSystem.findByAccount(ctx.bindPlatform(), targetAccount);
         if (beforeAcc != null) {
             namesBefore.add(beforeAcc.name);
             namesBefore.addAll(beforeAcc.javaName);
             namesBefore.addAll(beforeAcc.bedrockName);
         }
-        boolean ok = boundSystem.unbind(PLATFORM_QQ, targetAccount, playerName);
+        boolean ok = boundSystem.unbind(ctx.bindPlatform(), targetAccount, playerName);
         if (!ok) {
             reply.accept(Lang.t("k.01fe6205fa"));
             return true;
@@ -1552,7 +1643,7 @@ public final class CommandSystem {
 
     /** 绑定列表。 */
     private boolean handleList(Context ctx, java.util.function.Consumer<String> reply) {
-        BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
+        BoundSystem.Player player = boundSystem.findByAccount(ctx.bindPlatform(), ctx.userId);
         if (player == null) {
             reply.accept(Lang.t("k.fd4bc6595b"));
             return true;
@@ -1570,7 +1661,7 @@ public final class CommandSystem {
 
     /** 我是谁。 */
     private boolean handleWhoAmI(Context ctx, java.util.function.Consumer<String> reply) {
-        BoundSystem.Player player = boundSystem.findByAccount(PLATFORM_QQ, ctx.userId);
+        BoundSystem.Player player = boundSystem.findByAccount(ctx.bindPlatform(), ctx.userId);
         StringBuilder sb = new StringBuilder();
         sb.append(Lang.t("k.59bd3b6ed5")).append(ctx.userId);
         if (ctx.isGroup) {
@@ -1604,6 +1695,109 @@ public final class CommandSystem {
             return Lang.t("k.dda50505e7");
         }
         return Lang.t("k.06f4235264");
+    }
+
+    /**
+     * 改配置（v1.0.4）。
+     *
+     * <p>用法：{@code #改配置 <路径> <值>} 改一项并热重载；
+     * {@code #改配置 <前缀>} 列出该前缀下可改的项。
+     *
+     * <p><b>权限</b>：管理员 + 群会话在 {@code config_chat_ids} 白名单里；
+     * 白名单留空时只能私聊改（用户明确要求：没绑群就直接私聊机器人）。
+     */
+    public String handleEditConfigText(String args) {
+        // 游戏内/RCON 调用：视为 QQ 平台、非群聊、管理员（绕过群白名单）
+        StringBuilder out = new StringBuilder();
+        Context cctx = new Context(false, "", "console", "Console", true);
+        handleEditConfig(args, cctx, out::append);
+        return out.toString();
+    }
+
+    private boolean handleEditConfig(String args, Context ctx,
+                                     java.util.function.Consumer<String> reply) {
+        if (configEditor == null) {
+            reply.accept("配置编辑功能未初始化");
+            return true;
+        }
+        if (!ctx.isAdmin) {
+            reply.accept(Lang.t("k.334cb04163"));
+            return true;
+        }
+        if (ctx.isGroup && !canEditConfigHere(ctx)) {
+            reply.accept("本群未授权改配置。\n"
+                    + "把本群 id 填到 connector." + ctx.platform
+                    + ".permissions.config_chat_ids 后重载，或私聊机器人发命令。");
+            return true;
+        }
+        String a = args == null ? "" : args.trim();
+        if (a.isEmpty()) {
+            StringBuilder sb = new StringBuilder("可修改的配置前缀：\n");
+            for (String p : com.kele.serverlink.system.ConfigEditor.allowedPrefixes()) {
+                sb.append("· ").append(p).append("*\n");
+            }
+            sb.append("\n用法：#改配置 <完整路径> <新值>");
+            reply.accept(sb.toString());
+            return true;
+        }
+        int sp = a.indexOf(' ');
+        if (sp < 0) {
+            String prefix = a;
+            if (!com.kele.serverlink.system.ConfigEditor.isPathAllowed(prefix)) {
+                reply.accept("该路径不允许修改。允许的前缀："
+                        + String.join(" ", com.kele.serverlink.system.ConfigEditor.allowedPrefixes()));
+                return true;
+            }
+            java.util.List<String> items = configEditor.listEditable(prefix);
+            if (items.isEmpty()) {
+                reply.accept("该前缀下没有可改的配置项。");
+                return true;
+            }
+            StringBuilder sb = new StringBuilder("可修改项（" + items.size() + "）：\n");
+            int n = 0;
+            for (String it : items) {
+                if (n++ >= 20) {
+                    sb.append("… 共 ").append(items.size()).append(" 项");
+                    break;
+                }
+                sb.append("· ").append(it).append("\n");
+            }
+            reply.accept(sb.toString().trim());
+            return true;
+        }
+        String path = a.substring(0, sp).trim();
+        String value = a.substring(sp + 1).trim();
+        com.kele.serverlink.system.ConfigEditor.Result r = configEditor.apply(path, value);
+        switch (r) {
+            case OK:
+                reply.accept("已修改并热重载：\n" + path + " = " + value);
+                return true;
+            case PATH_DENIED:
+                reply.accept("该路径不允许修改。允许的前缀："
+                        + String.join(" ", com.kele.serverlink.system.ConfigEditor.allowedPrefixes()));
+                return true;
+            case PATH_NOT_FOUND:
+                reply.accept("配置项不存在：" + path + "\n"
+                        + "（先用 #改配置 <前缀> 看可改的项）");
+                return true;
+            case VALUE_INVALID:
+                reply.accept("值不合法或太长（上限 500 字符）。");
+                return true;
+            case SAVE_FAILED:
+            default:
+                reply.accept("写入 config.yml 失败，请看 keleserverlink.log。");
+                return true;
+        }
+    }
+
+    /** 当前会话是否被授权改配置（白名单留空 = 只能私聊）。 */
+    private boolean canEditConfigHere(Context ctx) {
+        String base = "connector." + ctx.platform + ".permissions.config_chat_ids";
+        java.util.List<String> ids = config.getIdList(base);
+        if (ids.isEmpty()) {
+            return false;
+        }
+        return ids.contains(ctx.groupId);
     }
 
     /** 状态。 */
@@ -1953,16 +2147,23 @@ public final class CommandSystem {
      * @param groupId 命令来源群（私聊传 null）
      */
     public boolean isAdmin(String userId, String groupId) {
+        return isAdmin(PLATFORM_QQ, userId, groupId);
+    }
+
+    /** 判定某平台的管理员（v1.0.4 多通道）。 */
+    public boolean isAdmin(String platform, String userId, String groupId) {
         if (userId == null || userId.isEmpty()) {
             return false;
         }
-        java.util.List<String> admins = config.getIdList("connector.QQ.permissions.admin_ids");
+        String plat = platform == null || platform.isEmpty() ? PLATFORM_QQ : platform;
+        java.util.List<String> admins = config.getIdList(
+                "connector." + plat + ".permissions.admin_ids");
         if (admins.contains(userId)) {
             return true;
         }
         if (groupId != null && !groupId.isEmpty()) {
-            java.util.List<String> adminGroups =
-                    config.getIdList("connector.QQ.permissions.admin_group_ids");
+            java.util.List<String> adminGroups = config.getIdList(
+                    "connector." + plat + ".permissions.admin_group_ids");
             if (adminGroups.contains(groupId)) {
                 return true;
             }
@@ -1971,7 +2172,8 @@ public final class CommandSystem {
         // onebot 模式下私聊就是好友；官方 ws 模式私聊即 C2C 消息，
         // 同样按好友处理。群里仍走上面的白名单/管理群判定。
         if (groupId == null || groupId.isEmpty()) {
-            if (config.getBoolean("connector.QQ.permissions.friend_is_admin", false)) {
+            if (config.getBoolean(
+                    "connector." + plat + ".permissions.friend_is_admin", false)) {
                 return true;
             }
         }
@@ -2033,7 +2235,7 @@ public final class CommandSystem {
         String arg = args == null ? "" : args.trim();
         if (arg.isEmpty()) {
             reply.accept(com.kele.serverlink.util.Lang.t(
-                    "cmd.lang.current", langOf(ctx.groupId),
+                    "cmd.lang.current", langOf(ctx.platform, ctx.groupId),
                     String.join(", ", com.kele.serverlink.util.Lang.available())));
             return true;
         }
@@ -2044,14 +2246,14 @@ public final class CommandSystem {
                     String.join(", ", com.kele.serverlink.util.Lang.available())));
             return true;
         }
-        setGroupLanguage(ctx.groupId, code);
+        setGroupLanguage(langKey(ctx.platform, ctx.groupId), code);
         // **用新语言回复**：切换前 ThreadLocal 里还是旧语言，直接 t() 会
         // 用旧语言生成提示（真机踩过：切成英文却回「语言已切换为：en_us」）。
         com.kele.serverlink.util.Lang.setContextLanguage(code);
         try {
             reply.accept(com.kele.serverlink.util.Lang.t("cmd.lang.switched", code));
         } finally {
-            com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.groupId));
+            com.kele.serverlink.util.Lang.setContextLanguage(langOf(ctx.platform, ctx.groupId));
         }
         return true;
     }
@@ -2131,7 +2333,156 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.3";
+    public static final String VERSION = "1.0.4";
+
+    /**
+     * 一键自检（{@code #测试} / 游戏内 {@code /kele test}，v1.0.4）。
+     *
+     * <p>所有检查都是只读或「写临时文件后立即删除」，不产生副作用；
+     * 用户怀疑模组装坏、配置写错时可以快速定位问题在哪一层。
+     *
+     * <p>检查项：模组版本与运行环境、配置文件、语言文件、各平台连接器、
+     * 绑定数据、数据目录可写性、配置编辑器、MCDR 桥接文件。
+     */
+    public String selfTestText() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("===== 自检报告 =====\n");
+        java.util.List<String> fails = new java.util.ArrayList<>();
+        java.util.List<String> warns = new java.util.ArrayList<>();
+
+        // 1. 版本与环境
+        try {
+            String loader = com.kele.serverlink.core.McBridge.get().loader();
+            String mc = com.kele.serverlink.core.McBridge.get().mcVersion();
+            sb.append("[OK] 模组版本: ").append(VERSION)
+                    .append("  加载器: ").append(loader)
+                    .append("  MC: ").append(mc).append('\n');
+        } catch (Exception e) {
+            fails.add("版本信息读取失败: " + e.getMessage());
+            sb.append("[FAIL] 版本信息读取失败\n");
+        }
+
+        // 2. 配置文件
+        try {
+            java.nio.file.Path cfg = config.getFile();
+            if (cfg != null && java.nio.file.Files.isRegularFile(cfg)) {
+                sb.append("[OK] 配置文件: ").append(cfg.getFileName())
+                        .append("（").append(java.nio.file.Files.size(cfg)).append(" 字节）\n");
+            } else {
+                fails.add("config.yml 不存在");
+                sb.append("[FAIL] 配置文件不存在\n");
+            }
+        } catch (Exception e) {
+            fails.add("配置文件读取失败: " + e.getMessage());
+            sb.append("[FAIL] 配置文件读取失败\n");
+        }
+
+        // 3. 语言文件
+        try {
+            String cur = Lang.current();
+            String sample = Lang.t("k.87d4fe49d9"); // status 前缀，任取一个 key 验证
+            boolean ok = sample != null && !sample.startsWith("k.");
+            if (ok) {
+                sb.append("[OK] 语言文件: 当前语言 ").append(cur).append('\n');
+            } else {
+                fails.add("语言 key 缺失（k.87d4fe49d9）");
+                sb.append("[FAIL] 语言文件缺 key\n");
+            }
+        } catch (Exception e) {
+            fails.add("语言系统异常: " + e.getMessage());
+            sb.append("[FAIL] 语言系统异常\n");
+        }
+
+        // 4. 各平台连接器（QQ / Telegram / Discord 固定三项 —— 没启用的也
+        //    标出来，避免用户以为漏检）
+        //    已连接=OK；配置启用但没连上=WARN；配置没启用=SKIP（不算问题）
+        for (String p : new String[]{"QQ", "Telegram", "Discord"}) {
+            boolean enabled = config.getBoolean("connector." + p + ".enable", false);
+            var gw = gatewayManager.get(p);
+            boolean connected = gw != null && gw.isConnected();
+            if (connected) {
+                sb.append("[OK] ").append(p).append(": 已连接\n");
+            } else if (!enabled) {
+                sb.append("[SKIP] ").append(p).append(": 未启用\n");
+            } else {
+                warns.add(p + " 已启用但未连接");
+                sb.append("[WARN] ").append(p).append(": 已启用但未连接\n");
+            }
+        }
+
+        // 5. 绑定数据
+        try {
+            int n = boundSystem == null ? 0 : boundSystem.size();
+            sb.append("[OK] 绑定数据: ").append(n).append(" 条\n");
+        } catch (Exception e) {
+            fails.add("绑定数据读取失败: " + e.getMessage());
+            sb.append("[FAIL] 绑定数据读取失败\n");
+        }
+
+        // 6. 数据目录可写（写临时文件后立即删除）
+        try {
+            java.nio.file.Path dir = com.kele.serverlink.core.McBridge.get()
+                    .dataDir(server).resolve("config").resolve("keleserverlink");
+            java.nio.file.Path tmp = dir.resolve(".selftest.tmp");
+            java.nio.file.Files.writeString(tmp, "ok");
+            java.nio.file.Files.deleteIfExists(tmp);
+            sb.append("[OK] 数据目录可写: ").append(dir).append('\n');
+        } catch (Exception e) {
+            fails.add("数据目录不可写: " + e.getMessage());
+            sb.append("[FAIL] 数据目录不可写\n");
+        }
+
+        // 7. 配置编辑器
+        if (configEditor != null) {
+            sb.append("[OK] 配置编辑器就绪（#改配置 可用）\n");
+        } else {
+            warns.add("配置编辑器未初始化（#改配置 不可用）");
+            sb.append("[WARN] 配置编辑器未初始化\n");
+        }
+
+        // 8. MCDR 桥接文件
+        try {
+            java.nio.file.Path bridge = com.kele.serverlink.core.McBridge.get()
+                    .dataDir(server).resolve("config").resolve("keleserverlink")
+                    .resolve("mcdr_bridge.json");
+            if (java.nio.file.Files.exists(bridge)) {
+                sb.append("[OK] MCDR 桥接文件存在\n");
+            } else {
+                sb.append("[WARN] MCDR 桥接文件不存在（未装 MCDR 插件或未触发过 #mcdr）\n");
+                warns.add("MCDR 桥接文件不存在");
+            }
+        } catch (Exception e) {
+            warns.add("MCDR 桥接检查失败: " + e.getMessage());
+            sb.append("[WARN] MCDR 桥接检查失败\n");
+        }
+
+        // 汇总
+        sb.append("====================\n");
+        if (fails.isEmpty() && warns.isEmpty()) {
+            sb.append("结论: 全部通过 ✔");
+        } else {
+            if (!fails.isEmpty()) {
+                sb.append("结论: ").append(fails.size()).append(" 项失败 ✘\n");
+                for (String f : fails) {
+                    sb.append("  ✘ ").append(f).append('\n');
+                }
+            } else {
+                sb.append("结论: 核心功能正常\n");
+            }
+            if (!warns.isEmpty()) {
+                sb.append("警告 ").append(warns.size()).append(" 项:\n");
+                for (String w : warns) {
+                    sb.append("  ! ").append(w).append('\n');
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private boolean handleSelfTest(java.util.function.Consumer<String> reply) {
+        reply.accept(selfTestText());
+        return true;
+    }
 
     /**
      * 项目信息 + 免责声明（{@code #klsl}）。
