@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "keleserverlink",
+  "version": "${version}",
+  "name": "Kele ServerLink",
+  "description": "QQ <-> Minecraft bridge via MCDR file bridge (no ports).",
+  "authors": ["szkele1145"],
+  "license": "MIT",
+  "environment": "server",
+  "entrypoints": {
+    "main": ["com.kele.serverlink.fabric.KeleServerLinkFabric"]
+  },
+  "mixins": ["keleserverlink.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "fabric-api": "*",
+    "minecraft": "~26.1"
+  }
+}

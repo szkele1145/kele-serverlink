@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "com.kele.serverlink.fabric.mixins",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": ["PlayerAdvancementsMixin", "PlayerAdvancementsAccessor"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
