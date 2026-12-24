@@ -26,4 +26,22 @@ public final class FabricMcBridge extends McBridge {
     public String mcVersion() {
         return "26.3";
     }
+
+    @Override
+    public com.mojang.brigadier.arguments.ArgumentType<String> wordArg() {
+        // 26.1-26.3：没有命令树序列化校验，用 Brigadier 原生参数
+        return com.mojang.brigadier.arguments.StringArgumentType.word();
+    }
+
+    @Override
+    public String getStringArg(com.mojang.brigadier.context.CommandContext<?> ctx, String name) {
+        return com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, name);
+    }
+
+    @Override
+    public java.util.function.Predicate<net.minecraft.commands.CommandSourceStack> commandPermission() {
+        // 26.1-26.3：普通 lambda 即可（GAMEMASTER 权限集 ≈ op 等级 2）
+        return src -> src.permissions().hasPermission(
+                net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER);
+    }
 }

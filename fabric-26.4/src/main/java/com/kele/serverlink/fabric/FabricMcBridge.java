@@ -26,4 +26,23 @@ public final class FabricMcBridge extends McBridge {
     public String mcVersion() {
         return "26.4";
     }
+
+    @Override
+    public com.mojang.brigadier.arguments.ArgumentType<String> wordArg() {
+        // 26.4：命令树序列化要求 vanilla 包装参数
+        return net.minecraft.commands.arguments.StringArgument.word();
+    }
+
+    @Override
+    public String getStringArg(com.mojang.brigadier.context.CommandContext<?> ctx, String name) {
+        return net.minecraft.commands.arguments.StringArgument.getString(ctx, name);
+    }
+
+    @Override
+    public java.util.function.Predicate<net.minecraft.commands.CommandSourceStack> commandPermission() {
+        // 26.4：谓词随命令树序列化，lambda 启动即崩，用 fabric 可序列化实现
+        return net.fabricmc.fabric.api.permission.v1.PermissionPredicates.require(
+                net.minecraft.resources.Identifier.fromNamespaceAndPath("keleserverlink", "command"),
+                net.minecraft.server.permissions.PermissionLevel.GAMEMASTERS);
+    }
 }

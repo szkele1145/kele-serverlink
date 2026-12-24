@@ -23,6 +23,28 @@ public abstract class McBridge {
     /** 当前 MC 版本（如 1.20.1 / 1.21.1）。 */
     public abstract String mcVersion();
 
+    /**
+     * /kele language &lt;code&gt; 的字符串参数类型。
+     *
+     * <p>26.4 起命令树要序列化发给客户端，纯 Brigadier 参数类型会在
+     * 服务器启动时崩溃（SerializableArgument 校验），必须用 vanilla 的
+     * {@code net.minecraft.commands.arguments.StringArgument.word()}；
+     * 26.1–26.3 没有这个类，用 {@code StringArgumentType.word()}。
+     */
+    public abstract com.mojang.brigadier.arguments.ArgumentType<String> wordArg();
+
+    /** 从命令上下文取字符串参数值（与 {@link #wordArg()} 配对）。 */
+    public abstract String getStringArg(com.mojang.brigadier.context.CommandContext<?> ctx, String name);
+
+    /**
+     * /kele 命令的权限谓词（ {@code .requires(...)} 直接引用返回值）。
+     *
+     * <p>26.4 起谓词会随命令树序列化，任意 lambda 启动即崩，
+     * 必须用 fabric {@code PermissionPredicates.require(...)}；
+     * 26.1–26.3 用普通 lambda 检查权限集即可。
+     */
+    public abstract java.util.function.Predicate<net.minecraft.commands.CommandSourceStack> commandPermission();
+
     // ---- 全局实例（平台入口在初始化时注入） ----
     private static McBridge instance = null;
 

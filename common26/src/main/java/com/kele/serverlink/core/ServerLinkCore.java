@@ -37,7 +37,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import com.kele.serverlink.util.Lang;
-import com.mojang.brigadier.arguments.StringArgumentType;
+// 26.x 命令参数必须用 net.minecraft.commands.arguments.* 的 vanilla 包装（见 onRegisterCommands）
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -1900,9 +1900,9 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
     public void onRegisterCommands(com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher) {
         var root = com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("kele")
-                // 26.x：hasPermission(int) 没了，改用新权限模型（GAMEMASTER ≈ op 等级 2）
-                .requires(src -> src.permissions().hasPermission(
-                        net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
+                // 26.x：requires 谓词会被序列化进命令树（发给客户端），任意 lambda
+                // 在 26.4 启动即崩；平台差异收在 McBridge.commandPermission()
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission())
                 .executes(ctx -> {
                     ctx.getSource().sendSuccess(() -> Component.literal(
                             com.kele.serverlink.util.Lang.tl(
@@ -1939,9 +1939,11 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                 .then(com.mojang.brigadier.builder.RequiredArgumentBuilder
                         .<net.minecraft.commands.CommandSourceStack, String>argument(
                                 "lang",
-                                com.mojang.brigadier.arguments.StringArgumentType.word())
+                                // 26.4 需 vanilla 包装参数；26.1-26.3 用 Brigadier 原生；
+                                // 平台差异收在 McBridge.wordArg()
+                                com.kele.serverlink.core.McBridge.get().wordArg())
                         .executes(ctx -> {
-                            String code = StringArgumentType.getString(ctx, "lang");
+                            String code = com.kele.serverlink.core.McBridge.get().getStringArg(ctx, "lang");
                             ctx.getSource().sendSuccess(() -> Component.literal(
                                     com.kele.serverlink.util.Lang.setLanguage(code)), false);
                             return 1;
