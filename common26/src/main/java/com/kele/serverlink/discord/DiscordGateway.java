@@ -66,8 +66,8 @@ public final class DiscordGateway implements ChatGateway {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
-    /** Gateway 序列号。 */
-    private volatile int seq = 0;
+    /** Gateway 序列号（-1 = 还没收到任何事件，心跳 d 应发 null）。 */
+    private volatile int seq = -1;
     /** session_id（用于 resume）。 */
     private volatile String sessionId = "";
     /** resume 地址。 */
@@ -80,6 +80,9 @@ public final class DiscordGateway implements ChatGateway {
     private volatile String botId = "";
     /** 本次连接是否为 resume（决定收到 HELLO 后发 IDENTIFY 还是 RESUME）。 */
     private volatile boolean isResume;
+
+    /** 最近一次 HEARTBEAT_ACK 时间（假死检测：一个周期 + 宽限内没 ack 就重连）。 */
+    private volatile long lastAckAt = 0;
 
     public DiscordGateway(DiscordApi api, String token, MessageListener listener,
                           List<String> allowedGuilds, boolean receivePrivate) {
@@ -297,7 +300,7 @@ public final class DiscordGateway implements ChatGateway {
             var resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             JsonObject o = com.google.gson.JsonParser.parseString(resp.body()).getAsJsonObject();
             String u = o.get("url").getAsString();
-            return u.replace("wss://", "wss://") + "/?v=10&encoding=json";
+            return u + "/?v=10&encoding=json";
         } catch (Exception e) {
             throw new IllegalStateException("无法获取 Discord Gateway 地址: " + e, e);
         }
@@ -309,7 +312,11 @@ public final class DiscordGateway implements ChatGateway {
         int op = msg.has("op") ? msg.get("op").getAsInt() : -1;
         JsonElement d = msg.get("d");
         switch (op) {
-            case 0: { // HELLO
+            case 0: // DISPATCH（op 0 是事件下发，在下方按 t 统一处理）
+                break;
+            case 10: {
+                // HELLO（官方 op 表：10=Hello，含 heartbeat_interval；
+                // IDENTIFY/RESUME 必须在收到它之后发，否则服务器超时断开）
                 if (d != null && d.isJsonObject()) {
                     JsonObject o = d.getAsJsonObject();
                     if (o.has("heartbeat_interval")) {
@@ -330,36 +337,21 @@ public final class DiscordGateway implements ChatGateway {
                 break;
             case 2: // IDENTIFY
                 break;
-            case 6: { // RESUME
-                if (d != null && d.isJsonObject()) {
-                    JsonObject o = d.getAsJsonObject();
-                    if (o.has("session_id")) {
-                        sessionId = o.get("session_id").getAsString();
-                    }
-                    if (o.has("seq")) {
-                        seq = o.get("seq").getAsInt();
-                    }
-                    if (o.has("resume_gateway_url")) {
-                        resumeUrl = o.get("resume_gateway_url").getAsString() + "/?v=10&encoding=json";
-                    }
+            case 7: // RECONNECT —— 服务端要求断开并 resume（保留会话，别丢）
+                closeSocket();
+                break;
+            case 9: { // INVALID_SESSION —— d=true 可 resume；false 只能重新 identify
+                boolean resumable = d != null && d.isJsonPrimitive() && d.getAsBoolean();
+                if (!resumable) {
+                    resumeUrl = "";
+                    sessionId = "";
                 }
+                closeSocket();
                 break;
             }
-            case 7: { // RECONNECT
-                resumeUrl = "";
+            case 11: // HEARTBEAT_ACK —— 连接存活的证据（配合假死检测）
+                lastAckAt = System.currentTimeMillis();
                 break;
-            }
-            case 9: { // INVALID_SESSION —— 只能重新 identify
-                resumeUrl = "";
-                sessionId = "";
-                break;
-            }
-            case 10: { // HELLO 之外的 DISPATCH 走下面统一处理
-                break;
-            }
-            case 11: { // HEARTBEAT_ACK
-                break;
-            }
             default:
                 break;
         }
@@ -367,8 +359,9 @@ public final class DiscordGateway implements ChatGateway {
             seq = msg.get("s").getAsInt();
         }
         String type = msg.has("t") ? msg.get("t").getAsString() : "";
-        if ("READY".equals(type)) {
-            if (d != null && d.isJsonObject()) {
+        if ("READY".equals(type) || "RESUMED".equals(type)) {
+            // resume 成功后服务端发的是 RESUMED（d 里没有 session_id，别读它）
+            if ("READY".equals(type) && d != null && d.isJsonObject()) {
                 JsonObject o = d.getAsJsonObject();
                 if (o.has("session_id")) {
                     sessionId = o.get("session_id").getAsString();
@@ -378,8 +371,9 @@ public final class DiscordGateway implements ChatGateway {
                 }
             }
             connected.set(true);
+            lastAckAt = System.currentTimeMillis();
             listener.onState(true, "");
-            LOGGER.info("[DC] 已就绪（session={}）", sessionId);
+            LOGGER.info("[DC] 已就绪（{}，session={}）", type, sessionId);
             return;
         }
         if ("MESSAGE_CREATE".equals(type) && d != null && d.isJsonObject()) {
@@ -390,14 +384,22 @@ public final class DiscordGateway implements ChatGateway {
     /** 启动心跳线程。 */
     private void startHeartbeat() {
         Thread t = new Thread(() -> {
-            // 首次心跳要等一个间隔（Discord 规范）
+            // 首次心跳等一个间隔 + 随机 jitter（官方建议 0~1 倍间隔内随机）
+            long jitter = (long) (heartbeatInterval * Math.random());
             try {
-                Thread.sleep(heartbeatInterval);
+                Thread.sleep(heartbeatInterval + jitter);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
             }
             while (running.get() && connected.get()) {
+                // 假死检测：上次心跳后一个周期 + 宽限还没收到 ACK → 断开重连
+                if (lastAckAt > 0
+                        && System.currentTimeMillis() - lastAckAt > heartbeatInterval + 10000) {
+                    LOGGER.warn("[DC] 心跳 ACK 超时，断开重连（resume）");
+                    closeSocket();
+                    return;
+                }
                 sendHeartbeat();
                 try {
                     Thread.sleep(heartbeatInterval);
@@ -418,7 +420,8 @@ public final class DiscordGateway implements ChatGateway {
             return;
         }
         try {
-            ws.sendText("{\"op\":1,\"d\":" + seq + "}", true);
+            // 没收到过任何事件时 d 必须是 null（官方规范）
+            ws.sendText("{\"op\":1,\"d\":" + (seq < 0 ? "null" : String.valueOf(seq)) + "}", true);
         } catch (Exception e) {
             LOGGER.warn("[DC] 心跳发送失败: {}", e.toString());
         }
@@ -446,10 +449,9 @@ public final class DiscordGateway implements ChatGateway {
         props.addProperty("browser", "keleserverlink");
         props.addProperty("device", "keleserverlink");
         identify.add("properties", props);
-        JsonObject data = new JsonObject();
-        data.add("identify", identify);
         try {
-            ws.sendText("{\"op\":2,\"d\":" + data + "}", true);
+            // 官方格式：op 2 的 d 直接就是 {token,intents,properties}，不能再包一层
+            ws.sendText("{\"op\":2,\"d\":" + identify + "}", true);
             LOGGER.info("[DC] 已发送 IDENTIFY（intents={}）", intents);
         } catch (Exception e) {
             LOGGER.warn("[DC] IDENTIFY 发送失败: {}", e.toString());
@@ -474,6 +476,18 @@ public final class DiscordGateway implements ChatGateway {
         }
     }
 
+    /** 关闭当前 socket（触发 runForever 重连；session/resume 信息保留）。 */
+    private void closeSocket() {
+        WebSocket ws = socket;
+        if (ws != null) {
+            try {
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "reconnect");
+            } catch (Exception ignored) {
+                // socket 可能已断，关不上无所谓
+            }
+        }
+    }
+
     /** 处理 MESSAGE_CREATE。 */
     private void handleMessageCreate(JsonObject msg) {
         if (msg.has("author") && msg.getAsJsonObject("author").has("bot")) {
@@ -491,12 +505,8 @@ public final class DiscordGateway implements ChatGateway {
         if (channelId.isEmpty()) {
             return;
         }
-        // 群 = 服务器频道；私聊 = DM 频道（channel type 1）
-        boolean isGroup = true;
-        if (msg.has("author") && msg.getAsJsonObject("author").has("id")) {
-            // DM 的判定：消息里没有 guild_id
-            isGroup = msg.has("guild_id");
-        }
+        // 群 = 服务器频道；私聊 = DM 频道（DM 消息没有 guild_id 字段）
+        boolean isGroup = msg.has("guild_id");
         if (!isGroup && !receivePrivate) {
             return;
         }

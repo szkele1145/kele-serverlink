@@ -51,4 +51,43 @@ public final class FabricMcBridge extends McBridge {
                 net.minecraft.resources.Identifier.fromNamespaceAndPath("keleserverlink", "command"),
                 net.minecraft.server.permissions.PermissionLevel.GAMEMASTERS);
     }
+
+    @Override
+    public String profileName(Object profile) {
+        // 26.x：GameProfile 是 record，name() 直接可用
+        return ((com.mojang.authlib.GameProfile) profile).name();
+    }
+
+    @Override
+    public net.minecraft.network.chat.ClickEvent openUrlEvent(String url) {
+        // 26.4：ClickEvent 是 record 实现类，OpenUrl 带 URI
+        return new net.minecraft.network.chat.ClickEvent.OpenUrl(java.net.URI.create(url));
+    }
+
+    @Override
+    public net.minecraft.network.chat.HoverEvent showTextEvent(
+            net.minecraft.network.chat.Component text) {
+        return new net.minecraft.network.chat.HoverEvent.ShowText(text);
+    }
+
+    @Override
+    public java.util.Map<String, String> listLangResources(MinecraftServer server, String suffix) {
+        // 26.x：资源 id 类型叫 Identifier
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        try {
+            var found = server.getResourceManager().listResources("lang",
+                    loc -> loc.getPath().endsWith(suffix));
+            for (var entry : found.entrySet()) {
+                try (java.io.InputStream in = entry.getValue().open()) {
+                    out.put(String.valueOf(entry.getKey()),
+                            new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                } catch (Exception ignored) {
+                    // 单个文件坏了不影响其它
+                }
+            }
+        } catch (Exception ignored) {
+            // 资源管理器不可用：返回空表
+        }
+        return out;
+    }
 }

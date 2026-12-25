@@ -1,12 +1,17 @@
 # kele's ServerLink
 
-**QQ ⇄ Minecraft 双向聊天互通，一个 mod 搞定。**
+**QQ / Telegram / Discord ⇄ Minecraft 双向聊天互通，一个 mod 搞定。**
 
 不用装 MCDR，不用开 RCON，不用占端口。放到 `mods/` 里、改一行配置就能用。
 
-- 支持 **NeoForge 1.21.1**（21.1.x），Java 21
+- 支持 **Fabric 26.1 / 26.2 / 26.3 / 26.4 / 1.20.1**、**Forge 1.20.1**、
+  **NeoForge 1.21.1**（7 个平台 jar，命名 `keleserverlink-<游戏版本>-<加载器>-<模组版本>.jar`）
+- 支持 **QQ / Telegram / Discord 三平台**，可同时接入、互不干扰
 - 只装**服务端**，客户端什么都不用装
 - Windows / Linux 都行，单端口面板服也能用
+- **当前版本 v1.0.5**：全平台功能对齐 —— 1.21.1 NeoForge / 1.20.1 双端补齐
+  Telegram、Discord、多通道、配置编辑、自检报告；Telegram / Discord 连接
+  稳定性修复（分段消息、Gateway 重连、假死检测）
 
 ---
 
@@ -113,10 +118,42 @@ connector:
 | `#klsl` | 项目信息 / 免责声明 |
 | `#配置检验` | 检查配置有没有写错（管理员） |
 | `#重载配置` | 热重载，不用重启（管理员） |
+| `#测试` / `#自检` | 一键自检：版本/配置/语言/三平台连接/绑定/数据目录，全只读（v1.0.4） |
+| `#改配置 <路径> <值>` | 群里改配置并热重载；只发 `#改配置 <前缀>` 可列出可改项（v1.0.4） |
 
 **投票**：群里发「关服」发起，别人发「同意」/「反对」表决（需在 `config.yml` 里 `vote.enable: true`）
 
 **运行时开关**：`#关键词 开启` / `#违禁词 关闭` / `#待办 开启` …（管理员）
+
+### 🎮 游戏内命令（v1.0.4）
+
+群里能做的，游戏里也能做：
+
+| 命令 | 作用 |
+|---|---|
+| `/kele test` | 一键自检，等同群里 `#测试`（不限管理员） |
+| `/kele setconfig <路径> <值>` | 游戏内改配置并热重载，等同 `#改配置` |
+| `/kele language <zh_cn\|en_us>` | 切换语言，**写回 config.yml**，重启后保持 |
+| `/kele status` | 服务器状态面板 |
+| `/kele reload` | 热重载配置 |
+
+> Telegram / Discord 的配置结构与 QQ 完全同名
+>（`connector.Telegram.*` / `connector.Discord.*`），把 `enable` 改 `true`、
+> 填上 bot token（`proxy` 国内访问 TG/DC 可能需要）即可启用：
+
+```yaml
+connector:
+  Telegram:
+    enable: true
+    token: "123456:ABC-DEF..."     # @BotFather 给的 token
+    proxy: ""                       # 可选，http 代理
+    permissions:
+      group_ids: ["-1001234567890"] # 要互通的 chat id
+  Discord:
+    enable: true
+    token: "MTA..."                 # Discord Developer Portal 的 bot token
+    guild_ids: ["1234567890"]       # 要互通的服务器/频道 id
+```
 
 ---
 
@@ -152,6 +189,21 @@ connector:
 - 问题反馈：<https://github.com/szkele1145/kele-serverlink/issues>
 - Modrinth：<https://modrinth.com/mod/keleserverlink>
 - 反馈 QQ 群：1129543042
+
+### ⬇️ 下载
+
+| 游戏版本 | 加载器 | 文件 |
+|---|---|---|
+| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.0.5.jar` |
+| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.0.5.jar` |
+| 1.20.1 | Forge | `keleserverlink-1.20.1-forge-1.0.5.jar` |
+| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.0.5.jar` |
+
+GitHub 侧：[Releases · v1.0.5](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.0.5)
+（7 个平台 jar + MCDR 更新插件 `kele_mod_updater.mcdr`）；Modrinth 侧按游戏版本/加载器自动匹配。
+
+**MCDR 服务器多开用户**：装 `kele_mod_updater.mcdr`（v1.1）后可在群里发一条命令
+给所有服自动更新 mod —— 插件自动识别游戏版本和加载器、下载对应 jar、备份旧版。
 
 ## 🙏 致谢
 

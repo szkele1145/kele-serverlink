@@ -117,7 +117,10 @@ public final class TelegramApi {
         JsonObject body = new JsonObject();
         body.addProperty("chat_id", chatId);
         body.addProperty("text", text);
-        body.addProperty("disable_web_page_preview", true);
+        // Bot API 7.0 起 disable_web_page_preview 已废弃，改用 link_preview_options
+        JsonObject lpo = new JsonObject();
+        lpo.addProperty("is_disabled", true);
+        body.add("link_preview_options", lpo);
         JsonElement res = call("sendMessage", body);
         return res != null;
     }

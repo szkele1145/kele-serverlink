@@ -34,7 +34,7 @@ public final class ServerQuery {
         }
         try {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-                out.add(p.getGameProfile().name());
+        out.add(com.kele.serverlink.core.McBridge.get().profileName(p.getGameProfile()));
             }
         } catch (Exception e) {
             // 服务器正在关闭时可能抛异常

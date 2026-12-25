@@ -964,6 +964,7 @@
   "status.laggroups": "· Lag alert groups: {0}",
   "status.lang": "· Language: {0}",
   "status.mcdr.bridge": "· MCDR bridge: {0}",
+  "status.version": "· Mod version: {0}",
   "status.mcdr.offline": "offline (#mcdr unavailable)",
   "status.mcdr.online": "online",
   "status.mode": "· Mode: {0}",

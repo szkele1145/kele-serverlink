@@ -972,6 +972,7 @@
   "status.sent": "· Outbound: {0} ok / {1} failed",
   "status.sent.fail": "(see the [Send] log line for failure details)",
   "status.title": "kele's ServerLink status",
+  "status.version": "· Mod version: {0}",
   "status.todo": "· Todo: {0} pending",
   "status.tps": "· Current TPS: {0} (avg {1} ms/tick)",
   "status.tps.none": "no data",

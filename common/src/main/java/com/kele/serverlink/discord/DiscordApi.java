@@ -60,7 +60,7 @@ public final class DiscordApi {
             HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(API_BASE + path))
                     .timeout(Duration.ofSeconds(60))
                     .header("Authorization", "Bot " + token)
-                    .header("User-Agent", "keleserverlink/1.0.4 (https://github.com/szkele1145/kele-serverlink)");
+                    .header("User-Agent", "keleserverlink/1.0.5 (https://github.com/szkele1145/kele-serverlink)");
             if (body != null && body.size() > 0) {
                 rb.header("Content-Type", "application/json");
                 rb.method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
@@ -69,6 +69,21 @@ public final class DiscordApi {
             }
             HttpResponse<String> resp = http.send(rb.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            // 429 限速：按官方要求读 retry_after 等待后重试一次
+            // （持续无视 429 有触发 IP 封禁的风险）
+            if (resp.statusCode() == 429) {
+                long waitMs = 1000;
+                try {
+                    JsonObject rl = JsonParser.parseString(resp.body()).getAsJsonObject();
+                    if (rl.has("retry_after")) {
+                        waitMs = (long) (rl.get("retry_after").getAsDouble() * 1000) + 100;
+                    }
+                } catch (Exception ignored) {
+                    // body 不是 JSON 就用默认 1s
+                }
+                Thread.sleep(Math.min(waitMs, 10000));
+                resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            }
             if (resp.statusCode() >= 300) {
                 LOGGER.warn("[DC] REST {} {} 失败: {} {}", method, path,
                         resp.statusCode(), resp.body());
@@ -104,21 +119,39 @@ public final class DiscordApi {
         return e != null;
     }
 
-    /** 取频道成员列表（需 bot 有权限，返回 id 字符串列表）。 */
+    /**
+     * 取服务器（guild）成员列表（需 bot 有权限，返回 id 字符串列表）。
+     *
+     * <p>REST 没有「按频道拉成员」的端点 —— 正确端点是
+     * {@code GET /guilds/{id}/members}（limit 上限 1000，全量拉取要用
+     * after 游标分页）。另外该端点要求 Developer Portal 里开了
+     * Server Members 特权 intent，没开时返回 403 → 上层按空列表降级。
+     */
     public java.util.List<String> listChannelMembers(String channelId) {
         java.util.List<String> out = new java.util.ArrayList<>();
-        String path = "/channels/" + channelId + "/members?limit=1000";
-        JsonElement e = request("GET", path, null);
-        if (e != null && e.isJsonArray()) {
+        String after = "";
+        for (int page = 0; page < 10; page++) {
+            String path = "/guilds/" + channelId + "/members?limit=1000"
+                    + (after.isEmpty() ? "" : "&after=" + after);
+            JsonElement e = request("GET", path, null);
+            if (e == null || !e.isJsonArray()) {
+                break;
+            }
+            java.util.List<String> pageIds = new java.util.ArrayList<>();
             for (JsonElement item : e.getAsJsonArray()) {
                 if (item.isJsonObject()) {
                     JsonObject m = item.getAsJsonObject();
                     JsonObject user = m.has("user") ? m.getAsJsonObject("user") : m;
                     if (user.has("id")) {
-                        out.add(user.get("id").getAsString());
+                        pageIds.add(user.get("id").getAsString());
                     }
                 }
             }
+            out.addAll(pageIds);
+            if (pageIds.size() < 1000) {
+                break;   // 不足一页 = 拉完了
+            }
+            after = pageIds.get(pageIds.size() - 1);   // 游标：最后一名成员 id
         }
         return out;
     }

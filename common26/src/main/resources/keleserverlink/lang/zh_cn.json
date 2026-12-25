@@ -964,6 +964,7 @@
   "status.laggroups": "· 告警目标群：{0}",
   "status.lang": "· 语言：{0}",
   "status.mcdr.bridge": "· MCDR 桥接：{0}",
+  "status.version": "· 模组版本：{0}",
   "status.mcdr.offline": "未连通（#mcdr 不可用）",
   "status.mcdr.online": "已连通",
   "status.mode": "· 连接方式：{0}",
