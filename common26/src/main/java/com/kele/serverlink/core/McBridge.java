@@ -57,6 +57,47 @@ public abstract class McBridge {
      */
     public abstract java.util.function.Predicate<net.minecraft.commands.CommandSourceStack> commandPermission();
 
+    // ---------------- 1.21.1（NeoForge）适配点 ----------------
+    //
+    // 以下方法在 26.x 是 GameProfile.name()（record 访问器）、
+    // ClickEvent.OpenUrl(URI) 等 record 构造；1.21.1 则是
+    // getName() / ClickEvent(Action, url) 老构造。差异点全收在桥里，
+    // 共享业务代码零 if 分支。
+
+    /** GameProfile 玩家名：26.x 是 record 访问器 name()，1.21.1 是 getName()。 */
+    public abstract String profileName(Object profile);
+
+    /**
+     * 构造「打开链接」点击事件（图片占位 [图片] 的点击行为）。
+     *
+     * @param url 图片 URL
+     * @return 26.x：{@code ClickEvent.OpenUrl}（record，带 URI）；
+     *         1.21.1：{@code new ClickEvent(Action.OPEN_URL, url)}
+     */
+    public abstract net.minecraft.network.chat.ClickEvent openUrlEvent(String url);
+
+    /**
+     * 构造「悬浮显示文本」事件（图片占位的悬浮提示）。
+     *
+     * @param text 悬浮显示的文本
+     */
+    public abstract net.minecraft.network.chat.HoverEvent showTextEvent(
+            net.minecraft.network.chat.Component text);
+
+    /**
+     * 服务端资源里的语言文件清单。
+     *
+     * <p>26.x：{@code ResourceLocation} 叫 {@code Identifier}；
+     * 1.21.1 叫 {@code ResourceLocation}。返回 {@code 文件名 → 内容} 的
+     * 简单映射，把资源 API 差异也一起隔掉（读取失败的单个文件跳过）。
+     *
+     * @param server  当前服务器
+     * @param suffix  文件名后缀（如 {@code zh_cn.json}）
+     * @return 命中文件的（路径字符串 → 内容）；无命中返回空表
+     */
+    public abstract java.util.Map<String, String> listLangResources(
+            MinecraftServer server, String suffix);
+
     // ---- 全局实例（平台入口在初始化时注入） ----
     private static McBridge instance = null;
 

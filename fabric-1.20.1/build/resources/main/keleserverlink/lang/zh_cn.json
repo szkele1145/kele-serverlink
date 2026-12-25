@@ -972,6 +972,7 @@
   "status.sent": "· 出站发送：成功 {0} / 失败 {1}",
   "status.sent.fail": "（失败详情见日志 [发送] 行）",
   "status.title": "kele's ServerLink 状态",
+  "status.version": "· 模组版本：{0}",
   "status.todo": "· 待办：{0} 条未完成",
   "status.tps": "· 当前 TPS：{0}（平均 {1} ms/tick）",
   "status.tps.none": "无数据",

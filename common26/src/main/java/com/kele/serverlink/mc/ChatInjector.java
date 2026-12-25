@@ -1,6 +1,7 @@
 package com.kele.serverlink.mc;
 
 import com.kele.serverlink.util.KeleFileLog;
+import com.kele.serverlink.core.McBridge;
 import com.kele.serverlink.util.ColorCodes;
 import com.kele.serverlink.util.Lang;
 import net.minecraft.ChatFormatting;
@@ -112,8 +113,8 @@ public final class ChatInjector {
                         p.connection.send(packet);
                         delivered++;
                     } catch (Exception e) {
-                        LOGGER.warn("[Kele] 注入到 {} 失败: {}",
-                                p.getGameProfile().name(), e.toString());
+                    LOGGER.warn("[Kele] 注入到 {} 失败: {}",
+                            McBridge.get().profileName(p.getGameProfile()), e.toString());
                     }
                 }
             }
@@ -221,9 +222,9 @@ public final class ChatInjector {
                 out.append(Component.literal(Lang.t("k.e905acfd12")).withStyle(style -> style
                         .withColor(ChatFormatting.AQUA)
                         .withUnderlined(true)
-                        // 26.x：ClickEvent/HoverEvent 改为 record 实现类，构造器带 URI/Component
-                        .withClickEvent(new net.minecraft.network.chat.ClickEvent.OpenUrl(java.net.URI.create(url)))
-                        .withHoverEvent(new net.minecraft.network.chat.HoverEvent.ShowText(
+                        // ClickEvent/HoverEvent 的构造差异（26.x record vs 1.21.1 老构造）收在 McBridge
+                        .withClickEvent(McBridge.get().openUrlEvent(url))
+                        .withHoverEvent(McBridge.get().showTextEvent(
                                 Component.literal(Lang.t("k.30b2e1e7a4") + url)))));
             }
             last = m.end();

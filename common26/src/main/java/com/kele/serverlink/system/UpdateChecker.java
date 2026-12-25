@@ -36,7 +36,7 @@ public final class UpdateChecker {
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
     /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
-    public static final String CURRENT_VERSION = "1.0.4";
+    public static final String CURRENT_VERSION = "1.0.5";
 
     private static final String REPO = "szkele1145/kele-serverlink";
     private static final String WEB_LATEST = "https://github.com/" + REPO + "/releases/latest";
@@ -348,14 +348,9 @@ public final class UpdateChecker {
 
     /** 当前运行的 MC 版本（取不到时回退编译目标版本）。 */
     private static String currentMcVersion() {
-        try {
-            String v = net.minecraft.SharedConstants.getCurrentVersion().name();
-            if (v != null && !v.isEmpty()) {
-                return v;
-            }
-        } catch (Throwable ignored) {
-            // 非预期环境，用编译目标版本兜底
-        }
+        // SharedConstants 版本对象的方法名 26.x 是 name()、1.21.1 是
+        // getName() —— 不硬编码：直接走 McBridge.mcVersion()（平台入口
+        // 写死自己编译目标版本，永远准确），反射兜底都不需要。
         try {
             return com.kele.serverlink.core.McBridge.get().mcVersion();
         } catch (Exception ignored) {

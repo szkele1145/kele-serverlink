@@ -1870,6 +1870,9 @@ public final class CommandSystem {
     /** 状态。 */
     private boolean handleStatus(Context ctx, java.util.function.Consumer<String> reply) {
         StringBuilder sb = new StringBuilder(Lang.t("k.d104f1fa01"));
+        // 当前模组版本（取自 UpdateChecker 的常量，与日志头/更新检查同源）
+        sb.append(Lang.t("status.version",
+                com.kele.serverlink.system.UpdateChecker.CURRENT_VERSION));
         sb.append(Lang.t("k.47783d38a2")).append(connectionLabel());
         sb.append(Lang.t("k.21af560243"))
                 .append(gateway != null && gateway.isConnected() ? Lang.t("k.899a74a00a") : Lang.t("k.d6c70f2f91"));
@@ -2421,7 +2424,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.4";
+    public static final String VERSION = "1.0.5";
 
     /**
      * 一键自检（{@code #测试} / 游戏内 {@code /kele test}，v1.0.4）。

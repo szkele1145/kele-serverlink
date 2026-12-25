@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p><b>与 QQ 的语义映射</b>：
  * <ul>
- *   <li>群 = TG 群组（chat_id 为负）或频道（chat_id 为正）；
- *       私聊 = chat_id 为正且 chat.type 为 "private"。</li>
+ *   <li>群 = TG 群组/超级群/频道（chat_id 均为负数，超级群与频道带
+ *       -100 前缀）；私聊 = chat.type 为 "private"（chat_id 为正）。</li>
  *   <li>会话 id = chat_id 的字符串形态。</li>
  *   <li>用户 id = from.id 的字符串形态。</li>
  *   <li>显示名 = from.username / first_name + last_name。</li>
@@ -72,9 +72,6 @@ public final class TelegramGateway implements ChatGateway {
     private volatile String botUsername = "";
     /** bot id。 */
     private volatile String botId = "";
-    /** 群成员缓存：chat_id → 用户 id 集合（由 getChatMembers 填充）。 */
-    private final java.util.Map<String, java.util.Set<String>> memberCache =
-            new java.util.concurrent.ConcurrentHashMap<>();
 
     public TelegramGateway(TelegramApi api, MessageListener listener,
                            int pollTimeout, boolean receivePrivate) {
@@ -101,7 +98,10 @@ public final class TelegramGateway implements ChatGateway {
 
     @Override
     public boolean supportsMemberList() {
-        return true;
+        // Bot API **没有**「拉全量群成员列表」的方法（getChatMembers 不存在，
+        // 只有 getChatMember / getChatMemberCount / getChatAdministrators）。
+        // 明确报不支持，让上层走降级路径 —— 而不是调一个必然 404 的方法。
+        return false;
     }
 
     @Override
@@ -131,41 +131,41 @@ public final class TelegramGateway implements ChatGateway {
         if (sb.length() == 0) {
             return;
         }
-        if (!api.sendMessage(chatId, sb.toString())) {
-            throw new ChatGatewayException("TG 发送失败: chat=" + chatId);
+        // TG sendMessage 上限 4096 字符，超限整条 400 → 必须分段发
+        String full = sb.toString();
+        for (String part : splitByLimit(full, 4096)) {
+            if (!api.sendMessage(chatId, part)) {
+                throw new ChatGatewayException("TG 发送失败: chat=" + chatId);
+            }
         }
+    }
+
+    /** 按 sendMessage 的 4096 字符上限切段（按码点切，避免截断 emoji）。 */
+    private static List<String> splitByLimit(String s, int limit) {
+        if (s.codePointCount(0, s.length()) <= limit) {
+            return List.of(s);
+        }
+        List<String> out = new ArrayList<>();
+        int start = 0;
+        while (start < s.length()) {
+            int end = s.length();
+            if (s.codePointCount(start, end) > limit) {
+                end = s.offsetByCodePoints(start, limit);
+                // 防御：不切在代理对中间
+                while (end > start && Character.isHighSurrogate(s.charAt(end - 1))) {
+                    end--;
+                }
+            }
+            out.add(s.substring(start, end));
+            start = end;
+        }
+        return out;
     }
 
     @Override
     public List<String> getGroupMemberList(String groupId) {
-        java.util.Set<String> cached = memberCache.get(groupId);
-        if (cached != null) {
-            return new ArrayList<>(cached);
-        }
-        // TG 的 getChatMembers 需要 bot 是管理员；失败就返回空（上层会降级处理）
-        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
-        JsonObject body = new JsonObject();
-        body.addProperty("chat_id", groupId);
-        body.addProperty("limit", 200);
-        JsonElement res = api.call("getChatMembers", body);
-        if (res != null && res.isJsonArray()) {
-            for (JsonElement e : res.getAsJsonArray()) {
-                if (!e.isJsonObject()) {
-                    continue;
-                }
-                JsonObject m = e.getAsJsonObject();
-                String status = m.has("status") ? m.get("status").getAsString() : "";
-                if ("left".equals(status) || "kicked".equals(status)) {
-                    continue;
-                }
-                JsonObject user = m.has("user") ? m.getAsJsonObject("user") : null;
-                if (user != null && user.has("id")) {
-                    ids.add(user.get("id").getAsString());
-                }
-            }
-        }
-        memberCache.put(groupId, ids);
-        return new ArrayList<>(ids);
+        // 官方没有成员列表 API（见 supportsMemberList 注释）→ 空列表降级
+        return new ArrayList<>();
     }
 
     @Override
@@ -270,7 +270,9 @@ public final class TelegramGateway implements ChatGateway {
         if (upd.has("message")) {
             msg = upd.getAsJsonObject("message");
         } else if (upd.has("edited_message")) {
-            msg = upd.getAsJsonObject("edited_message");
+            // edited_message 是已知消息的**修订版**，当新消息转发会造成重复；
+            // 不支持编辑语义 → 直接丢弃
+            return;
         }
         if (msg == null) {
             return;

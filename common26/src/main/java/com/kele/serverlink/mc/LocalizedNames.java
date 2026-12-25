@@ -150,10 +150,10 @@ public final class LocalizedNames {
     /** 用服务端资源补充/覆盖（mod 自带语言文件、数据包等）。 */
     private static void loadFromServer(MinecraftServer server) {
         try {
-            Map<net.minecraft.resources.Identifier,
-                    net.minecraft.server.packs.resources.Resource> found =
-                    server.getResourceManager().listResources("lang",
-                            loc -> loc.getPath().endsWith("zh_cn.json"));
+            // 资源 API 差异（26.x Identifier / 1.21.1 ResourceLocation）收在
+            // McBridge.listLangResources：返回「资源路径 → 内容」
+            Map<String, String> found =
+                    com.kele.serverlink.core.McBridge.get().listLangResources(server, "zh_cn.json");
             if (found.isEmpty()) {
                 LOGGER.debug("[本地化] 服务端资源里没有 zh_cn.json（已用内置表，正常）");
                 return;
@@ -161,10 +161,9 @@ public final class LocalizedNames {
             Map<String, String> merged = table == null
                     ? new java.util.HashMap<>() : new java.util.HashMap<>(table);
             int files = 0;
-            for (Map.Entry<net.minecraft.resources.Identifier,
-                    net.minecraft.server.packs.resources.Resource> entry : found.entrySet()) {
-                try (InputStream in = entry.getValue().open()) {
-                    String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            for (Map.Entry<String, String> entry : found.entrySet()) {
+                try {
+                    String text = entry.getValue();
                     @SuppressWarnings("unchecked")
                     Map<String, String> parsed = GSON.fromJson(text, Map.class);
                     if (parsed != null && !parsed.isEmpty()) {

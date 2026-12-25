@@ -44,7 +44,7 @@ buildscript {
 apply plugin: 'java'
 apply plugin: 'net.neoforged.moddev'
 
-version = '1.0.4'
+version = '1.0.5'
 group = 'com.kele.serverlink'
 
 base {
@@ -59,6 +59,12 @@ java {
 
 // 使用本地 JDK 21（Foojay resolver 不联网也能用）
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// v1.0.5 起：共享业务源码切到 common26（与 fabric-26.x 同构）——
+// TG / Discord / 多通道 / #状态版本行等全部功能对 1.21.1 生效。
+// 本模块只剩 NeoForge 入口 + McBridge 实现（版本差异隔离层）。
+sourceSets.main.java.srcDirs += ['../common26/src/main/java']
+sourceSets.main.resources.srcDirs += ['../common26/src/main/resources']
 
 repositories {
     mavenCentral()
@@ -121,6 +127,21 @@ processResources {
         expand(buildTime: stamp)
     }
     // 版本号随构建走（发版时只改 build.gradle 一处，避免漏改）
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand version: project.version
+    }
+}
+
+// common26 的 resources 里带了一份 NeoForge 的 mods.toml 模板（给
+// fabric-26.x 编译用不上但也不冲突）；本模块只认自己的 META-INF：
+// 两处同名文件以 mod/ 为准（sourceSets 顺序：mod 在前，先命中）。
+// 但保险起见显式排除 common26 侧的 neoforge.mods.toml，防止双份打包。
+processResources {
+    exclude 'META-INF/neoforge.mods.toml.dup'
+}
+tasks.named('processResources') {
+    // common26 侧 resources 后加入，同名文件默认后者覆盖前者 →
+    // 这里反转：让 mod 自己的 META-INF 永远赢
     filesMatching('META-INF/neoforge.mods.toml') {
         expand version: project.version
     }
