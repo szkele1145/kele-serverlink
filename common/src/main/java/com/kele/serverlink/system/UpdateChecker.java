@@ -35,13 +35,36 @@ public final class UpdateChecker {
 
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Update");
 
-    /** 当前版本（与 build.gradle / mods.toml 保持一致，发版时一起改）。 */
-    public static final String CURRENT_VERSION = "1.0.5";
+    /**
+     * 当前版本。
+     *
+     * <p>直接引用 {@link com.kele.serverlink.command.CommandSystem#VERSION}，
+     * 不再单独写死 —— 之前这里写死 "1.0.5"，导致发布 1.1.0-beta2 后
+     * 模组自报「当前版本：1.0.5」，还会拿 1.0.5 去和远端比较，
+     * 误判成「有新版可更新」（真机反馈）。
+     */
+    public static final String CURRENT_VERSION =
+            com.kele.serverlink.command.CommandSystem.VERSION;
 
     private static final String REPO = "szkele1145/kele-serverlink";
     private static final String WEB_LATEST = "https://github.com/" + REPO + "/releases/latest";
     private static final String API_LATEST =
             "https://api.github.com/repos/" + REPO + "/releases/latest";
+
+    /**
+     * 网页下载镜像（与 MCDR 插件里的同一份列表）。
+     *
+     * <p>机房网络直连 GitHub 经常 SSL EOF / 超时，镜像能显著提高成功率。
+     * 实测 gh-proxy.com 与 ghproxy.net 均可用。
+     */
+    private static final String[] WEB_MIRRORS = {
+            "https://gh-proxy.com/",
+            "https://ghproxy.net/",
+            "https://mirror.ghproxy.com/",
+    };
+
+    /** 重试次数（网络抖动很常见，单次失败就放弃会让检查几乎必然失败）。 */
+    private static final int RETRY_TIMES = 3;
 
     /** 从重定向后的 URL 里取 tag：{@code /releases/tag/v1.0.0}。 */
     private static final Pattern TAG_IN_URL = Pattern.compile("/tag/([^/?#]+)");
@@ -349,9 +372,22 @@ public final class UpdateChecker {
     /** 当前运行的 MC 版本（取不到时回退编译目标版本）。 */
     private static String currentMcVersion() {
         try {
-            String v = net.minecraft.SharedConstants.getCurrentVersion().getName();
-            if (v != null && !v.isEmpty()) {
-                return v;
+            // 不同 MC 版本的 WorldVersion 接口方法名不同（1.x 是 getName()，
+            // 26.x 改成 getId()/name()），用反射逐个尝试，避免编译期绑定。
+            Object ver = net.minecraft.SharedConstants.getCurrentVersion();
+            for (String m : new String[]{"getName", "getId", "name"}) {
+                try {
+                    java.lang.reflect.Method me = ver.getClass().getMethod(m);
+                    Object v = me.invoke(ver);
+                    if (v != null) {
+                        String s = v.toString();
+                        if (!s.isEmpty() && !s.equals("null")) {
+                            return s;
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    // 试下一个方法
+                }
             }
         } catch (Throwable ignored) {
             // 非预期环境，用编译目标版本兜底
@@ -373,7 +409,9 @@ public final class UpdateChecker {
         try {
             http = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(5))
-                    .followRedirects(HttpClient.Redirect.NORMAL)
+                    // 取 tag 只读 302 的 Location 头，**不跟随重定向**：
+                    // 跟随就要下载整个 HTML 页面，机房网络下容易被 SSL 掐断。
+                    .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
         } catch (Exception e) {
             return null;
@@ -401,8 +439,10 @@ public final class UpdateChecker {
         try {
             http = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(5))
-                    // **必须跟随重定向**：默认是 NEVER，不跟随就拿不到最终 tag
-                    .followRedirects(HttpClient.Redirect.NORMAL)
+                    // 取 tag 只读 302 的 Location 头，**不跟随重定向**：
+                    // 跟随就要下载整个 HTML 页面，机房网络下容易被 SSL 掐断
+                    // （真机：302 成功、跟随重定向时 UNEXPECTED_EOF）。
+                    .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
         } catch (Exception e) {
             return new Result(false, Lang.t("k.276bb3dca7") + e.getClass().getSimpleName());
@@ -431,33 +471,70 @@ public final class UpdateChecker {
      * 通过网页重定向取最新 tag。
      *
      * <p>{@code /releases/latest} 在仓库有 Release 时 302 到
-     * {@code /releases/tag/<tag>}，跟随之后 {@code resp.uri()} 就是最终地址。
-     * 仓库没有 Release 时会跳到 {@code /releases}（不含 /tag/）→ 返回 null。
+     * {@code /releases/tag/<tag>}。
+     *
+     * <p><b>只读 302 的 Location 头，不跟随重定向下载整个页面</b> ——
+     * 跟随重定向意味着要下载上百 KB 的 HTML，机房网络下极易在传输中途被
+     * SSL 掐断（真机：302 成功、跟随重定向时 UNEXPECTED_EOF）。只取响应头
+     * 传输量从上百 KB 降到几 KB。
+     *
+     * <p>依次尝试官方源和镜像源，每个源内部再重试几次；全都失败才返回 null。
      */
     private String tagViaWeb(HttpClient http) {
-        try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(WEB_LATEST))
-                    .timeout(Duration.ofSeconds(8))
-                    .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
-                    .GET()
-                    .build();
-            HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
-            String finalUrl = resp.uri().toString();
-            Matcher m = TAG_IN_URL.matcher(finalUrl);
-            if (m.find()) {
-                String tag = m.group(1).trim();
-                if (!tag.isEmpty()) {
-                    LOGGER.debug(Lang.t("k.de1a5364ae"), tag);
-                    return tag;
+        for (String candidate : webCandidates()) {
+            for (int attempt = 1; attempt <= RETRY_TIMES; attempt++) {
+                try {
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(candidate))
+                            .timeout(Duration.ofSeconds(8))
+                            .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
+                            .header("Accept", "text/html")
+                            // **不跟随重定向**：只要 Location 头里的 tag。
+                            .GET()
+                            .build();
+                    HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
+                    String location = resp.headers().firstValue("location").orElse("");
+                    Matcher m = TAG_IN_URL.matcher(location);
+                    if (m.find()) {
+                        String tag = m.group(1).trim();
+                        if (!tag.isEmpty()) {
+                            LOGGER.debug(Lang.t("k.de1a5364ae"), tag);
+                            return tag;
+                        }
+                    }
+                    // 有些服务端会把 Location 也带上最终地址。
+                    m = TAG_IN_URL.matcher(resp.uri().toString());
+                    if (m.find()) {
+                        String tag = m.group(1).trim();
+                        if (!tag.isEmpty()) {
+                            return tag;
+                        }
+                    }
+                    LOGGER.debug(Lang.t("k.cd0c536ed2"), resp.statusCode(), candidate);
+                    break; // 源本身能连上，只是没拿到 tag —— 换下一个源
+                } catch (Exception e) {
+                    LOGGER.debug(Lang.t("k.7f3658635e"), candidate + ": " + e.toString());
+                    if (attempt < RETRY_TIMES) {
+                        try {
+                            Thread.sleep(400L * attempt);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return null;
+                        }
+                    }
                 }
             }
-            LOGGER.debug(Lang.t("k.cd0c536ed2"),
-                    resp.statusCode(), finalUrl);
-            return null;
-        } catch (Exception e) {
-            LOGGER.debug(Lang.t("k.7f3658635e"), e.toString());
-            return null;
         }
+        return null;
+    }
+
+    /** 网页源的候选地址：官方源在前，镜像在后。 */
+    private static java.util.List<String> webCandidates() {
+        java.util.List<String> list = new java.util.ArrayList<>();
+        list.add(WEB_LATEST);
+        for (String m : WEB_MIRRORS) {
+            list.add(m.endsWith("/") ? m + WEB_LATEST : m + "/" + WEB_LATEST);
+        }
+        return list;
     }
 
     /** 回退：GitHub API（支持 token 与镜像）。 */
@@ -465,36 +542,46 @@ public final class UpdateChecker {
         String token = config == null ? "" : config.getString("update.github_token", "");
         String mirror = config == null ? "" : config.getString("update.api_mirror", "");
         String base = (mirror == null || mirror.isEmpty()) ? API_LATEST : mirror;
-        try {
-            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base))
-                    .timeout(Duration.ofSeconds(8))
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
-                    .GET();
-            if (token != null && !token.isEmpty()) {
-                b.header("Authorization", "token " + token.trim());
+        for (int attempt = 1; attempt <= RETRY_TIMES; attempt++) {
+            try {
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base))
+                        .timeout(Duration.ofSeconds(8))
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
+                        .GET();
+                if (token != null && !token.isEmpty()) {
+                    b.header("Authorization", "token " + token.trim());
+                }
+                HttpResponse<String> resp = http.send(b.build(),
+                        HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 403 || resp.statusCode() == 429) {
+                    LOGGER.debug(Lang.t("k.8909182a09"), resp.statusCode());
+                    return null;
+                }
+                if (resp.statusCode() != 200) {
+                    LOGGER.debug(Lang.t("k.f690c31929"), resp.statusCode());
+                    return null;
+                }
+                Matcher m = TAG_IN_JSON.matcher(resp.body());
+                if (!m.find()) {
+                    return null;
+                }
+                String tag = m.group(1).trim();
+                LOGGER.debug(Lang.t("k.76f8fb2193"), tag);
+                return tag;
+            } catch (Exception e) {
+                LOGGER.debug(Lang.t("k.85bc9ec01b"), e.toString());
+                if (attempt < RETRY_TIMES) {
+                    try {
+                        Thread.sleep(400L * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                }
             }
-            HttpResponse<String> resp = http.send(b.build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() == 403 || resp.statusCode() == 429) {
-                LOGGER.debug(Lang.t("k.8909182a09"), resp.statusCode());
-                return null;
-            }
-            if (resp.statusCode() != 200) {
-                LOGGER.debug(Lang.t("k.f690c31929"), resp.statusCode());
-                return null;
-            }
-            Matcher m = TAG_IN_JSON.matcher(resp.body());
-            if (!m.find()) {
-                return null;
-            }
-            String tag = m.group(1).trim();
-            LOGGER.debug(Lang.t("k.76f8fb2193"), tag);
-            return tag;
-        } catch (Exception e) {
-            LOGGER.debug(Lang.t("k.85bc9ec01b"), e.toString());
-            return null;
         }
+        return null;
     }
 
     /** 版本比较与文案。 */

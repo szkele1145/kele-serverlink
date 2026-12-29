@@ -1298,21 +1298,27 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
         return 'failed', msg
     mods_dir = _mods_dir(server, cfg["mods_dir"])
     try:
-        say(f"查询最新版本（目标 {cfg['minecraft_version']} / {cfg['loader']}）…")
-        release = fetch_release(cfg)
-        tag = release.get("tag_name", "?")
-        asset = pick_asset(release, cfg["asset_pattern"])
-        if asset is None:
-            msg = f"Release {tag} 里没有匹配 {cfg['asset_pattern']} 的组件"
-            server.logger.warning(f"[Updater] {msg}")
-            return "failed", msg
+        # **二次确认时直接用已确认的目标**，不再重跑整个查询流程 ——
+        # 重跑一次要多花二十多秒（真机反馈：confirm 后又完整检查了一遍）。
+        if expected is not None and len(expected) >= 9:
+            _, _, _, _, _, _, release, asset, tag = expected[:9]
+            say(f"使用已确认的目标 {tag} / {asset.get('name', '?')}…")
+        else:
+            say(f"查询最新版本（目标 {cfg['minecraft_version']} / {cfg['loader']}）…")
+            release = fetch_release(cfg)
+            tag = release.get("tag_name", "?")
+            asset = pick_asset(release, cfg["asset_pattern"])
+            if asset is None:
+                msg = f"Release {tag} 里没有匹配 {cfg['asset_pattern']} 的组件"
+                server.logger.warning(f"[Updater] {msg}")
+                return "failed", msg
 
         name = asset["name"]
         if release.get('draft'):
             return 'failed', '目标为草稿，未安装。'
         preview = _preview_release(release, name)
         key = _release_key(cfg, release, asset, mods_dir)
-        if expected is not None and (not preview or key != expected[0]):
+        if expected is not None and len(expected) < 9 and (not preview or key != expected[0]):
             return 'changed', '发行版本或文件已变化，未安装。请重新发送 !!klsl update 核对目标。'
         if preview and not cfg.get('include_prerelease'):
             return 'found', f'检测到测试版 {tag}，当前只接收正式版，已跳过。'
@@ -1327,9 +1333,18 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
                     return 'skipped', msg
 
         # ---- 1) mod jar 是否需要更新（MD5 → 大小 → 时间）----
-        say("查询远端文件信息（比对 mod 内容）…")
-        remote_ts, remote_size, remote_md5 = remote_info(
-            cfg, asset.get("browser_download_url", ""))
+        if expected is not None and len(expected) >= 9:
+            # 二次确认：远端信息在确认时已经取过，直接复用，不再发网络请求。
+            # plan 结构：(key, desc, local_md5, local_size, remote_md5, remote_size,
+            #             release, asset, tag)
+            remote_md5 = expected[4]
+            remote_size = expected[5]
+            remote_ts = 0.0
+            say("使用已确认的远端信息（比对 mod 内容）…")
+        else:
+            say("查询远端文件信息（比对 mod 内容）…")
+            remote_ts, remote_size, remote_md5 = remote_info(
+                cfg, asset.get("browser_download_url", ""))
         local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
         local_ts = newest_local_jar_time(mods_dir, cfg["asset_pattern"])
         local_size = local_jar_size(mods_dir, cfg["asset_pattern"])
@@ -1391,8 +1406,12 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
             what.append("插件")
         desc = "、".join(what)
 
-        plan = (key, desc, local_md5, local_size, remote_md5, remote_size)
-        if expected is not None and expected != plan:
+        # plan 里**缓存本次要装的目标**（release + asset + tag），
+        # 这样 confirm 时可以直接下载，不必把整个查询流程重跑一遍 ——
+        # 重跑一次要多花二十多秒（真机反馈：confirm 后又完整检查了一遍）。
+        plan = (key, desc, local_md5, local_size, remote_md5, remote_size,
+                release, asset, tag)
+        if expected is not None and expected[:6] != plan[:6]:
             return 'changed', '本地文件或更新内容已变化，未安装。请重新发送 !!klsl update。'
         if preview and expected is None:
             current = '、'.join(os.path.basename(j) for j in installed_jars(mods_dir, cfg['asset_pattern'])) or '未检测到匹配的模组'
@@ -1414,17 +1433,32 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
 
         # ---- 4) 真正安装 ----
         changed = []
+        # 分开记录：mod jar 改了要重启服务器才生效；插件是热切换的，
+        # **不需要重启**。混在一起报「重启后生效」会自相矛盾
+        # （真机反馈：插件已热更新，却又说重启后生效）。
+        mod_changed = False
+        plugin_changed = False
         if mod_need is True:
             say(f"下载模组 {name}…")
             installed = install(server, cfg, asset, mods_dir, progress)
             server.logger.info(f"[Updater] mod 安装完成: {installed}")
-            changed.append("mod")
+            mod_changed = True
         if plugin_need:
             say("更新 MCDR 插件…")
             if _self_update_plugin(server, cfg, tag):
-                changed.append("插件")
+                plugin_changed = True
+        if mod_changed:
+            changed.append("mod")
+        if plugin_changed:
+            changed.append("插件")
         if changed:
-            msg = f"已安装更新（{'、'.join(changed)}），重启后生效"
+            parts = []
+            if mod_changed:
+                parts.append("模组已更新")
+            if plugin_changed:
+                parts.append("MCDR 插件已热更新（无需重启）")
+            tail = "，请重启服务器让模组生效。" if mod_changed else "，无需重启。"
+            msg = "已安装更新（" + "、".join(parts) + "）" + tail
             return "updated", msg
         return "failed", "更新流程执行了但文件未发生变化"
     except urllib.error.HTTPError as e:

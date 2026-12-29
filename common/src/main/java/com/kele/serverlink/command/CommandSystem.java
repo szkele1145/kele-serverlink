@@ -373,6 +373,26 @@ public final class CommandSystem {
         this.idMapper = mapper;
     }
 
+    /**
+     * 高风险通用命令名（短名容易和别的插件撞车）。
+     *
+     * <p>这些名字（如「状态」「在线」「列表」「执行」「帮助」）在任何 MC
+     * 群里都可能被别的插件占用。两边都响应同一条消息时，用户会收到两份
+     * 互不相干的回复（真机反馈：模组状态和服务器状态串在一起）。
+     *
+     * <p>处理方式：短名形式需要显式开启
+     * {@code Kele.command_allow_short}（默认开启，保持兼容）；
+     * 关闭后这些命令只能用命名空间形式 {@code #kele 状态} 调用，
+     * 彻底不会和别的插件撞名。
+     */
+    private static final java.util.Set<String> GENERIC_COMMANDS = java.util.Set.of(
+            "状态", "status", "在线", "online", "列表", "list", "执行", "execute",
+            "帮助", "help", "测试", "test", "自检", "玩家列表", "playerlist",
+            "语言", "language", "lang", "广播", "broadcast", "排行", "rank",
+            "排行榜", "投票", "vote", "待办", "todo", "反馈", "举报", "申请",
+            "通过", "拒绝", "回复", "结单", "工单回复", "工单结单", "命令列表",
+            "commands", "cmds");
+
     /** 命令前缀。 */
     public String getPrefix() {
         return config.getCommandPrefix();
@@ -407,6 +427,11 @@ public final class CommandSystem {
             return false;
         }
         String cmd = command.replace('　',' ').trim();
+        // **命名空间形式**：{@code #kele 状态} / {@code #kele.状态}。
+        // 群里有别的插件时短名（#状态、#在线…）极易和对方撞名，一条消息
+        // 收到两份互不相干的回复（真机反馈）。命名空间形式天然不撞名。
+        String ns = config.getCommandNamespace();
+        cmd = stripNamespace(cmd, ns);
         cmd = switch (cmd) {
             case "菜单", "怎么玩", "新手", "?", "？" -> "帮助";
             case "谁在线", "在线人数", "有谁在线" -> "在线";
@@ -656,10 +681,13 @@ public final class CommandSystem {
                     case "全部", "all" -> helpText(language);
                     case "统计", "在线统计", "chart" -> en ? "#chart (24h)\n#chart 6h\n#chart today\n#chart yesterday\n#chart 7d\n#chart 12-20 12-25" : "橙色为关服，空白是无记录。曲线按时段取平均，峰值取实际采样。默认 24 小时，最多 90 天。\n#在线统计 6h\n#在线统计 今天\n#在线统计 昨天\n#在线统计 7d\n#在线统计 12-20 12-25";
                     case "管理", "admin" -> en ? "Admin · #test → #configcheck → #reload\n#安装插件 · #mcdr !!klsl check\n#help all" : "管理员｜先 #自检 → #配置检验 → 修改后 #重载配置\n群管理：#关键词 列表 · #违禁词 列表\n服管理：#广播 添加 · #告警 · #启动指令\n更新：#安装插件 → 重启 MCDR → #mcdr !!klsl check\n#帮助 全部 查看所有命令";
-                    default -> en ? "Getting started\n#bind Steve → #whoami\n#online · #status · #chart 6h\n#rank · #待办 · #投票\n#help chart · #help admin · #help all" : "新手菜单｜把 Steve 换成游戏名\n① "+(config.getBoolean("system.community.approval",false)?"#申请 Steve 理由":"#绑定 Steve")+" → #我是谁\n② 查服：#在线 · #状态 · #在线统计 6h\n#性能统计 24h · #查玩家 Steve\n③ 群活动：#排行 · #待办 列表 · #投票\n#周报 · #全服状态 · #反馈 内容 · #工单 编号\n④ 切换语言：#语言 en_us\n#帮助 统计 · #帮助 管理 · #帮助 全部";
-                };
+                    default -> en ? "Getting started\n#bind Steve → #whoami\n#online · #status · #chart 6h\n#rank · #待办 · #投票\n#commands → all commands\n#help chart · #help admin · #help all" : "新手菜单｜把 Steve 换成游戏名\n① "+(config.getBoolean("system.community.approval",false)?"#申请 Steve 理由":"#绑定 Steve")+" → #我是谁\n② 查服：#在线 · #状态 · #在线统计 6h\n#性能统计 24h · #查玩家 Steve\n③ 群活动：#排行 · #待办 列表 · #投票\n#周报 · #全服状态 · #反馈 内容 · #工单 编号\n④ 切换语言：#语言 en_us\n#命令列表 查看全部命令 · #帮助 统计 · #帮助 管理 · #帮助 全部";                };
                 reply.accept(guide.replace("#",p));
                 return true;
+            case "命令列表":
+            case "commands":
+            case "cmds":
+                return handleCommandList(ctx, args, reply);
             case "语言":
             case "language":
             case "lang":
@@ -2476,8 +2504,216 @@ public final class CommandSystem {
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.pull", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.mcdr", p)).append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.installplugin", p)).append('\n');
+        // 命令清单入口：#命令列表 输出全部可执行命令（含用法）
+        sb.append("· 查看全部可执行命令 → ").append(p).append("命令列表").append('\n');
         sb.append(com.kele.serverlink.util.Lang.tl(lang, "help.help", p));
         return sb.toString();
+    }
+
+    /**
+     * 全部可执行命令清单（{@code #命令列表}）。
+     *
+     * <p>按「谁能用」分组，普通群员看不到管理员命令，避免误用。
+     * 说明文字用 {@code 说明 + 用法} 的形式，用法里的 {@code <前缀>}
+     * 会被替换成实际前缀。
+     */
+    private static final String[][] COMMAND_LIST = {
+            {"绑定与身份",
+                    "绑定 <游戏名>|把游戏 ID 和你的账号关联|用法：#绑定 Steve　绑定后可用 #查玩家 Steve 查你",
+                    "解绑|解除绑定关系|用法：#解绑　解绑后不再能用玩家名查询你",
+                    "绑定列表|查看已绑定的玩家|用法：#绑定列表　列出你已绑定的所有游戏名",
+                    "我是谁|查看自己的绑定信息|用法：#我是谁　显示当前账号绑定的游戏名",
+                    "未绑定|列出在线但未绑定的玩家|用法：#未绑定　帮助发现哪些在线玩家还没绑定",
+                    "绑定群|把群与游戏名关联|用法：#绑群 Steve　绑定后该群内玩家可用群身份查服",
+                    "解绑群|解除群绑定|用法：#解绑群 Steve"},
+            {"查服与状态",
+                    "在线|查看当前在线人数|用法：#在线　显示在线人数和玩家列表",
+                    "在线玩家|查看在线玩家列表|用法：#在线玩家",
+                    "玩家列表|查看在线玩家列表|用法：#玩家列表",
+                    "TPS|查看服务器 TPS|用法：#TPS　显示当前 TPS 与每 tick 耗时",
+                    "状态|查看模组自身的运行状态|用法：#状态　显示连接方式、机器人标识、TPS、出站统计等（**这是模组状态，不是服务器状态**）",
+                    "在线统计|查看在线人数曲线图|用法：#在线统计　可加时间范围：#在线统计 6h / 今天 / 昨天",
+                    "人数统计|查看在线人数曲线图|用法：#人数统计",
+                    "在线图|查看在线人数曲线图|用法：#在线图",
+                    "性能统计|查看性能曲线图|用法：#性能统计　默认 24 小时",
+                    "性能图|查看性能曲线图|用法：#性能图",
+                    "状态图|查看在线状态图|用法：#状态图",
+                    "周报|查看每周在线报告|用法：#周报",
+                    "查玩家 <游戏名>|查询某个玩家的在线记录|用法：#查玩家 Steve　显示该玩家的在线曲线",
+                    "档案|查看玩家档案|用法：#档案",
+                    "全服状态|社区工单的汇总状态|用法：#全服状态"},
+            {"群管理",
+                    "待办|管理群待办事项|用法：#待办 列表 / #待办 添加 <内容> / #待办 完成 <id> / #待办 删除 <id>",
+                    "投票|发起或查看群投票|用法：#投票",
+                    "排行|查看群内排行|用法：#排行",
+                    "排行榜|查看群内排行|用法：#排行榜",
+                    "群名|查看或设置群名称|用法：#群名",
+                    "设置群名|设置群名称|用法：#设置群名 <名称>　需管理员",
+                    "违禁词|管理违禁词|用法：#违禁词 列表 / #违禁词 添加 <词> / #违禁词 删除 <词>",
+                    "关键词|管理关键词|用法：#关键词 列表 / #关键词 添加 <词> / #关键词 删除 <词>",
+                    "启动指令|查看开服时自动执行的指令|用法：#启动指令",
+                    "活跃白名单|管理活跃白名单|用法：#活跃白名单　需管理员"},
+            {"工单与反馈",
+                    "工单 <编号>|查询一条工单|用法：#工单 3f2a1b9c4d5e　显示该工单的状态、正文、回复和结单说明",
+                    "工单 列表|管理群查看工单收件箱|用法：#工单 列表 / #工单 待处理 2（翻页）/ #工单 已回复 / #工单 已结单 / #工单 全部　**仅管理群管理员可用**",
+                    "反馈 <内容>|提交反馈|用法：#反馈 服务器延迟有点高　登记后可凭编号查询进度",
+                    "举报 <内容>|提交举报|用法：#举报 有人开透视　登记后可凭编号查询进度",
+                    "申请 <游戏名> 理由|申请白名单|用法：#申请 Steve 服务器建筑需要白名单　需开启审核后生效"},
+            {"服主与更新",
+                    "mcdr|把指令转发给 MCDR 执行|用法：#mcdr !!klsl check　可执行任意 MCDR 指令",
+                    "拉取更新|从 GitHub 拉取最新模组|用法：#拉取更新　下载完成后重启服务器生效",
+                    "下载更新|从 GitHub 拉取最新模组|用法：#下载更新",
+                    "安装插件|安装 MCDR 桥接插件|用法：#安装插件　把 kele_mod_updater 装进 MCDR 的 plugins 目录",
+                    "klsl|查看项目信息|用法：#klsl　显示仓库、Modrinth、当前版本和免责声明",
+                    "配置检验|检查配置是否正确|用法：#配置检验　逐项检查配置、连接器和目录权限",
+                    "重载配置|重新加载配置文件|用法：#重载配置　改完配置后执行",
+                    "语言|切换群内语言|用法：#语言 en_us / #语言 zh_cn",
+                    "告警|卡顿告警设置|用法：#告警 阈值 <TPS> <毫秒>　如 #告警 阈值 15 100"},
+            {"管理员",
+                    "执行 <指令>|在服务器控制台执行指令|用法：#执行 say hello　**需管理员**",
+                    "广播 <内容>|向全服广播|用法：#广播 服务器 5 分钟后重启　**需管理员**",
+                    "同步身份组|同步 Discord 身份组|用法：#同步身份组　需配置 Discord 身份组映射",
+                    "工单回复 <编号> <内容>|回复工单|用法：#工单回复 3f2a1b9c4d5e 已处理　**仅管理群管理员**",
+                    "工单结单 <编号> [说明]|给已回复的工单结单|用法：#工单结单 3f2a1b9c4d5e 已解决　**仅管理群管理员**",
+                    "修改配置|在聊天里改配置|用法：#改配置 <键> <值>　**需管理员**",
+                    "配置修改|在聊天里改配置|用法：#改设置 <键> <值>　**需管理员**"},
+            {"帮助",
+                    "帮助|查看使用帮助|用法：#帮助　显示新手菜单",
+                    "帮助 全部|查看全部帮助条目|用法：#帮助 全部　显示语言文件里的完整帮助",
+                    "帮助 统计|查看统计相关帮助|用法：#帮助 统计",
+                    "帮助 管理|查看管理相关帮助|用法：#帮助 管理",
+                    "命令列表|查看全部可执行命令|用法：#命令列表　列出所有命令；#命令列表 <命令名> 查看单条命令的详细用法",
+                    "自检|一键自检|用法：#自检　检查版本、配置、连接器与目录权限",
+                    "测试|一键自检|用法：#测试"},
+    };
+
+    /**
+     * 剥掉命令的命名空间前缀。
+     *
+     * <p>{@code #kele 状态} / {@code #kele.状态} → {@code 状态}。
+     * 不是命名空间形式就原样返回。
+     *
+     * <p>抽成纯函数是为了能脱离 Minecraft 环境单测。
+     *
+     * @param cmd 去掉前缀后的命令文本
+     * @param ns  命名空间（空字符串表示不启用）
+     * @return 剥掉命名空间后的命令
+     */
+    public static String stripNamespace(String cmd, String ns) {
+        if (cmd == null) {
+            return null;
+        }
+        if (ns == null || ns.isEmpty()) {
+            return cmd;
+        }
+        String lower = cmd.toLowerCase();
+        for (String sep : new String[]{" ", "."}) {
+            if (lower.startsWith(ns + sep)) {
+                return cmd.substring(ns.length() + 1).trim();
+            }
+        }
+        return cmd;
+    }
+
+    /**
+     * 命令清单的纯数据视图（供测试与自检使用）。
+     *
+     * <p>与 {@link #COMMAND_LIST} 同源，只是返回副本，避免外部改到内部状态。
+     */
+    public static String[][] commandListData() {
+        return COMMAND_LIST.clone();
+    }
+
+    /**
+     * {@code #命令列表}：输出全部可执行命令。
+     *
+     * <p>不带参数：列出所有命令（说明 + 用法）。普通群员只看到非管理员命令。
+     * <p>带参数（{@code #命令列表 工单}）：只输出该命令的详细用法。
+     */
+    private boolean handleCommandList(Context ctx, String args,
+                                      java.util.function.Consumer<String> reply) {
+        String p = getPrefix();
+        String q = args == null ? "" : args.trim();
+        if (!q.isEmpty()) {
+            String one = commandDetail(q, ctx.isAdmin);
+            if (one != null) {
+                reply.accept(one);
+                return true;
+            }
+            reply.accept("没有找到命令「" + q + "」。发送 " + p + "命令列表 查看全部命令。");
+            return true;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(ctx.isAdmin ? "全部命令（管理员）" : "可用命令")
+                .append("（前缀 ").append(p).append("）\n");
+        sb.append("发送 ").append(p).append("命令列表 <命令名> 可查看单条命令的详细用法。\n");
+        for (String[] group : COMMAND_LIST) {
+            boolean adminOnly = "管理员".equals(group[0]);
+            if (adminOnly && !ctx.isAdmin) {
+                continue;
+            }
+            sb.append('\n').append('【').append(group[0]).append('】').append('\n');
+            for (int i = 1; i < group.length; i++) {
+                String[] parts = group[i].split("\\|", 3);
+                String name = parts[0];
+                String desc = parts.length > 1 ? parts[1] : "";
+                String usage = parts.length > 2 ? parts[2] : "";
+                sb.append("· ").append(name);
+                if (!desc.isEmpty()) {
+                    sb.append(" — ").append(desc);
+                }
+                if (!usage.isEmpty()) {
+                    sb.append('\n').append("    ").append(usage.replace("#", p));
+                }
+                sb.append('\n');
+            }
+        }
+        if (!ctx.isAdmin) {
+            sb.append("\n管理员命令需在管理群由管理员使用。");
+        }
+        reply.accept(sb.toString().trim());
+        return true;
+    }
+
+    /**
+     * 查一条命令的详细用法。
+     *
+     * @param name 命令名（可带参数，如「工单 列表」）
+     * @param admin 是否管理员（管理员命令只对管理员可见）
+     * @return 找不到时返回 {@code null}
+     */
+    private String commandDetail(String name, boolean admin) {
+        String p = getPrefix();
+        for (String[] group : COMMAND_LIST) {
+            if ("管理员".equals(group[0]) && !admin) {
+                continue;
+            }
+            for (int i = 1; i < group.length; i++) {
+                String[] parts = group[i].split("\\|", 3);
+                String cmdName = parts[0];
+                // 「工单 <编号>」这类带参数的，命令名是第一个词
+                int sp = cmdName.indexOf(' ');
+                String head = sp > 0 ? cmdName.substring(0, sp) : cmdName;
+                String query = name.trim();
+                int qsp = query.indexOf(' ');
+                String qhead = qsp > 0 ? query.substring(0, qsp) : query;
+                if (!head.equals(query) && !head.equals(qhead)) {
+                    continue;
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append("【").append(group[0]).append("】\n");
+                sb.append("命令：").append(cmdName).append('\n');
+                if (parts.length > 1 && !parts[1].isEmpty()) {
+                    sb.append("作用：").append(parts[1]).append('\n');
+                }
+                if (parts.length > 2 && !parts[2].isEmpty()) {
+                    sb.append(parts[2].replace("#", p)).append('\n');
+                }
+                sb.append("\n发送 ").append(p).append("命令列表 查看全部命令。");
+                return sb.toString();
+            }
+        }
+        return null;
     }
 
     /**
