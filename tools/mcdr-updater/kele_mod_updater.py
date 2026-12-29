@@ -375,6 +375,13 @@ def _open(cfg: dict, url: str, method: str = "GET", headers: dict = None,
     timeout = int(timeout or cfg.get("timeout_seconds", 8))
     last = None
     for attempt in range(1, times + 1):
+        # 开服场景有总时限：剩余时间不够一次请求就立刻放弃，
+        # 避免单个慢请求把开服拖到触发 watchdog。
+        left = _budget_left()
+        if left is not None:
+            if left <= 0.3:
+                raise TimeoutError("开服时限已到，跳过本次更新")
+            timeout = min(timeout, max(1, int(left)))
         req = urllib.request.Request(url, method=method, headers={
             "User-Agent": "kele-mod-updater", "Connection": "close",
             **(headers or {})})
@@ -401,7 +408,13 @@ def _open(cfg: dict, url: str, method: str = "GET", headers: dict = None,
         except Exception as e:
             last = e
         if attempt < times:
-            time.sleep(backoff ** (attempt - 1))
+            wait = backoff ** (attempt - 1)
+            left = _budget_left()
+            if left is not None:
+                if left <= 0.3:
+                    raise TimeoutError("开服时限已到，跳过本次更新")
+                wait = min(wait, left)
+            time.sleep(wait)
     raise last if last else RuntimeError("请求失败")
 
 
@@ -419,6 +432,8 @@ def _get_json_multi(cfg: dict, url: str, headers: dict = None):
     single = dict(cfg, retry_times=1)
     errors = []
     for candidate in _api_mirror_urls(cfg, url):
+        if _abort_requested():
+            raise TimeoutError("开服时限已到，放弃本次更新")
         try:
             _, data = _open(single, candidate, headers=headers)
             return json.loads(data.decode("utf-8"))
@@ -461,6 +476,8 @@ def fetch_latest_tag_via_web(cfg: dict):
     single = dict(cfg, retry_times=1)
     errors = []
     for candidate in _mirror_urls(cfg, url):
+        if _abort_requested():
+            raise TimeoutError("开服时限已到，放弃本次更新")
         try:
             resp, _ = _open(single, candidate, headers={"Accept": "text/html"},
                             no_redirect=True)
@@ -474,6 +491,8 @@ def fetch_latest_tag_via_web(cfg: dict):
             if m:
                 return m.group(1).strip()
             errors.append(f"{candidate.split('/')[2]}: 未取到 tag")
+        except TimeoutError:
+            raise
         except Exception as e:
             errors.append(f"{candidate.split('/')[2]}: {e}")
     print(f"[Updater] 网页方式取 tag 失败: {'; '.join(errors[:3])}")
@@ -512,6 +531,8 @@ def _release_tags_via_feed(cfg: dict):
     single = dict(cfg, retry_times=1)
     errors = []
     for candidate in _mirror_urls(cfg, url):
+        if _abort_requested():
+            raise TimeoutError("开服时限已到，放弃本次更新")
         try:
             _, data = _open(single, candidate)
             text = data.decode("utf-8", "replace")
@@ -533,6 +554,8 @@ def _release_assets_via_page(cfg: dict, tag: str):
     url = f"https://github.com/{cfg['repo']}/releases/expanded_assets/{tag}"
     single = dict(cfg, retry_times=1)
     for candidate in _mirror_urls(cfg, url):
+        if _abort_requested():
+            raise TimeoutError("开服时限已到，放弃本次更新")
         try:
             _, data = _open(single, candidate)
             text = data.decode("utf-8", "replace")
@@ -589,6 +612,9 @@ def fetch_release(cfg: dict) -> dict:
                 if release:
                     return release
                 return asset_from_tag(cfg, tag)
+        except TimeoutError:
+            # 开服时限已到：不要再退到 API 路径（会再花一遍时间）。
+            raise
         except Exception as e:
             print(f"[Updater] web latest failed: {e!r}")
     if cfg.get("include_prerelease"):
@@ -660,15 +686,23 @@ def _mirror_urls(cfg: dict, url: str):
         yield prefix + url
 
 
-def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
+def download(server: PluginServerInterface, cfg: dict, url: str, dest: str, progress=None):
     """下载到临时文件，成功后再原子替换。
 
     逐个尝试候选源（官方 → 镜像），每个源都有独立的下载超时。
     **单个源不再内部重试**：机房网络不稳时，快速换源比死磕一个源更快，
     三个镜像轮一圈通常几秒内就能拿到文件。
 
-    开服场景下还受**总时限**约束：剩余时间不够就直接放弃，不拖累开服。
+    下载过程**按字节汇报进度**（每 256KB 一次）——2MB 的包在慢速链路上
+    要好几秒，没有进度输出用户会以为卡死（真机反馈）。
     """
+    def say(text):
+        if progress:
+            try:
+                progress(text)
+            except Exception:
+                pass
+
     tmp = dest + ".part"
     timeout = max(30, int(cfg.get("download_timeout_seconds", 120)))
     # 单源不重试，靠多源轮换提升成功率。
@@ -677,12 +711,27 @@ def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
     for candidate in _mirror_urls(cfg, url):
         if _abort_requested():
             raise TimeoutError("开服检查已超时，放弃下载")
+        source = "官方源" if candidate == url else candidate.split("/")[2]
         try:
             resp, _ = _open(single, candidate, stream=True, timeout=timeout)
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            last_report = 0
             with resp, open(tmp, "wb") as f:
                 # 大块读取：每次 256KB，减少慢速链路上的读操作次数，
                 # 避免单次 socket 读超过超时而被掐断。
-                shutil.copyfileobj(resp, f, length=256 * 1024)
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if done - last_report >= 256 * 1024:
+                        last_report = done
+                        if total:
+                            say(f"下载中 {source}：{done // 1024}/{total // 1024} KB")
+                        else:
+                            say(f"下载中 {source}：{done // 1024} KB")
             size = os.path.getsize(tmp)
             if size < 1024:
                 os.remove(tmp)
@@ -747,6 +796,8 @@ def remote_info(cfg: dict, url: str):
     single = dict(cfg, retry_times=1)
     errors = []
     for candidate in _mirror_urls(cfg, bust):
+        if _abort_requested():
+            raise TimeoutError("开服时限已到，放弃本次更新")
         try:
             resp, _ = _open(single, candidate, method="HEAD", timeout=timeout)
             lm = resp.headers.get("Last-Modified")
@@ -761,6 +812,8 @@ def remote_info(cfg: dict, url: str):
         except Exception as e:
             errors.append(f"{candidate.split('/')[2]}: {e}")
     # HEAD 全失败 → 用 GET 读响应头（只读 1 字节就断开，不下载整个文件）。
+    if _abort_requested():
+        raise TimeoutError("开服时限已到，放弃本次更新")
     try:
         resp, _ = _open(single, bust, method="GET", timeout=timeout, stream=True)
         lm = resp.headers.get("Last-Modified")
@@ -823,7 +876,8 @@ def fmt_ts(ts: float) -> str:
         return str(ts)
 
 
-def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str) -> str:
+def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str,
+            progress=None) -> str:
     """把资产装进 mods/；返回安装后的文件名。"""
     name = asset["name"]
     target = os.path.join(mods_dir, name)
@@ -845,7 +899,7 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
     os.makedirs(mods_dir, exist_ok=True)
 
     # 先下载到 mods 目录下的临时名，成功后再替换
-    download(server, cfg, asset["browser_download_url"], target + ".download")
+    download(server, cfg, asset["browser_download_url"], target + ".download", progress)
     # **替换前再确认一次没有被放弃**：开服检查超时后，后台线程可能还在
     # 下载，若此时替换 jar，会让「本次更新已放弃」变成「其实改了文件」。
     _require_not_aborted("安装 mod")
@@ -1014,6 +1068,8 @@ def _self_update_plugin(server, cfg, tag):
         errors = []
         downloaded = False
         for candidate in _mirror_urls(cfg, url):
+            if _abort_requested():
+                raise TimeoutError("开服时限已到，放弃本次更新")
             try:
                 resp, _ = _open(single, candidate, stream=True, timeout=timeout)
                 with resp, open(tmp, "wb") as f:
@@ -1124,15 +1180,29 @@ _pending = {}
 # 就会触发 MCDR 自带的 watchdog（真机日志：TaskExecutor 线程已经 10 秒
 # 没有响应了）。宁可跳过更新，也不能拖住开服。
 #
-# 实现方式：检查跑在独立线程里，主线程只等 budget 秒。到点就放弃并
-# 置上 _startup_aborted，后台线程随后不得再改动任何文件。
+# 实现方式：每次网络请求都按**剩余时间**收敛，到点立刻放弃；同时
+# 每一步都打日志，让用户看到进度而不是以为卡死。
 STARTUP_BUDGET_SECONDS = 8.0
+_startup_deadline = 0.0
 _startup_aborted = _threading.Event()
+
+
+def _budget_left():
+    """剩余时限（秒）；<= 0 表示已超时。非开服场景返回 None。"""
+    if _startup_deadline <= 0:
+        return None
+    return _startup_deadline - _now()
+
+
+def _budget_exhausted():
+    """开服时限是否已用尽。"""
+    left = _budget_left()
+    return left is not None and left <= 0.3
 
 
 def _abort_requested():
     """开服检查是否已被放弃（超时）。放弃后不允许再改文件。"""
-    return _startup_aborted.is_set()
+    return _startup_aborted.is_set() or _budget_exhausted()
 
 
 def _require_not_aborted(stage: str):
@@ -1162,7 +1232,8 @@ def _waiting(actor):
     return request
 
 
-def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool, *, actor=None, code=None) -> tuple:
+def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool, *, actor=None, code=None,
+                     progress=None) -> tuple:
     if not _update_lock.acquire(blocking=False):
         return 'busy', '已有更新任务正在执行，请稍后再试。'
     try:
@@ -1177,12 +1248,12 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool, *, ac
         # 手动更新会查找测试版；不写回配置，也不改变开服自动更新渠道。
         if actor:
             cfg = dict(cfg, include_prerelease=True)
-        return _run_update(server, cfg, auto, actor, expected)
+        return _run_update(server, cfg, auto, actor, expected, progress)
     finally:
         _update_lock.release()
 
 
-def _run_update(server, cfg, auto, actor, expected):
+def _run_update(server, cfg, auto, actor, expected, progress=None):
     """检查并（可选）安装更新，返回 ``(status, detail)``。
 
     status 取值（命令层据此回复，**绝不再无条件说"重启生效"**）：
@@ -1192,8 +1263,19 @@ def _run_update(server, cfg, auto, actor, expected):
       - ``failed``  网络失败 / 超时 / 查不到 —— **不能当成"已是最新"**
 
     所有异常都在这里兜住，绝不影响开服。
+
+    ``progress`` 是可选的进度回调：每一步都调用一次，让用户看到
+    「正在做什么」而不是以为卡死（真机反馈：没有实时进度显示）。
     """
+    def say(text):
+        if progress:
+            try:
+                progress(text)
+            except Exception:
+                pass
+
     # 自动检测服务端版本与加载器（v1.1）：配置里写 "auto" 时在此解析
+    say("识别服务端版本与加载器…")
     try:
         cfg = resolve_runtime_config(server, cfg)
     except Exception as e:
@@ -1204,6 +1286,7 @@ def _run_update(server, cfg, auto, actor, expected):
         return 'failed', msg
     mods_dir = _mods_dir(server, cfg["mods_dir"])
     try:
+        say(f"查询最新版本（目标 {cfg['minecraft_version']} / {cfg['loader']}）…")
         release = fetch_release(cfg)
         tag = release.get("tag_name", "?")
         asset = pick_asset(release, cfg["asset_pattern"])
@@ -1232,6 +1315,7 @@ def _run_update(server, cfg, auto, actor, expected):
                     return 'skipped', msg
 
         # ---- 1) mod jar 是否需要更新（MD5 → 大小 → 时间）----
+        say("比对本地与远端文件…")
         remote_ts, remote_size, remote_md5 = remote_info(
             cfg, asset.get("browser_download_url", ""))
         local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
@@ -1266,6 +1350,7 @@ def _run_update(server, cfg, auto, actor, expected):
             mod_detail = "远端信息缺失，无法判断 mod 是否需要更新"
 
         # ---- 2) 插件自身是否需要更新（独立于 mod）----
+        say("检查 MCDR 插件版本…")
         plugin_need, plugin_detail = _plugin_needs_update(server, cfg, tag)
 
         # ---- 3) 完全查不到远端 → 失败，绝不报"已是最新" ----
@@ -1318,11 +1403,14 @@ def _run_update(server, cfg, auto, actor, expected):
         # ---- 4) 真正安装 ----
         changed = []
         if mod_need is True:
-            installed = install(server, cfg, asset, mods_dir)
+            say(f"下载模组 {name}…")
+            installed = install(server, cfg, asset, mods_dir, progress)
             server.logger.info(f"[Updater] mod 安装完成: {installed}")
             changed.append("mod")
-        if plugin_need and _self_update_plugin(server, cfg, tag):
-            changed.append("插件")
+        if plugin_need:
+            say("更新 MCDR 插件…")
+            if _self_update_plugin(server, cfg, tag):
+                changed.append("插件")
         if changed:
             msg = f"已安装更新（{'、'.join(changed)}），重启后生效"
             return "updated", msg
@@ -1625,7 +1713,10 @@ def on_load(server: PluginServerInterface, prev_module):
     def cmd_check(src):
         # **必须异步**：check_and_update 里有网络请求（urlopen），
         # 跑在 MCDR 同步命令线程会卡住 TaskExecutor（WatchDog 报警）。
-        status, detail = check_and_update(server, load_config(server), auto=False, actor=actor_id(src))
+        def progress(text):
+            src.reply("§7… " + text)
+        status, detail = check_and_update(server, load_config(server), auto=False,
+                                          actor=actor_id(src), progress=progress)
         # 按真实状态回复 —— 不再无条件"检查完成/已是最新"。
         prefix = {"found": "§e发现更新", "updated": "§e发现更新",
                   "latest": "§a已是最新", "skipped": "§e已跳过", "busy": "§e请稍候", "failed": "§c检查失败"}.get(status, "§c检查失败")
@@ -1636,7 +1727,12 @@ def on_load(server: PluginServerInterface, prev_module):
     def cmd_update(src, code=None):
         # **必须异步**：网络下载可能几秒到几十秒，不能占 MCDR 同步线程。
         src.reply("§e正在检查更新…")
-        status, detail = check_and_update(server, load_config(server), auto=True, actor=actor_id(src), code=code)
+
+        def progress(text):
+            src.reply("§7… " + text)
+
+        status, detail = check_and_update(server, load_config(server), auto=True,
+                                          actor=actor_id(src), code=code, progress=progress)
         # **按真实状态回复**：失败 / 已是最新都说清楚"无需重启"，
         # 只有真的替换了文件才提示重启（用户反馈：原来失败也报"重启生效"）。
         if status == "updated":
@@ -1680,31 +1776,40 @@ def on_load(server: PluginServerInterface, prev_module):
 def on_server_start_pre(server: PluginServerInterface):
     """服务端启动**前**检查并替换 —— 此刻 mods/ 还没被加载，替换安全。
 
-    **必须限时**：这个钩子跑在 MCDR 的 TaskExecutor 同步线程上，
-    卡住超过 10 秒会触发 MCDR 自带的 watchdog（真机日志：TaskExecutor
-    线程已经 10 秒没有响应了）。机房网络差时 GitHub 连接很慢，
-    不能让开服被拖住。
+    **必须限时 + 有进度输出**：
+    - 这个钩子跑在 MCDR 的 TaskExecutor 同步线程上，卡住超过 10 秒
+      会触发 MCDR 自带的 watchdog（真机日志：TaskExecutor 线程已经 10 秒
+      没有响应了）。机房网络差时 GitHub 连接很慢，不能让开服被拖住。
+    - 用户看不到进度就会以为卡死（真机反馈：没有实时进度显示）。
 
-    实现：在**独立线程**里跑检查，主线程只等有限时间；到点就放弃，
-    用现有 jar 开服。线程里没有超时控制的环节（如文件 IO 卡住）
-    也无法拖住开服，因为主线程不会等它。
+    实现：检查跑在**独立线程**里，主线程只等有限时间；到点就放弃并置上
+    中止标志，后台线程随后不得再改动任何文件。
+
+    为什么必须用线程而不是只用 socket 超时：``urlopen`` 的 timeout 只约束
+    **读取**，**连接建立**阶段不受约束 —— 机房链路把 TCP 握手卡住时，
+    一次 urlopen 能挂 30 秒以上（实测）。线程方案能给出硬上限。
 
     注意：不在后台补装 mod —— 服务器一旦启动，mod 已被类加载器加载，
     此时替换 jar 会导致下次启动崩溃或重复加载。
     """
+    global _startup_deadline
     cfg = load_config(server)
     if not cfg.get("auto_update_on_start"):
         return
     budget = float(cfg.get("startup_budget_seconds", STARTUP_BUDGET_SECONDS))
-    result = {}
+    _startup_deadline = _now() + budget
+    _startup_aborted.clear()
+    server.logger.info(f"[Updater] 开服前检查更新（最多 {budget:.0f} 秒，网络慢会自动跳过）")
+
+    def progress(text):
+        server.logger.info(f"[Updater] {text}")
 
     def worker():
         try:
-            result["value"] = check_and_update(server, cfg, auto=True)
+            check_and_update(server, cfg, auto=True, progress=progress)
         except Exception as e:
-            result["value"] = ("failed", f"开服检查异常（不影响开服）: {e}")
+            server.logger.warning(f"[Updater] 开服检查异常（不影响开服）: {e}")
 
-    _startup_aborted.clear()
     thread = _threading.Thread(target=worker, name="KeleStartupCheck", daemon=True)
     thread.start()
     thread.join(budget)
@@ -1714,7 +1819,5 @@ def on_server_start_pre(server: PluginServerInterface):
         server.logger.warning(
             f"[Updater] 开服检查超过 {budget:.0f} 秒，已放弃并用现有版本开服"
             "（可稍后发送 !!klsl update 手动检查）")
-        return
-    status, detail = result.get("value", ("failed", "开服检查未完成"))
-    if status in ("failed", "skipped"):
-        server.logger.warning(f"[Updater] {detail}")
+    else:
+        server.logger.info("[Updater] 开服前检查完成")
