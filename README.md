@@ -194,15 +194,15 @@ connector:
 
 | 游戏版本 | 加载器 | 文件 |
 |---|---|---|
-| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.0.5.jar` |
-| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.0.5.jar` |
-| 1.20.1 | Forge | `keleserverlink-1.20.1-forge-1.0.5.jar` |
-| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.0.5.jar` |
+| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.1.0-beta1.jar` |
+| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.1.0-beta1.jar` |
+| 1.20.1 | Forge | `keleserverlink-1.20.1-forge-1.1.0-beta1.jar` |
+| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.1.0-beta1.jar` |
 
-GitHub 侧：[Releases · v1.0.5](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.0.5)
+GitHub 侧：[Releases · v1.1.0-beta1](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta1)
 （7 个平台 jar + MCDR 更新插件 `kele_mod_updater-v1.1.mcdr`）；Modrinth 侧按游戏版本/加载器自动匹配。
 
-### v1.1.0-beta1 新功能
+### v1.1.0-beta1 新功能（当前测试版）
 
 | 功能 | 群里怎么用 | 说明 |
 |---|---|---|
