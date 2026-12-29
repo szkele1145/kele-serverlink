@@ -316,7 +316,15 @@ def _headers(cfg: dict) -> dict:
 
 
 def _opener(cfg: dict):
-    """按配置构建 opener（可选代理）。"""
+    """按配置构建 opener（可选代理）。
+
+    - 配了 ``proxy`` → 只走这个代理，不理会环境变量（机房用户可显式指定）；
+    - 没配 → **跟随系统/环境变量代理**（``ProxyHandler()`` 空参数即读取
+      ``http_proxy`` / ``https_proxy``），这是大多数面板服的实际情况。
+
+    注意：无论哪种情况都不会绕过系统代理去裸连，避免用户在有代理的
+    网络里连接超时。
+    """
     proxy = str(cfg.get("proxy") or "").strip()
     if proxy:
         return urllib.request.build_opener(
