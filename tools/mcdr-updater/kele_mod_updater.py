@@ -44,6 +44,16 @@ DEFAULT_CONFIG = {
     "retry_backoff": 1.6,
     # 可选代理，形如 http://127.0.0.1:7890；留空则直连
     "proxy": "",
+    # 下载大文件的超时（秒）。与 timeout_seconds 分开：jar 有 2MB 左右，
+    # 用 8 秒的短超时下载必然频繁 timed out。
+    "download_timeout_seconds": 120,
+    # 下载镜像：按顺序尝试，先失败自动换下一个。留空则只用官方源。
+    # 国内机房直连 GitHub 经常超时，镜像能显著提高成功率。
+    "download_mirrors": [
+        "https://gh-proxy.com/",
+        "https://ghproxy.net/",
+        "https://mirror.ghproxy.com/",
+    ],
     # mod 端 #mcdr 转发：允许执行的 MCDR 命令前缀；空列表 = 不限制
     "mcdr_command_allow": [],
     # 按日期判断更新（推荐）：远端资产 Last-Modified vs 本地 jar 修改时间。
@@ -70,8 +80,13 @@ LOADER_ALIAS = {
 def detect_minecraft_version(server: PluginServerInterface) -> str:
     """检测服务端 MC 版本。
 
-    优先用 MCDR 自己解析出来的 server_information.version（它从服务端
-    启动输出里提取，最准）；拿不到时回退到看服务端目录里的 jar 名。
+    依次尝试：
+      1. MCDR 解析出的 server_information.version（从服务端启动输出提取，最准）；
+      2. 服务端目录里的 jar 名（forge-1.20.1-47.2.0.jar / fabric-server-*.jar …）；
+      3. 已安装的 keleserverlink 包名（keleserverlink-26.4-fabric-….jar）。
+
+    第 3 条对**面板服**很关键：这类服务端往往没有独立的启动 jar，
+    只有 mods 目录，靠前两条都拿不到版本。
     """
     try:
         info = server.get_server_information()
@@ -101,6 +116,16 @@ def detect_minecraft_version(server: PluginServerInterface) -> str:
                     return m.group(1)
     except Exception:
         pass
+    # 再回退：已安装的官方包名（面板服没有服务端 jar 时的主要来源）。
+    try:
+        folder = _mods_dir(server, "mods")
+        for name in sorted(os.listdir(folder)):
+            m = re.match(r"^keleserverlink-([\d]+(?:\.[\d]+)*)-(?:fabric|neoforge|forge)-",
+                         name)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
     return ""
 
 
@@ -112,7 +137,10 @@ def detect_loader(server: PluginServerInterface) -> str:
        / {@code fabric-server-*.jar} → 对应加载器；
     2. mods 目录里有 {@code neoforge-*.jar}（NeoForge 的版本 jar 放 mods）
        / {@code forge-*.jar}；
-    3. 启动脚本或服务端目录里的 universal jar。
+    3. **已安装的 keleserverlink 包名**里的加载器标识
+       （{@code keleserverlink-26.4-fabric-*.jar} → fabric）——
+       面板服常常前两条都失效，这条最可靠；
+    4. 启动脚本或服务端目录里的 universal jar。
     """
     dirs = []
     try:
@@ -139,6 +167,15 @@ def detect_loader(server: PluginServerInterface) -> str:
                 return "forge"
             if "fabric-server" in low or low.startswith("fabric-"):
                 return "fabric"
+    # 从已安装的官方包名反推加载器（面板服的主要来源）。
+    try:
+        folder = _mods_dir(server, "mods")
+        for name in sorted(os.listdir(folder)):
+            m = re.match(r"^keleserverlink-[\d.]+-(fabric|neoforge|forge)-", name)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
     # 服务端本体是 universal jar 时，看 libs 里的加载器
     return ""
 
@@ -203,17 +240,38 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
     - {@code asset_pattern} → 按检测到的加载器重新生成
 
     结果写回 cfg（内存副本，不落盘 —— 用户改配置仍然优先）。
-    检测失败时保持原配置并给出明确提示，不静默用错版本。
++
++    检测顺序（越靠前越可靠）：
++      1. MCDR 解析出的服务端版本 / 目录里的服务端 jar 名；
++      2. mods 目录里**已安装的 keleserverlink 包名**（最可靠的自证：
++         包名里就带着 MC 版本和加载器）；
++      3. 兜底默认值（1.21.1 + neoforge），并在日志里明确提示。
++
++    第 3 步不能省：检测不到就直接放弃更新，会让「auto」配置的用户
++    永远拿不到更新（真机反馈：无法自动检测游戏版本）。
     """
     mc = str(cfg.get("minecraft_version", "auto")).strip()
     loader = str(cfg.get("loader", "auto")).strip().lower()
 
     cfg = dict(cfg)
+    local_mc, local_loader = '', ''
     if mc == 'auto' or loader == 'auto':
-        folder = _mods_dir(server, cfg['mods_dir'])
-        pairs = {m.groups() for path in installed_jars(folder, asset_pattern_for(''))
-                 if (m := re.match(r'keleserverlink-([\d.]+)-(fabric|neoforge|forge)-', os.path.basename(path)))}
-        local_mc, local_loader = next(iter(pairs)) if len(pairs) == 1 else ('', '')
+        # 从 mods 目录里已安装的官方包名反推 MC 版本与加载器。
+        # 包名形如 keleserverlink-<mc>-<loader>-<version>.jar，是最可靠的自证。
+        folder = _mods_dir(server, cfg.get('mods_dir', 'mods'))
+        found = set()
+        try:
+            for name in os.listdir(folder):
+                m = re.match(r'^keleserverlink-([\d]+(?:\.[\d]+)*)-(fabric|neoforge|forge)-', name)
+                if m:
+                    found.add(m.groups())
+        except Exception:
+            pass
+        if len(found) == 1:
+            local_mc, local_loader = next(iter(found))
+        elif len(found) > 1:
+            server.logger.info("[Updater] mods 目录里有多个版本的 keleserverlink，"
+                               "请在配置中显式指定 minecraft_version 和 loader")
 
     if mc == "auto":
         detected = detect_minecraft_version(server)
@@ -221,7 +279,11 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
             mc = detected
             server.logger.info(f"[Updater] 自动检测到服务端 MC 版本：{mc}")
         else:
-            mc = local_mc
+            mc = local_mc or "1.21.1"
+            if not local_mc:
+                server.logger.warning(
+                    "[Updater] 未能自动检测 MC 版本，回退 1.21.1"
+                    "（可在 config.json 里显式填写 minecraft_version）")
 
     if loader == "auto":
         detected = detect_loader(server)
@@ -229,7 +291,11 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
             loader = detected
             server.logger.info(f"[Updater] 自动检测到服务端加载器：{loader}")
         else:
-            loader = local_loader
+            loader = local_loader or "neoforge"
+            if not local_loader:
+                server.logger.warning(
+                    "[Updater] 未能自动检测加载器，回退 neoforge"
+                    "（可在 config.json 里显式填写 loader）")
 
     cfg["minecraft_version"] = mc
     cfg["loader"] = loader
@@ -385,18 +451,69 @@ def pick_asset(release: dict, pattern: str):
     return None
 
 
+def _mirror_urls(cfg: dict, url: str):
+    """生成下载候选地址：官方源在前，配置的镜像依次在后。
+
+    国内机房直连 GitHub 经常超时（真机：1.9MB 的 jar 下载必 timed out）。
+    镜像采用**前缀式**：把原地址接在镜像前缀后面，例如
+
+      ``https://gh-proxy.com/`` + ``https://github.com/a/b.jar``
+      → ``https://gh-proxy.com/https://github.com/a/b.jar``
+
+    实测 gh-proxy.com 与 ghproxy.net 均可用；失败会自动换下一个源。
+    """
+    yield url
+    if "github.com" not in url:
+        return
+    for raw in (cfg.get("download_mirrors") or []):
+        prefix = str(raw).strip()
+        if not prefix:
+            continue
+        if "{url}" in prefix:
+            yield prefix.replace("{url}", url)
+            continue
+        if not prefix.endswith("/"):
+            prefix += "/"
+        yield prefix + url
+
+
 def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
-    """下载到临时文件，成功后再原子替换。"""
+    """下载到临时文件，成功后再原子替换。
+
+    逐个尝试候选源（官方 → 镜像），每个源都有独立的下载超时。
+    **单个源不再内部重试**：机房网络不稳时，快速换源比死磕一个源更快，
+    三个镜像轮一圈通常几秒内就能拿到文件。
+    """
     tmp = dest + ".part"
-    resp, _ = _open(cfg, url, stream=True)
-    with resp, open(tmp, "wb") as f:
-        shutil.copyfileobj(resp, f)
-    size = os.path.getsize(tmp)
-    if size < 1024:
-        os.remove(tmp)
-        raise RuntimeError(f"下载文件过小（{size} 字节），可能不是 jar")
-    os.replace(tmp, dest)
-    server.logger.info(f"[Updater] 已下载 {os.path.basename(dest)}（{size} 字节）")
+    timeout = max(30, int(cfg.get("download_timeout_seconds", 120)))
+    # 单源不重试，靠多源轮换提升成功率。
+    single = dict(cfg, retry_times=1)
+    errors = []
+    for candidate in _mirror_urls(cfg, url):
+        try:
+            resp, _ = _open(single, candidate, stream=True, timeout=timeout)
+            with resp, open(tmp, "wb") as f:
+                # 大块读取：每次 256KB，减少慢速链路上的读操作次数，
+                # 避免单次 socket 读超过超时而被掐断。
+                shutil.copyfileobj(resp, f, length=256 * 1024)
+            size = os.path.getsize(tmp)
+            if size < 1024:
+                os.remove(tmp)
+                raise RuntimeError(f"下载文件过小（{size} 字节），可能不是 jar")
+            os.replace(tmp, dest)
+            source = "官方源" if candidate == url else candidate.split("/")[2]
+            server.logger.info(f"[Updater] 已下载 {os.path.basename(dest)}"
+                               f"（{size} 字节，来源：{source}）")
+            return
+        except Exception as e:
+            errors.append(f"{candidate.split('/')[2]}: {e}")
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+            server.logger.warning(f"[Updater] 下载源不可用，换下一个：{e}")
+    raise RuntimeError("所有下载源均失败：" + "；".join(errors[:4]))
 
 
 # --------------------------------------------------------------------------- #
@@ -433,15 +550,39 @@ def remote_info(cfg: dict, url: str):
     MD5 来自 Azure Blob 的 x-ms-blob-content-md5（Base64），是文件内容的
     真实摘要 —— 用它判断「是不是同一个文件」，不受大小变化、上传时间、
     CDN 缓存影响。
+
+    机房网络差时 HEAD 更容易失败，所以：先试官方源，再依次试镜像；
+    全部失败则用 GET 只取响应头（读 1 字节就断开）。
     """
+    import time
+    bust = url + ("&" if "?" in url else "?") + f"t={int(time.time()*1000)}"
+    timeout = max(15, int(cfg.get("timeout_seconds", 8)))
+    single = dict(cfg, retry_times=1)
+    errors = []
+    for candidate in _mirror_urls(cfg, bust):
+        try:
+            resp, _ = _open(single, candidate, method="HEAD", timeout=timeout)
+            lm = resp.headers.get("Last-Modified")
+            size = int(resp.headers.get("Content-Length") or 0)
+            md5 = resp.headers.get("x-ms-blob-content-md5")
+            resp.close()
+            ts = 0.0
+            if lm:
+                import email.utils
+                ts = email.utils.parsedate_to_datetime(lm).timestamp()
+            return ts, size, (md5.strip() if md5 else None)
+        except Exception as e:
+            errors.append(f"{candidate.split('/')[2]}: {e}")
+    # HEAD 全失败 → 用 GET 读响应头（只读 1 字节就断开，不下载整个文件）。
     try:
-        import time
-        bust = url + ("&" if "?" in url else "?") + f"t={int(time.time()*1000)}"
-        resp, _ = _open(cfg, bust, method="HEAD",
-                        timeout=min(int(cfg.get("timeout_seconds", 8)), 10))
+        resp, _ = _open(single, bust, method="GET", timeout=timeout, stream=True)
         lm = resp.headers.get("Last-Modified")
         size = int(resp.headers.get("Content-Length") or 0)
         md5 = resp.headers.get("x-ms-blob-content-md5")
+        try:
+            resp.read(1)
+        except Exception:
+            pass
         resp.close()
         ts = 0.0
         if lm:
@@ -449,8 +590,9 @@ def remote_info(cfg: dict, url: str):
             ts = email.utils.parsedate_to_datetime(lm).timestamp()
         return ts, size, (md5.strip() if md5 else None)
     except Exception as e:
-        print(f"[Updater] 取远端信息失败: {e!r}")
-        return 0.0, 0, None
+        errors.append(f"GET: {e}")
+    print(f"[Updater] 取远端信息失败: {'; '.join(errors[:3])}")
+    return 0.0, 0, None
 
 
 def local_jar_md5(mods_dir: str, pattern: str):
@@ -676,10 +818,27 @@ def _self_update_plugin(server, cfg, tag):
     target = os.path.join(folder, f"{final_name[:-5]}.{int(_now())}.mcdr")
     tmp = target + ".part"
     try:
-        resp, _ = _open(cfg, url, stream=True,
-                        timeout=max(20, int(cfg.get("timeout_seconds", 8))))
-        with resp, open(tmp, "wb") as f:
-            shutil.copyfileobj(resp, f)
+        # 插件包也要走镜像和独立下载超时，否则大文件同样会 timed out。
+        timeout = max(30, int(cfg.get("download_timeout_seconds", 120)))
+        single = dict(cfg, retry_times=1)
+        errors = []
+        downloaded = False
+        for candidate in _mirror_urls(cfg, url):
+            try:
+                resp, _ = _open(single, candidate, stream=True, timeout=timeout)
+                with resp, open(tmp, "wb") as f:
+                    shutil.copyfileobj(resp, f, length=256 * 1024)
+                downloaded = True
+                break
+            except Exception as e:
+                errors.append(f"{candidate.split('/')[2]}: {e}")
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except Exception:
+                    pass
+        if not downloaded:
+            raise RuntimeError("所有下载源均失败：" + "；".join(errors[:4]))
         if os.path.getsize(tmp) < 1024:
             os.remove(tmp)
             server.logger.warning("[Updater] 插件下载内容过小，放弃自更新")
