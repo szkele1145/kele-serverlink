@@ -433,6 +433,30 @@ public final class YamlConfig {
         return prefix.isEmpty() ? "#" : prefix;
     }
 
+    /**
+     * 命令命名空间（{@code Kele.command_namespace}，默认 {@code kele}）。
+     *
+     * <p>用法：{@code #kele 状态}、{@code #kele 在线}。群里有别的插件时，
+     * 短名（{@code #状态}、{@code #在线}）很容易和对方的同名命令撞车，
+     * 导致一条消息收到两份互不相干的回复（真机反馈）。命名空间形式
+     * 天然不撞名。
+     *
+     * <p>设为空字符串则禁用命名空间形式。
+     */
+    public String getCommandNamespace() {
+        return getString("Kele.command_namespace", "kele").trim();
+    }
+
+    /**
+     * 是否允许不带命名空间的短名命令（{@code Kele.command_allow_short}，默认 true）。
+     *
+     * <p>群里有别的插件且短名撞车时，可以把它关掉，只保留
+     * {@code #kele xxx} 形式。
+     */
+    public boolean isShortCommandAllowed() {
+        return getBoolean("Kele.command_allow_short", true);
+    }
+
     /** 取嵌套 Map（可能是空 Map）。 */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getMap(String path) {
