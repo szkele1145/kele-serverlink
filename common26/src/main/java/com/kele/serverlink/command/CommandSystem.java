@@ -37,13 +37,6 @@ public final class CommandSystem {
      * MC stdout → ConsoleTee（JVM 内部 hook，不受面板前缀影响）。
      */
     private volatile String consoleCaptureGroup;
-    /**
-     * 捕获群所属平台（v1.0.4 多通道）。
-     *
-     * <p>MCDR 命令回传要发回<b>发起命令的那个平台</b>的群 —— TG 里发的
-     * #mcdr 命令，结果不能发到 QQ 群。
-     */
-    private volatile String consoleCapturePlatform = PLATFORM_QQ;
     private volatile long consoleCaptureUntil;
     private final StringBuilder consoleCaptureBuf = new StringBuilder();
 
@@ -58,7 +51,7 @@ public final class CommandSystem {
         public final boolean isGroup;
         /** 群标识。 */
         public final String groupId;
-        /** 用户标识（onebot: QQ 号；ws: openid；TG: user_id；DC: user_id）。 */
+        /** 用户标识（onebot: QQ 号；ws: openid）。 */
         public final String userId;
         /** 用户显示名。 */
         public final String displayName;
@@ -82,21 +75,41 @@ public final class CommandSystem {
             this(PLATFORM_QQ, isGroup, groupId, userId, displayName, isAdmin);
         }
 
-        /** 绑定系统用的平台名（QQ 保持 "QQ"，TG/DC 用各自标识）。 */
+        /** 绑定系统用的平台名。 */
         public String bindPlatform() {
             return platform;
         }
     }
 
+    private java.util.function.BiConsumer<Context,String> chart;
+    public void setChart(java.util.function.BiConsumer<Context,String> callback) { chart = callback; }
+
+    private com.kele.serverlink.system.Community community;
+    private java.util.function.Consumer<String> syncRole;
+    public void setCommunity(com.kele.serverlink.system.Community service,java.util.function.Consumer<String> sync) {
+        community=service;syncRole=sync;
+    }
+    private boolean approvePlayer(Context ctx,String account,String name) {
+        if(!config.getBoolean("system.bound.enable",true) || !config.getBoolean("system.bound.whitelist_add_with_bound",false)
+                || whitelistManager==null || !name.matches("[A-Za-z0-9_]{3,16}")) return false;
+        String pattern=config.getString("system.bound.player_name_pattern","");
+        if(!pattern.isEmpty() && !name.matches(pattern)) return false;
+        synchronized(boundSystem) {
+            if(boundSystem.findByName(name)!=null || boundSystem.findByAccount(ctx.bindPlatform(),account)!=null) return false;
+            boolean existed=whitelistManager.isWhitelisted(name);
+            if(!existed && !whitelistManager.addPlayer(name)) return false;
+            if(boundSystem.bind(ctx.bindPlatform(),account,name,false)==null) {
+                if(!existed) whitelistManager.removePlayer(name);
+                return false;
+            }
+            if("Discord".equals(ctx.platform) && syncRole!=null) syncRole.accept(account);
+            return true;
+        }
+    }
     private final YamlConfig config;
     private final BoundSystem boundSystem;
     private final QQGateway gateway;
-    /**
-     * 多通道网关管理器（v1.0.4）。
-     *
-     * <p>命令系统要面向<b>所有</b>已连接平台：TG/DC 里发 #状态 也要能看到
-     * 各平台连接情况，发文件也要发到当前平台而不是固定 QQ。
-     */
+    /** 多通道网关管理器（v1.0.4）。 */
     private final com.kele.serverlink.gateway.ChatGatewayManager gatewayManager;
     /** 白名单管理（可为 null —— 服务器尚未就绪时）。 */
     private com.kele.serverlink.whitelist.WhitelistManager whitelistManager;
@@ -171,13 +184,7 @@ public final class CommandSystem {
         }
     }
 
-    /**
-     * 取该群的语言（没有则用全局默认）。
-     *
-     * <p><b>键的形态</b>：统一用 {@code 平台:群号}（QQ 群号是纯数字，
-     * TG chat_id 是负数、DC 是雪花 id —— 但用户也可能把 TG/DC 的群
-     * 填成任意字符串，前缀能彻底隔离不同平台的同名 id）。
-     */
+    /** 取该群的语言（没有则用全局默认）。 */
     public String langOf(String groupId) {
         if (groupId == null || groupId.isEmpty()) {
             return com.kele.serverlink.util.Lang.current();
@@ -188,8 +195,8 @@ public final class CommandSystem {
     /**
      * 取某平台某群的语言（v1.0.4 多通道）。
      *
-     * @param platform 平台标识
-     * @param groupId  群标识
+     * <p>键统一用「平台:群号」，不同平台的同名 id 彻底隔离；
+     * QQ 平台兼容 v1.0.3 的旧键（纯群号），升级不丢设置。
      */
     public String langOf(String platform, String groupId) {
         if (groupId == null || groupId.isEmpty()) {
@@ -200,9 +207,7 @@ public final class CommandSystem {
         if (v != null) {
             return v;
         }
-        // **兼容旧键**（v1.0.3 及以前用纯群号作键）：升级后老用户设的
-        // 群语言不能丢，否则升级即"语言被重置"。
-        if ("QQ".equals(platform)) {
+        if (PLATFORM_QQ.equals(platform)) {
             String legacy = groupLanguages.get(groupId);
             if (legacy != null) {
                 return legacy;
@@ -401,7 +406,17 @@ public final class CommandSystem {
         if (command == null) {
             return false;
         }
-        String cmd = command.trim();
+        String cmd = command.replace('　',' ').trim();
+        cmd = switch (cmd) {
+            case "菜单", "怎么玩", "新手", "?", "？" -> "帮助";
+            case "谁在线", "在线人数", "有谁在线" -> "在线";
+            case "服务器状态", "卡不卡" -> "状态";
+            case "我的绑定" -> "我是谁";
+            case "在线走势", "在线曲线", "人数曲线" -> "在线统计";
+            case "今日在线" -> "在线统计 今天";
+            case "昨日在线" -> "在线统计 昨天";
+            default -> cmd;
+        };
         if (cmd.isEmpty()) {
             reply.accept(helpTextFor(ctx.groupId));
             return true;
@@ -549,8 +564,18 @@ public final class CommandSystem {
         }
 
         switch (sub) {
+            case "全服状态": case "申请": case "通过": case "拒绝": case "反馈": case "举报": case "工单": case "回复": case "结单":
+                reply.accept(community==null?"社区服务初始化中":community.command(ctx,sub,args,(account,name)->approvePlayer(ctx,account,name)));
+                return true;
+            case "同步身份组":
+                if(!"Discord".equals(ctx.platform) || syncRole==null || config.getString("system.community.discord_role","").isBlank()) reply.accept("请先配置 Discord 身份组。");
+                else {syncRole.accept(ctx.userId);reply.accept("已提交同步请求，请检查 Discord 身份组。");}
+                return true;
             case "绑定":
             case "bind":
+                if(!ctx.isAdmin && config.getBoolean("system.community.approval",false)) {
+                    reply.accept("本服开启了审核，请发送："+getPrefix()+"申请 Steve 申请理由");return true;
+                }
                 return handleBind(args, ctx, reply);
             case "解绑":
             case "unbind":
@@ -576,9 +601,39 @@ public final class CommandSystem {
             case "设置群名":
             case "群名":
                 return handleSetGroupName(args, ctx, reply);
+            case "状态图": case "性能统计": case "性能图": case "perf": case "查玩家": case "档案": case "profile":
+                if (!ctx.isGroup || chart==null || !config.getBoolean("system.online_report.enable",true)) {
+                    reply.accept("请在已启用统计的群中查询。");return true;
+                }
+                if(sub.equals("状态图")) chart.accept(ctx,"@status");
+                else if(sub.equals("性能统计") || sub.equals("性能图") || sub.equals("perf")) chart.accept(ctx,"@perf "+args);
+                else if(!args.matches("[A-Za-z0-9_.-]{1,40}")) reply.accept(getPrefix()+"查玩家 Steve");
+                else chart.accept(ctx,"@player "+args);
+                return true;
+            case "周报":
+                if(ctx.isGroup && chart!=null && config.getBoolean("system.online_report.enable",true)) chart.accept(ctx,"@week");
+                else reply.accept("请在启用统计的群中使用。");
+                return true;
+            case "在线统计": case "人数统计": case "在线图": case "chart":
+                boolean english = "en_us".equals(langOf(ctx.platform,ctx.groupId));
+                if (!ctx.isGroup || ctx.groupId == null || ctx.groupId.isBlank())
+                    reply.accept(english ? "Send this command in a group." : "请在要接收图片的群里使用这条命令。");
+                else if (chart == null || !config.getBoolean("system.online_report.enable",true))
+                    reply.accept(english ? "Enable system.online_report.enable first." : "请管理员开启 system.online_report.enable 后重载配置。");
+                else chart.accept(ctx,args.startsWith("@")?"?":args);
+                return true;
             case "帮助":
             case "help":
-                reply.accept(helpTextFor(ctx.groupId));
+                String language = langOf(ctx.platform,ctx.groupId);
+                String p = getPrefix();
+                boolean en = "en_us".equals(language);
+                String guide = switch (args) {
+                    case "全部", "all" -> helpText(language);
+                    case "统计", "在线统计", "chart" -> en ? "#chart (24h)\n#chart 6h\n#chart today\n#chart yesterday\n#chart 7d\n#chart 12-20 12-25" : "橙色为关服，空白是无记录。曲线按时段取平均，峰值取实际采样。默认 24 小时，最多 90 天。\n#在线统计 6h\n#在线统计 今天\n#在线统计 昨天\n#在线统计 7d\n#在线统计 12-20 12-25";
+                    case "管理", "admin" -> en ? "Admin · #test → #configcheck → #reload\n#安装插件 · #mcdr !!klsl check\n#help all" : "管理员｜先 #自检 → #配置检验 → 修改后 #重载配置\n群管理：#关键词 列表 · #违禁词 列表\n服管理：#广播 添加 · #告警 · #启动指令\n更新：#安装插件 → 重启 MCDR → #mcdr !!klsl check\n#帮助 全部 查看所有命令";
+                    default -> en ? "Getting started\n#bind Steve → #whoami\n#online · #status · #chart 6h\n#rank · #待办 · #投票\n#help chart · #help admin · #help all" : "新手菜单｜把 Steve 换成游戏名\n① "+(config.getBoolean("system.community.approval",false)?"#申请 Steve 理由":"#绑定 Steve")+" → #我是谁\n② 查服：#在线 · #状态 · #在线统计 6h\n#性能统计 24h · #查玩家 Steve\n③ 群活动：#排行 · #待办 列表 · #投票\n#周报 · #全服状态 · #反馈 内容 · #工单 编号\n④ 切换语言：#语言 en_us\n#帮助 统计 · #帮助 管理 · #帮助 全部";
+                };
+                reply.accept(guide.replace("#",p));
                 return true;
             case "语言":
             case "language":
@@ -586,6 +641,9 @@ public final class CommandSystem {
                 return handleLanguage(args, ctx, reply);
             case "状态":
             case "status":
+                if(ctx.isGroup && chart!=null && args.isEmpty() && config.getBoolean("system.online_report.enable",true)) {
+                    chart.accept(ctx,"@status");return true;
+                }
                 return handleStatus(ctx, reply);
             case "违禁词":
                 return handleBanWord(args, ctx, reply);
@@ -605,6 +663,11 @@ public final class CommandSystem {
                 }
                 reply.accept(startupCommands.handleCommand(args, ctx.isAdmin));
                 return true;
+            case "改配置":
+            case "改设置":
+            case "setconfig":
+            case "config":
+                return handleEditConfig(args, ctx, reply);
             case "配置检验":
             case "configcheck":
                 if (configChecker == null) {
@@ -618,11 +681,6 @@ public final class CommandSystem {
                 }
                 reply.accept(configChecker.report());
                 return true;
-            case "改配置":
-            case "改设置":
-            case "setconfig":
-            case "config":
-                return handleEditConfig(args, ctx, reply);
             case "未绑定":
             case "unbound":
                 return handleUnbound(ctx, reply);
@@ -1066,8 +1124,7 @@ public final class CommandSystem {
             reply.accept(Lang.t("k.4f525c7d1e"));
             return true;
         }
-        com.kele.serverlink.gateway.ChatGateway gw = gatewayOf(ctx);
-        if (gw == null || !gw.isConnected()) {
+        if (gateway == null || !gateway.isConnected()) {
             reply.accept(Lang.t("k.1abd3f87b9"));
             return true;
         }
@@ -1079,7 +1136,7 @@ public final class CommandSystem {
         }
         reply.accept(Lang.t("k.da31938f1b") + asset.name() + " …");
         try {
-            gw.sendGroupFile(ctx.groupId, asset.url(), asset.name());
+            gateway.sendGroupFile(ctx.groupId, asset.url(), asset.name());
         } catch (UnsupportedOperationException e) {
             reply.accept(Lang.t("k.bdfc12a0cb") + asset.url());
         } catch (Exception e) {
@@ -1087,22 +1144,6 @@ public final class CommandSystem {
                     + Lang.t("k.bd27684510") + asset.url());
         }
         return true;
-    }
-
-    /**
-     * 取命令来源平台的网关。
-     *
-     * <p>TG/DC 里发命令时，发文件/回消息必须走<b>当前平台</b>的网关，
-     * 不能固定走 QQ —— 否则 TG 里收到的命令，文件却发到 QQ 群。
-     */
-    private com.kele.serverlink.gateway.ChatGateway gatewayOf(Context ctx) {
-        if (gatewayManager != null && ctx != null) {
-            com.kele.serverlink.gateway.ChatGateway gw = gatewayManager.get(ctx.platform);
-            if (gw != null) {
-                return gw;
-            }
-        }
-        return gateway;
     }
 
     private boolean handleMcdr(String args, Context ctx, java.util.function.Consumer<String> reply) {
@@ -1132,8 +1173,8 @@ public final class CommandSystem {
         writeMcdrBridgeRequest(cmd, ctx.bindPlatform().toLowerCase()
                 + ":" + (ctx.groupId == null ? "" : ctx.groupId));
         // 同时开控制台捕获窗（QB 等插件用 say 输出，文件里拿不到）
-        consoleCaptureGroup = ctx.groupId;
-        consoleCapturePlatform = ctx.bindPlatform();
+        // 生命周期命令只接收 MCDR 直接回复，不把正常停服日志当作命令输出。
+        consoleCaptureGroup = args.trim().matches("(?i)!!mcdr\\s+server\\s+(restart|stop)(?:\\s+.*)?") ? null : ctx.groupId;
         consoleCaptureBuf.setLength(0);
         consoleCaptureUntil = System.currentTimeMillis() + 8000L;
         reply.accept(Lang.t("k.8cbdf774bb") + cmd);
@@ -1201,7 +1242,18 @@ public final class CommandSystem {
                     + "），自动安装失败。请手动把插件放进 MCDR 的 plugins/。";
         }
         java.nio.file.Path plugins = parent.resolve("plugins");
-        java.nio.file.Path target = plugins.resolve("kele_mod_updater.mcdr");
+        java.nio.file.Path target = plugins.resolve("kele_mod_updater-v1.1.mcdr");
+        if (java.nio.file.Files.isDirectory(plugins)) {
+            try (var installed = java.nio.file.Files.list(plugins)) {
+                var matches = installed.filter(f -> f.getFileName().toString().matches("kele_mod_updater(?:-v[0-9.]+)?\\.mcdr")).toList();
+                if (matches.size()>1) return "[MCDR] 检测到重复插件，请先在 plugins 中只保留一个版本。";
+                if (!matches.isEmpty()) {
+                    if (!matches.get(0).equals(target) && !matches.get(0).endsWith("kele_mod_updater.mcdr"))
+                        return "[MCDR] 已有其他版本，请使用 !!klsl update 或手动替换。";
+                    target = matches.get(0);
+                }
+            } catch (java.io.IOException e) { return "[MCDR] 请检查 plugins 目录权限。"; }
+        }
         // **总是覆盖安装**：不要求用户手动删旧文件。覆盖后提示重启 MCDR。
         // （Windows/Linux 上覆盖正在被 MCDR 读取的 .mcdr 一般没问题；
         //  即使失败也有下面的异常兜底提示。）
@@ -1325,29 +1377,16 @@ public final class CommandSystem {
         }
         final String out = "[MCDR]\n" + text;
         final String gid = groupId;
-        final String platform = consoleCapturePlatform;
         java.util.concurrent.CompletableFuture.runAsync(() -> {
-            com.kele.serverlink.gateway.ChatGateway gw = gatewayOf(platform);
-            if (gw != null && gw.isConnected()) {
+            if (gateway != null && gateway.isConnected()) {
                 try {
-                    gw.sendGroupMessage(gid,
+                    gateway.sendGroupMessage(gid,
                             java.util.List.of(com.kele.serverlink.onebot.Segment.text(out)));
                 } catch (Exception e) {
                     LOGGER.warn("[MCDR] 捕获回传失败：{}", e.toString());
                 }
             }
         });
-    }
-
-    /** 按平台名取网关（platform 为空 → 默认 QQ）。 */
-    private com.kele.serverlink.gateway.ChatGateway gatewayOf(String platform) {
-        if (gatewayManager != null && platform != null && !platform.isEmpty()) {
-            com.kele.serverlink.gateway.ChatGateway gw = gatewayManager.get(platform);
-            if (gw != null) {
-                return gw;
-            }
-        }
-        return gateway;
     }
 
     public void pollMcdrReplies() {
@@ -1383,6 +1422,12 @@ public final class CommandSystem {
                     continue;
                 }
                 com.google.gson.JsonObject item = el.getAsJsonObject();
+                // 旧插件可能在停服后才写入回复。当前进程不重放上一次运行的输出。
+                String requestId = item.has("token") && item.get("token").isJsonPrimitive() ? item.get("token").getAsString() : "";
+                if (requestId.matches("[0-9]{13}.*") && Long.parseLong(requestId.substring(0,13)) < java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime()) {
+                    handled.add(el);
+                    continue;
+                }
         // 回传 group 带平台前缀（写入时就是 qq:123 格式），剥前缀得到群号，
         // 前缀决定发到哪个平台
         String group = item.has("group") ? item.get("group").getAsString() : "";
@@ -1422,17 +1467,14 @@ public final class CommandSystem {
                 for (var entry : byGroup.entrySet()) {
                     // key = "平台|群号"（写入时前缀决定平台）
                     int sep = entry.getKey().indexOf('|');
-                    final String plat = sep >= 0
-                            ? entry.getKey().substring(0, sep) : consoleCapturePlatform;
                     final String gid = sep >= 0
                             ? entry.getKey().substring(sep + 1) : entry.getKey();
                     final String joined = String.join("\n", entry.getValue());
                     // 整批一条消息、一次异步发送 → 顺序稳定、不刷屏
                     java.util.concurrent.CompletableFuture.runAsync(() -> {
-                        com.kele.serverlink.gateway.ChatGateway gw = gatewayOf(plat);
-                        if (gw != null && gw.isConnected()) {
+                        if (gateway != null && gateway.isConnected()) {
                             try {
-                                gw.sendGroupMessage(gid,
+                                gateway.sendGroupMessage(gid,
                                         java.util.List.of(com.kele.serverlink.onebot.Segment.text(
                                                 "[MCDR]\n" + joined)));
                             } catch (Exception e) {
@@ -1614,6 +1656,7 @@ public final class CommandSystem {
 
         // 绑定后自动加白
         boolean whitelistOk = addToWhitelist(playerName);
+        if("Discord".equals(ctx.platform) && syncRole!=null) syncRole.accept(targetUser);
 
         StringBuilder sb = new StringBuilder();
         sb.append(Lang.t("k.2348e431d6")).append(playerName);
@@ -1675,6 +1718,7 @@ public final class CommandSystem {
         // 移白：解绑的是哪个游戏 ID 就移哪个。按账号解绑时用解绑**前**
         // 收集的快照 namesBefore（unbind 清掉账号索引后再查必然 null，
         // 上一版快照收集了却没用上，白名单清不掉 —— 审查确认）。
+        if("Discord".equals(ctx.platform) && syncRole!=null) syncRole.accept(targetAccount);
         if (config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
             java.util.List<String> namesToRemove = new java.util.ArrayList<>();
             if (playerName != null) {
@@ -1754,14 +1798,10 @@ public final class CommandSystem {
     /**
      * 改配置（v1.0.4）。
      *
-     * <p>用法：
-     * <ul>
-     *   <li>{@code #改配置 <路径> <值>} —— 改一项并热重载</li>
-     *   <li>{@code #改配置 <路径前缀>} —— 列出该前缀下可改的项</li>
-     *   <li>{@code #改配置} —— 列出全部可改前缀</li>
-     * </ul>
+     * <p>用法：{@code #改配置 <路径> <值>} 改一项并热重载；
+     * {@code #改配置 <前缀>} 列出该前缀下可改的项。
      *
-     * <p><b>权限</b>：管理员 + 会话在 {@code config_chat_ids} 白名单里。
+     * <p><b>权限</b>：管理员 + 群会话在 {@code config_chat_ids} 白名单里；
      * 白名单留空时只能私聊改（用户明确要求：没绑群就直接私聊机器人）。
      */
     public String handleEditConfigText(String args) {
@@ -1782,8 +1822,6 @@ public final class CommandSystem {
             reply.accept(Lang.t("k.334cb04163"));
             return true;
         }
-        // 会话白名单：群里必须在 config_chat_ids 里；私聊不受会话限制
-        // （但仍要求管理员身份 —— 见上面的 isAdmin 判定）
         if (ctx.isGroup && !canEditConfigHere(ctx)) {
             reply.accept("本群未授权改配置。\n"
                     + "把本群 id 填到 connector." + ctx.platform
@@ -1800,10 +1838,8 @@ public final class CommandSystem {
             reply.accept(sb.toString());
             return true;
         }
-        // 路径与值用第一个空格分开（值里可以有空格）
         int sp = a.indexOf(' ');
         if (sp < 0) {
-            // 只有路径 → 列出该前缀下的项
             String prefix = a;
             if (!com.kele.serverlink.system.ConfigEditor.isPathAllowed(prefix)) {
                 reply.accept("该路径不允许修改。允许的前缀："
@@ -1852,12 +1888,7 @@ public final class CommandSystem {
         }
     }
 
-    /**
-     * 当前会话是否被授权改配置。
-     *
-     * <p>白名单 {@code permissions.config_chat_ids} 留空 = 不允许群里改
-     * （只能私聊）—— 这是用户的明确要求。
-     */
+    /** 当前会话是否被授权改配置（白名单留空 = 只能私聊）。 */
     private boolean canEditConfigHere(Context ctx) {
         String base = "connector." + ctx.platform + ".permissions.config_chat_ids";
         java.util.List<String> ids = config.getIdList(base);
@@ -1880,21 +1911,6 @@ public final class CommandSystem {
             String selfId = gateway.getSelfId();
             if (!selfId.isEmpty()) {
                 sb.append(Lang.t("k.369328444b")).append(selfId);
-            }
-        }
-        // 其他平台（TG / DC）的连接状态（v1.0.4 多通道）
-        if (gatewayManager != null) {
-            for (var e : gatewayManager.snapshot().entrySet()) {
-                if ("QQ".equals(e.getKey())) {
-                    continue;   // QQ 已在上面显示
-                }
-                com.kele.serverlink.gateway.ChatGateway gw = e.getValue();
-                sb.append("\n").append(e.getKey()).append(": ")
-                        .append(gw.isConnected() ? Lang.t("k.899a74a00a") : Lang.t("k.d6c70f2f91"));
-                String sid = gw.getSelfId();
-                if (sid != null && !sid.isEmpty()) {
-                    sb.append(" (").append(sid).append(")");
-                }
             }
         }
         sb.append(Lang.t("k.88cf949964")).append(boundSystem.size());
@@ -2235,13 +2251,7 @@ public final class CommandSystem {
         return isAdmin(PLATFORM_QQ, userId, groupId);
     }
 
-    /**
-     * 判定某平台的管理员（v1.0.4 多通道）。
-     *
-     * @param platform 平台标识（QQ / Telegram / Discord）
-     * @param userId   用户标识
-     * @param groupId  命令来源群（私聊传 null）
-     */
+    /** 判定某平台的管理员（v1.0.4 多通道）。 */
     public boolean isAdmin(String platform, String userId, String groupId) {
         if (userId == null || userId.isEmpty()) {
             return false;
@@ -2326,7 +2336,7 @@ public final class CommandSystem {
         String arg = args == null ? "" : args.trim();
         if (arg.isEmpty()) {
             reply.accept(com.kele.serverlink.util.Lang.t(
-                "cmd.lang.current", langOf(ctx.platform, ctx.groupId),
+                    "cmd.lang.current", langOf(ctx.platform, ctx.groupId),
                     String.join(", ", com.kele.serverlink.util.Lang.available())));
             return true;
         }
@@ -2424,7 +2434,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.0.5";
+    public static final String VERSION = "1.1.0-beta1";
 
     /**
      * 一键自检（{@code #测试} / 游戏内 {@code /kele test}，v1.0.4）。
@@ -2449,7 +2459,7 @@ public final class CommandSystem {
                     .append("  加载器: ").append(loader)
                     .append("  MC: ").append(mc).append('\n');
         } catch (Exception e) {
-            fails.add("版本信息读取失败: " + e.getMessage());
+            fails.add("版本信息读取失败: " + e.getClass().getSimpleName());
             sb.append("[FAIL] 版本信息读取失败\n");
         }
 
@@ -2464,7 +2474,7 @@ public final class CommandSystem {
                 sb.append("[FAIL] 配置文件不存在\n");
             }
         } catch (Exception e) {
-            fails.add("配置文件读取失败: " + e.getMessage());
+            fails.add("配置文件读取失败: " + e.getClass().getSimpleName());
             sb.append("[FAIL] 配置文件读取失败\n");
         }
 
@@ -2480,7 +2490,7 @@ public final class CommandSystem {
                 sb.append("[FAIL] 语言文件缺 key\n");
             }
         } catch (Exception e) {
-            fails.add("语言系统异常: " + e.getMessage());
+            fails.add("语言系统异常: " + e.getClass().getSimpleName());
             sb.append("[FAIL] 语言系统异常\n");
         }
 
@@ -2489,14 +2499,14 @@ public final class CommandSystem {
         //    已连接=OK；配置启用但没连上=WARN；配置没启用=SKIP（不算问题）
         for (String p : new String[]{"QQ", "Telegram", "Discord"}) {
             boolean enabled = config.getBoolean("connector." + p + ".enable", false);
-            var gw = gatewayManager.get(p);
-            boolean connected = gw != null && gw.isConnected();
+            var gw = gatewayManager == null ? null : gatewayManager.get(p);
+            boolean connected = "QQ".equals(p) ? gateway != null && gateway.isConnected() : gw != null && gw.isConnected();
             if (connected) {
                 sb.append("[OK] ").append(p).append(": 已连接\n");
             } else if (!enabled) {
                 sb.append("[SKIP] ").append(p).append(": 未启用\n");
             } else {
-                warns.add(p + " 已启用但未连接");
+                warns.add(p + " 未连接，请核对机器人凭据、地址和代理后 /kele reload");
                 sb.append("[WARN] ").append(p).append(": 已启用但未连接\n");
             }
         }
@@ -2506,22 +2516,19 @@ public final class CommandSystem {
             int n = boundSystem == null ? 0 : boundSystem.size();
             sb.append("[OK] 绑定数据: ").append(n).append(" 条\n");
         } catch (Exception e) {
-            fails.add("绑定数据读取失败: " + e.getMessage());
+            fails.add("绑定数据读取失败: " + e.getClass().getSimpleName());
             sb.append("[FAIL] 绑定数据读取失败\n");
         }
 
-        // 6. 数据目录可写（写临时文件后立即删除）
         try {
-            java.nio.file.Path dir = com.kele.serverlink.core.McBridge.get()
-                    .dataDir(server).resolve("config").resolve("keleserverlink");
-            java.nio.file.Path tmp = dir.resolve(".selftest.tmp");
-            java.nio.file.Files.writeString(tmp, "ok");
-            java.nio.file.Files.deleteIfExists(tmp);
-            sb.append("[OK] 数据目录可写: ").append(dir).append('\n');
-        } catch (Exception e) {
-            fails.add("数据目录不可写: " + e.getMessage());
-            sb.append("[FAIL] 数据目录不可写\n");
-        }
+            var dir=config.getFile().toAbsolutePath().getParent();
+            var tmp=java.nio.file.Files.createTempFile(dir,".kele-check-",".tmp");
+            try {
+                java.nio.file.Files.writeString(tmp,"ServerLink");
+                if (!"ServerLink".equals(java.nio.file.Files.readString(tmp))) throw new java.io.IOException();
+            } finally { java.nio.file.Files.deleteIfExists(tmp); }
+            sb.append("[OK] 数据目录读写和清理正常\n");
+        } catch(Exception e) { fails.add("数据目录读写失败：检查空间和服务端用户权限"); }
 
         // 7. 配置编辑器
         if (configEditor != null) {
@@ -2531,26 +2538,34 @@ public final class CommandSystem {
             sb.append("[WARN] 配置编辑器未初始化\n");
         }
 
-        // 8. MCDR 桥接文件
-        try {
-            java.nio.file.Path bridge = com.kele.serverlink.core.McBridge.get()
-                    .dataDir(server).resolve("config").resolve("keleserverlink")
-                    .resolve("mcdr_bridge.json");
-            if (java.nio.file.Files.exists(bridge)) {
-                sb.append("[OK] MCDR 桥接文件存在\n");
-            } else {
-                sb.append("[WARN] MCDR 桥接文件不存在（未装 MCDR 插件或未触发过 #mcdr）\n");
-                warns.add("MCDR 桥接文件不存在");
+        if (!config.getBoolean("mcdr.enable",true)) sb.append("[SKIP] MCDR 未启用\n");
+        else try {
+            var data=readBridge();
+            if(data.has("plugin_ready") && data.get("plugin_ready").getAsBoolean())
+                sb.append("[未验证] 已有 MCDR 握手记录，当前是否在线请用 ").append(getPrefix()).append("mcdr !!MCDR status 验证\n");
+            else sb.append("[未验证] 未发现 MCDR 握手；不使用 MCDR 可忽略\n");
+        } catch(Exception e) { warns.add("MCDR 桥接读取异常，请检查插件和桥接文件"); }
+        if(!config.getBoolean("system.online_report.enable",true)) sb.append("[SKIP] 在线统计未启用\n");
+        else {
+            String key="system.online_report.";
+            String timer=config.getString(key+"daily_time","");
+            if(!timer.isBlank()) {
+                if(!timer.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")) warns.add("日报时间应为 HH:mm，例如 '21:00'");
+                if(config.getStringList(key+"daily_groups").isEmpty()) warns.add("日报缺少目标群：填写 daily_groups");
             }
-        } catch (Exception e) {
-            warns.add("MCDR 桥接检查失败: " + e.getMessage());
-            sb.append("[WARN] MCDR 桥接检查失败\n");
+            if(!java.util.Set.of("light","dark").contains(config.getString(key+"theme","light"))) warns.add("主题只能填 light 或 dark");
+            try {
+                String check=com.kele.serverlink.system.ServerCards.diagnose();
+                if(check==null) sb.append("[OK] Noto Sans SC 中文字形、PNG 编码及解码\n");
+                else fails.add(check);
+            } catch(LinkageError | RuntimeException e) { fails.add("绘图不可用，请检查 Java desktop 模块和字体环境"); }
+            sb.append("[未验证] 真群收图：在目标群发送 ").append(getPrefix()).append("在线统计 6h\n");
         }
 
         // 汇总
         sb.append("====================\n");
         if (fails.isEmpty() && warns.isEmpty()) {
-            sb.append("结论: 全部通过 ✔");
+            sb.append("结论: 已执行的本地检查通过（不含外部联调）");
         } else {
             if (!fails.isEmpty()) {
                 sb.append("结论: ").append(fails.size()).append(" 项失败 ✘\n");
@@ -2558,7 +2573,7 @@ public final class CommandSystem {
                     sb.append("  ✘ ").append(f).append('\n');
                 }
             } else {
-                sb.append("结论: 核心功能正常\n");
+                sb.append("结论: 本地检查无失败，请处理以下提醒\n");
             }
             if (!warns.isEmpty()) {
                 sb.append("警告 ").append(warns.size()).append(" 项:\n");

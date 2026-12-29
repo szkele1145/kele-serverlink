@@ -9,17 +9,18 @@ import os
 import shutil
 import zipfile
 
-ROOT = r"F:\vibe coding工程\gugubot-qq-ws"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "tools", "mcdr-updater")
 PY = os.path.join(SRC_DIR, "kele_mod_updater.py")
 JSON = os.path.join(SRC_DIR, "mcdreforged.plugin.json")
-OUT = os.path.join(SRC_DIR, "kele_mod_updater.mcdr")
+with open(JSON, encoding="utf8") as manifest:
+    VERSION = json.load(manifest)["version"]
+OUT = os.path.join(SRC_DIR, f"kele_mod_updater-v{VERSION}.mcdr")
 
 # 需要同步到的位置（jar 内置资源 + 独立分发）
 TARGETS = [
     os.path.join(ROOT, "common", "src", "main", "resources", "keleserverlink", "internal"),
     os.path.join(ROOT, "common26", "src", "main", "resources", "keleserverlink", "internal"),
-    os.path.join(ROOT, "mod", "src", "main", "resources", "keleserverlink", "internal"),
     os.path.join(ROOT, "mod", "plugins"),
 ]
 
@@ -43,7 +44,7 @@ def verify():
     checks = {
         "含 py": "kele_mod_updater.py" in names,
         "含 plugin.json": "mcdreforged.plugin.json" in names,
-        "VERSION=1.1": 'VERSION = "1.1"' in code,
+        "版本一致": f'VERSION = "{VERSION}"' in code,
         "loader auto": '"loader": "auto"' in code,
         "detect_loader": "def detect_loader(" in code,
         "resolve_runtime_config": "def resolve_runtime_config(" in code,
@@ -56,7 +57,7 @@ def main():
     print(f"packed: {OUT} ({size} bytes)")
     for d in TARGETS:
         os.makedirs(d, exist_ok=True)
-        shutil.copy2(OUT, os.path.join(d, "kele_mod_updater.mcdr"))
+        shutil.copy2(OUT, os.path.join(d, os.path.basename(OUT) if d.endswith("plugins") else "kele_mod_updater.mcdr"))
         print(f"  synced -> {os.path.relpath(d, ROOT)}")
     checks = verify()
     print("verify:")

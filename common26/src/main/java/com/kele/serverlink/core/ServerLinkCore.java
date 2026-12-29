@@ -37,7 +37,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import com.kele.serverlink.util.Lang;
-// 26.x 命令参数必须用 net.minecraft.commands.arguments.* 的 vanilla 包装（见 onRegisterCommands）
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -113,10 +112,8 @@ public class ServerLinkCore {
     /**
      * 多通道网关管理器（v1.0.4）。
      *
-     * <p>QQ / Telegram / Discord 可同时开启。每个平台一个
-     * {@link com.kele.serverlink.gateway.ChatGateway} 实现；上层逻辑只认
-     * manager，不直接碰具体平台 —— 与「QQ 两模式共用一个门面」是同一个
-     * 设计思路，保证平台间行为一致。
+     * <p>QQ / Telegram / Discord 可同时开启；上层逻辑只认 manager，
+     * 保证平台间行为一致（与「QQ 两模式共用一个门面」同一设计思路）。
      */
     private final com.kele.serverlink.gateway.ChatGatewayManager gatewayManager =
             new com.kele.serverlink.gateway.ChatGatewayManager();
@@ -125,7 +122,7 @@ public class ServerLinkCore {
     private com.kele.serverlink.telegram.TelegramGateway telegramGateway;
     /** Discord 网关实例（启用时非空）。 */
     private com.kele.serverlink.discord.DiscordGateway discordGateway;
-    /** 上次生效的 TG token（判断是否需要重建连接器）。 */
+    /** 上次生效的 TG token。 */
     private String lastTelegramToken = "";
     /** 上次生效的 TG 代理。 */
     private String lastTelegramProxy = "";
@@ -264,6 +261,66 @@ public class ServerLinkCore {
     // 生命周期
     // ------------------------------------------------------------------ //
 
+    private void initCommands() {
+
+        commandSystem = new CommandSystem(config, boundSystem, gateway, gatewayManager);
+        commandSystem.setGroupNames(groupNames);
+        commandSystem.setCommunity(community,this::syncMemberRole);
+        commandSystem.setChart((ctx,range) -> {
+            String sid = com.kele.serverlink.gateway.ChatGatewayManager.sessionId(ctx.platform,ctx.groupId);
+            var pool = reportIO;
+            if (pool == null) return;
+            if (!chartBusy.compareAndSet(false,true)) {
+                boolean en = "en_us".equals(commandSystem.langOf(ctx.platform,ctx.groupId));
+                ioFor(sid).execute(() -> sendToSession(sid,en?"Chart in progress. Try again shortly.":"正在生成统计图，请稍后再试。"));
+                return;
+            }
+            pool.execute(() -> { try { sendChart(sid,range); } finally { chartBusy.set(false); } });
+        });
+        commandSystem.setSendStats(sentOk::get, sentFail::get);
+        commandSystem.setAnnouncer(announcer);
+        commandSystem.setAnnounceWizard(announceWizard);
+        if (whitelistManager != null) {
+            commandSystem.setWhitelistManager(whitelistManager);
+        }
+        if (banWordSystem != null) {
+            commandSystem.setBanWordSystem(banWordSystem);
+        }
+        if (keyWordSystem != null) {
+            commandSystem.setKeyWordSystem(keyWordSystem);
+        }
+        if (todoSystem != null) {
+            commandSystem.setTodoSystem(todoSystem);
+        }
+        commandSystem.setServer(serverInstance);
+        if (commandExecutor != null) {
+            commandSystem.setCommandExecutor(commandExecutor);
+        }
+        if (idMapper != null) {
+            commandSystem.setIdMapper(idMapper);
+        }
+        if (voteSystem != null) {
+            commandSystem.setVoteSystem(voteSystem);
+        }
+        commandSystem.setConfigChecker(new ConfigChecker(config));
+        // 配置编辑（v1.0.4）：#改配置 直接改 config.yml 并热重载
+        commandSystem.setConfigEditor(new com.kele.serverlink.system.ConfigEditor(
+                config, this::reloadAll));
+        if (playerStats != null) {
+            commandSystem.setPlayerStats(playerStats);
+        }
+        if (startupCommands != null) {
+            commandSystem.setStartupCommands(startupCommands);
+        }
+        if (activeWhiteList != null) {
+            commandSystem.setActiveWhiteList(activeWhiteList);
+        }
+        // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
+        // 等系统对象保持 —— 数据都在同一个实例里）
+        commandSystem.setReloadRunnable(this::reloadAll);
+        runStartupSelfTest();
+    }
+
     public void onServerStarted(MinecraftServer server) {
         serverInstance = server;
         ChatInjector.setServer(server);
@@ -271,7 +328,8 @@ public class ServerLinkCore {
             initConfig(server);
             initBound(server);
             startConnector();
-            // 多通道：Telegram / Discord（与 QQ 互不影响，可只开其中一个）
+            if (commandSystem == null) initCommands();
+            // 多通道：Telegram / Discord（与 QQ 互不影响）
             startExtraPlatforms();
             initVote();
         } catch (Exception e) {
@@ -319,7 +377,137 @@ public class ServerLinkCore {
         }
     }
 
+    private volatile java.util.concurrent.ExecutorService reportIO;
+    private com.kele.serverlink.system.OnlineReport report;
+    private final java.util.concurrent.atomic.AtomicBoolean chartBusy = new java.util.concurrent.atomic.AtomicBoolean();
+    private com.kele.serverlink.system.ServerCards cards;
+    private volatile java.util.List<String> latestNames=java.util.List.of();
+    private volatile int latestLimit;
+    private volatile String latestTicks="—";
+    private static long heapMiB() {
+        Runtime r=Runtime.getRuntime();return (r.totalMemory()-r.freeMemory())/1048576;
+    }
+    private void recordVisit(String name) {
+        var pool=reportIO;
+        if(pool==null || !config.getBoolean(REPORT+"enable",true)) return;
+        long at=System.currentTimeMillis();
+        pool.execute(() -> {try { cards.visit(name,at); } catch(java.io.IOException e){LOGGER.warn("[档案] 记录失败：{}",e.toString());}});
+    }
+    private com.kele.serverlink.system.Community community;
+    private String weeklySent="";
+    private void syncMemberRole(String user) {
+        String guild=config.getString("system.community.discord_guild","");
+        String role=config.getString("system.community.discord_role","");
+        if(guild.isBlank() || role.isBlank()) return;
+        ioFor("Discord:roles").execute(() -> {
+            var gw=gatewayManager.get("Discord");
+            boolean linked=boundSystem.findByAccount("Discord",user)!=null;
+            if(!(gw instanceof com.kele.serverlink.discord.DiscordGateway dc) || !dc.memberRole(guild,user,role,linked))
+                LOGGER.warn("[Discord] 身份组同步失败，请检查服务器 ID、权限和角色层级");
+        });
+    }
+    private long nextSample;
+    private String dailySent = "";
+    private static final String REPORT = "system.online_report.";
+
+    private void sampleOnline() {
+        long now = System.currentTimeMillis();
+        var pool = reportIO;
+        if (pool == null || now < nextSample || !config.getBoolean(REPORT+"enable",true)) return;
+        nextSample = now + 60000;
+        var server = serverInstance;
+        server.execute(() -> {
+            if (pool != reportIO) return;
+            var players = new ArrayList<String>();
+            boolean filter = config.getBoolean(REPORT+"filter_bots",true);
+            for (var player : server.getPlayerList().getPlayers()) {
+                if (!filter || !isBotPlayer(player.getName().getString())) players.add(player.getUUID().toString());
+            }
+            latestNames=java.util.List.copyOf(com.kele.serverlink.mc.ServerQuery.onlinePlayers(server));
+            latestLimit=com.kele.serverlink.mc.ServerQuery.maxPlayers(server);
+            var ticks=com.kele.serverlink.mc.ServerQuery.tickStats(server);
+            latestTicks=String.format(java.util.Locale.ROOT,"%.2f TPS    /    %.2f MSPT",ticks.tps,ticks.averageMs);
+            long at = System.currentTimeMillis();
+            pool.execute(() -> {
+                try {
+                    report.sample(at,players);
+                    cards.sample(at,ticks.tps,ticks.averageMs,heapMiB());
+                    var date = java.time.LocalDateTime.now();
+                    String today = date.toLocalDate().toString();
+                    if(date.getDayOfWeek()==java.time.DayOfWeek.MONDAY && !today.equals(weeklySent)
+                            && date.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")).equals(config.getString("system.community.weekly_time",""))) {
+                        weeklySent=today;
+                        var targets=noticeSessions();
+                        for(String sid:new java.util.LinkedHashSet<>(config.getStringList(REPORT+"daily_groups"))) if(targets.contains(sid)) sendChart(sid,"@week");
+                    }
+                    if (!today.equals(dailySent) && date.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+                            .equals(config.getString(REPORT+"daily_time",""))) {
+                        dailySent = today;
+                        var allowed = noticeSessions();
+                        for (String sid : new java.util.LinkedHashSet<>(config.getStringList(REPORT+"daily_groups"))) {
+                            if (allowed.contains(sid)) sendChart(sid,"24h");
+                        }
+                    }
+                } catch (Exception e) { LOGGER.warn("[在线统计] 采样或日报异常：{}",e.toString()); }
+            });
+        });
+    }
+
+    private void sendChart(String sid, String range) {
+        String platform = com.kele.serverlink.gateway.ChatGatewayManager.platformOf(sid);
+        String id = com.kele.serverlink.gateway.ChatGatewayManager.rawIdOf(sid);
+        boolean en = commandSystem != null && "en_us".equals(commandSystem.langOf(platform,id));
+        try {
+            String name=config.getString(REPORT+"name","Minecraft");
+            boolean dark="dark".equals(config.getString(REPORT+"theme","light"));
+            com.kele.serverlink.system.OnlineReport.Result result;
+            if(range.equals("@week")) {
+                var monday=java.time.LocalDate.now().with(java.time.DayOfWeek.MONDAY);
+                result=cards.week(monday,name,dark,en);
+            } else if(range.equals("@status")) {
+                var names=latestNames;
+                result=com.kele.serverlink.system.ServerCards.card(name+(en?" / Server status":" / 服务器状态"),List.of(
+                    (en?"Online  ":"在线人数  ")+names.size()+" / "+latestLimit,latestTicks,
+                    (en?"Heap  ":"堆内存  ")+heapMiB()+" MiB / "+Runtime.getRuntime().maxMemory()/1048576+" MiB",
+                    names.isEmpty()?(en?"No players":"暂无在线玩家"):String.join("   ",names)),dark,McBridge.get().dataDir(serverInstance).resolve("server-icon.png"),names.stream().map(cards::skin).filter(java.util.Objects::nonNull).filter(java.nio.file.Files::isRegularFile).limit(16).toList());
+            } else if(range.startsWith("@perf ")) result=cards.performance(range.substring(6),name,dark,en);
+            else if(range.startsWith("@player ")) {
+                String who=range.substring(8);
+                var entry=playerStats.get(who);
+                if(entry==null && !latestNames.contains(who)) result=new com.kele.serverlink.system.OnlineReport.Result(null,en?"No record for this player.":"找不到该玩家，请检查游戏名和大小写。");
+                else result=cards.profile(who,entry==null?0:entry.onlineSeconds,entry==null?0:entry.deaths,entry==null?0:entry.messages,latestNames.contains(who),dark,en);
+            } else result=report.render(range,name,dark,en,config.getCommandPrefix());
+            ioFor("QQ".equals(platform)?id:sid).execute(() -> {
+                byte[] image = result.png();
+                try {
+                    if (image != null) {
+                        if ("QQ".equals(platform) && "onebot".equals(mode) && !embeddedOneBot) {
+                            gateway.sendGroupMessage(id,List.of(Segment.image("base64://"+java.util.Base64.getEncoder().encodeToString(image))));
+                            return;
+                        }
+                        var gw = gatewayManager.get(platform);
+                        if (gw instanceof com.kele.serverlink.telegram.TelegramGateway tg && tg.sendChart(id,image)) return;
+                        if (gw instanceof com.kele.serverlink.discord.DiscordGateway dc && dc.sendChart(id,image)) return;
+                    }
+                } catch (Exception e) { LOGGER.warn("[在线统计] 发图失败，改发文字"); }
+                sendToSession(sid,result.caption());
+            });
+        } catch (Exception e) {
+            LOGGER.warn("[在线统计] 生成失败：{}",e.toString());
+            ioFor(sid).execute(() -> sendToSession(sid,en?"Check report storage permissions.":"统计读取失败，请检查 online 目录权限。"));
+        }
+    }
+
     public void onServerStopping() {
+        var pool = reportIO;
+        reportIO = null;
+        if (pool != null) {
+            pool.shutdown();
+            if (config.getBoolean(REPORT+"enable",true)) {
+                try { report.lifecycle(false,System.currentTimeMillis()); }
+                catch (java.io.IOException e) { LOGGER.warn("[在线统计] 无法保存停服标记：{}",e.toString()); }
+            }
+        }
         // 关机通知（先发再停连接器 —— 停了就发不出去了）
         if (config != null
                 && config.getBoolean("connector.minecraft.server_stop_notice", true)) {
@@ -386,9 +574,17 @@ public class ServerLinkCore {
                 }
                 // MCDR/#执行 结果回传：轮询回传文件，有就发群
                 if (commandSystem != null) {
-                    commandSystem.pollMcdrReplies();
+                    if (config.getBoolean("mcdr.enable",true)) commandSystem.pollMcdrReplies();
                 }
                 // 每 60 秒把在线玩家的时长落盘（防崩溃丢整段）
+                sampleOnline();
+                var pool=reportIO;
+                if(pool!=null && community!=null && !config.getString("system.community.shared_dir","").isBlank()) {
+                    pool.execute(()-> {
+                        try {community.tick(latestNames.size(),message->serverInstance.execute(()->ChatInjector.inject(message)));}
+                        catch(Exception e){LOGGER.warn("[多服] 请检查共享目录：{}",e.toString());}
+                    });
+                }
                 if (System.currentTimeMillis() - lastOnlineFlushAt >= 60_000L) {
                     flushOnlineTime();
                 }
@@ -463,6 +659,7 @@ public class ServerLinkCore {
         // 日志文件与配置放同一目录：排障时把整个 config/keleserverlink/ 打包即可
         KeleFileLog.init(configDir);
         Path configFile = configDir.resolve("config.yml");
+        if (!java.nio.file.Files.exists(configFile)) LOGGER.info("[Kele] 首次使用：在 {} 配置机器人和群号 → /kele reload → /kele test → 群内发 #帮助",configFile);
         config = new YamlConfig(configFile);
         try {
             config.load();
@@ -524,6 +721,21 @@ public class ServerLinkCore {
 
         playerStats = new PlayerStats(dataDir.resolve("stats.json"));
         playerStats.load();
+        report = new com.kele.serverlink.system.OnlineReport(dataDir.resolve("online"),java.time.Clock.systemDefaultZone());
+        cards=new com.kele.serverlink.system.ServerCards(dataDir.resolve("online"),report);
+        reportIO = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r,"Kele-Online"); t.setDaemon(true); return t;
+        });
+        community=new com.kele.serverlink.system.Community(config,dataDir.resolve("requests"),
+                (sid,text)->{
+                    if(sid.startsWith("Game:")) serverInstance.execute(()->{
+                        var player=serverInstance.getPlayerList().getPlayer(java.util.UUID.fromString(sid.substring(5)));
+                        if(player!=null)player.sendSystemMessage(Component.literal(text));
+                    });else ioFor(sid).execute(()->sendToSession(sid,text));
+                });
+        nextSample = 0;
+        try { report.lifecycle(true,System.currentTimeMillis()); }
+        catch (java.io.IOException e) { LOGGER.warn("[在线统计] 无法读取停服标记：{}",e.toString()); }
 
         groupNames = new com.kele.serverlink.system.GroupNames(dataDir);
         activeWhiteList = new ActiveWhiteList(dataDir.resolve("active_whitelist.json"));
@@ -531,6 +743,27 @@ public class ServerLinkCore {
 
         commandExecutor = new CommandExecutor(server);
         gameEventBroadcaster = new GameEventBroadcaster(config, this::broadcastNotice);
+    }
+
+    /** 启动后自动跑一次自检并写文件，方便面板服无人值守排查。 */
+    /** 启动后自动跑一次自检并写文件，方便面板服无人值守排查。 */
+    private void runStartupSelfTest() {
+        if (!config.getBoolean("system.self_test.auto", false) || commandSystem == null) {
+            return;
+        }
+        java.util.concurrent.CompletableFuture.delayedExecutor(2, java.util.concurrent.TimeUnit.SECONDS)
+                .execute(() -> {
+                    try {
+                        String report = commandSystem.selfTestText();
+                        Path file = McBridge.get().dataDir(serverInstance)
+                                .resolve("config").resolve("keleserverlink").resolve("selftest-latest.txt");
+                        java.nio.file.Files.createDirectories(file.getParent());
+                        java.nio.file.Files.writeString(file, report, java.nio.charset.StandardCharsets.UTF_8);
+                        LOGGER.info("[Kele] 启动自检已写入 {}", file.toAbsolutePath());
+                    } catch (Exception e) {
+                        LOGGER.warn("[Kele] 启动自检失败: {}", e.toString());
+                    }
+                });
     }
 
     /**
@@ -544,7 +777,6 @@ public class ServerLinkCore {
         // 是同步 HTTP（卡主线程，最长 15s）；且与聊天转发并发发同一个群会撞
         // msg_seq（官方要求同 msg_id 的 seq 递增，后到的小 seq 被拒 → 丢消息）。
         // 分区执行器同群串行，一处修复同时消掉两个问题（审查 C1/B1）。
-        // v1.0.4：目标来自**所有平台**（QQ + TG + DC）。
         for (String sessionId : noticeSessions()) {
             ioFor(sessionId).execute(() -> {
                 try {
@@ -561,19 +793,12 @@ public class ServerLinkCore {
         }
     }
 
-    /**
-     * 播报目标会话列表（所有平台）。
-     *
-     * <p>回退链（每平台各自独立）：notice_forward_groups → forward_group_ids
-     * → group_ids（监听列表）。
-     */
+    /** 播报目标会话列表（所有平台）。 */
     private List<String> noticeSessions() {
         List<String> out = new ArrayList<>();
-        // QQ 沿用原有逻辑（含「最近活跃群」兜底）
         for (String gid : noticeGroupIds()) {
             out.add(com.kele.serverlink.gateway.ChatGatewayManager.sessionId("QQ", gid));
         }
-        // 其他平台
         for (String sid : gatewayManager.allNoticeSessions()) {
             if (!sid.startsWith("QQ:")) {
                 out.add(sid);
@@ -663,13 +888,7 @@ public class ServerLinkCore {
     // 多通道（v1.0.4）：Telegram / Discord
     // ==================================================================
 
-    /**
-     * 启动/刷新非 QQ 平台（Telegram / Discord）。
-     *
-     * <p>与 QQ 平台<b>完全独立</b>：QQ 挂了不影响 TG，TG 凭证没配不影响 DC。
-     * 每次热重载都重新读配置 —— 平台参数少（token/proxy/会话列表），
-     * 变化时重建连接器，未变化时复用。
-     */
+    /** 启动/刷新非 QQ 平台（Telegram / Discord）。 */
     private void startExtraPlatforms() {
         startTelegram();
         startDiscord();
@@ -693,7 +912,6 @@ public class ServerLinkCore {
             LOGGER.error("[TG] connector.Telegram.enable=true 但未配置 token，跳过");
             return;
         }
-        // 参数未变 → 复用现有连接（避免每次热重载都丢消息）
         if (telegramGateway != null
                 && token.equals(lastTelegramToken)
                 && config.getString("connector.Telegram.proxy", "").equals(lastTelegramProxy)) {
@@ -784,8 +1002,8 @@ public class ServerLinkCore {
     /**
      * 读取各平台的会话列表配置（转发/播报/监听/管理员/群名）。
      *
-     * <p>QQ 的列表沿用原有 {@code connector.QQ.permissions.*} 路径；
-     * TG/DC 用同名结构放在自己的 {@code connector.<平台>.permissions.*} 下。
+     * <p>QQ 沿用 {@code connector.QQ.permissions.*}；TG/DC 用同名结构放在
+     * 自己的 {@code connector.<平台>.permissions.*} 下。
      */
     private void loadPlatformTargets() {
         for (String platform : new String[]{"QQ", "Telegram", "Discord"}) {
@@ -812,19 +1030,13 @@ public class ServerLinkCore {
         }
     }
 
-    /**
-     * 收到非 QQ 平台的消息 → 统一路由。
-     *
-     * <p>与 QQ 路径共用同一套业务逻辑（命令、绑定、投票、关键词、注入游戏）。
-     */
+    /** 收到非 QQ 平台的消息 → 统一路由。 */
     private void onPlatformMessage(String platform, boolean isGroup, String groupId,
                                    String userId, String senderName, String text) {
         try {
-            // 监听列表过滤（留空 = 不过滤）
             if (isGroup && !gatewayManager.shouldAccept(platform, groupId)) {
                 return;
             }
-            // 语言上下文：按「平台:群号」分组保存（多平台隔离）
             com.kele.serverlink.util.Lang.setContextLanguage(
                     commandSystem != null
                             ? commandSystem.langOf(platform, groupId) : null);
@@ -882,13 +1094,13 @@ public class ServerLinkCore {
             return;
         }
 
-        // 记录最近活跃会话（供 MC→聊天在未配置转发目标时回退）
+        // 记录最近活跃会话
         if (isGroup && groupId != null && !groupId.isEmpty()) {
             lastActiveSessionId =
                     com.kele.serverlink.gateway.ChatGatewayManager.sessionId(platform, groupId);
         }
 
-        // ---- 绑定提醒（bound_notice）：群成员发言但未绑定 → 提示一次 ----
+        // 绑定提醒（未绑定的人发言提示一次）
         if (isGroup && config.getBoolean("system.bound_notice.enable", false)
                 && boundSystem.findByAccount(platform, userId) == null) {
             long now = System.currentTimeMillis();
@@ -906,8 +1118,7 @@ public class ServerLinkCore {
             }
         }
 
-        // ---- 投票关键词（群内发起 / 表决 / 弃票）----
-        // 与 QQ 路径对称：命中后自己回复结果，**不进游戏聊天框**。
+        // 投票关键词（群内发起 / 表决 / 弃票）
         if (voteSystem != null) {
             boolean adminForVote = gatewayManager.isAdmin(platform, groupId, userId, isGroup);
             String voteReply = voteSystem.handleKeyword(
@@ -918,7 +1129,7 @@ public class ServerLinkCore {
             }
         }
 
-        // 注入游戏（与 QQ 路径相同：注入成聊天消息）
+        // 注入游戏
         injectToGame(platform, isGroup, groupId, displayName, plain);
     }
 
@@ -931,10 +1142,11 @@ public class ServerLinkCore {
         java.util.concurrent.atomic.AtomicBoolean replied =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
         try {
-            commandSystem.execute(command, ctx, text -> {
+            boolean handled = commandSystem.execute(command, ctx, text -> {
                 replied.set(true);
                 replyToPlatform(ctx, text);
             });
+            if (handled) return;
         } catch (Exception e) {
             LOGGER.warn("[{}] 命令执行异常: {}", ctx.platform, e.toString());
         }
@@ -994,11 +1206,7 @@ public class ServerLinkCore {
         }
     }
 
-    /**
-     * 把非 QQ 平台的消息注入游戏。
-     *
-     * <p>与 QQ 路径用同一套前缀/来源名逻辑 —— 游戏内看到的格式一致。
-     */
+    /** 把非 QQ 平台的消息注入游戏。 */
     private void injectToGame(String platform, boolean isGroup, String groupId,
                               String displayName, String plain) {
         if (config.getBoolean("connector.minecraft.enable_receive", true)) {
@@ -1020,7 +1228,6 @@ public class ServerLinkCore {
         }
     }
 
-
     /**
      * 按配置启动连接器。
      *
@@ -1041,6 +1248,7 @@ public class ServerLinkCore {
             stopConnector();
             gateway = null;
             commandSystem = null;
+            if (commandSystem == null) initCommands();
             return;
         }
         boolean modeChanged = previousMode == null || !previousMode.equals(mode);
@@ -1081,49 +1289,7 @@ public class ServerLinkCore {
             }
         }
         // 命令系统依赖网关 —— 网关建好后再建，两种模式的命令行为一致
-        commandSystem = new CommandSystem(config, boundSystem, gateway, gatewayManager);
-        commandSystem.setGroupNames(groupNames);
-        commandSystem.setSendStats(sentOk::get, sentFail::get);
-        commandSystem.setAnnouncer(announcer);
-        commandSystem.setAnnounceWizard(announceWizard);
-        if (whitelistManager != null) {
-            commandSystem.setWhitelistManager(whitelistManager);
-        }
-        if (banWordSystem != null) {
-            commandSystem.setBanWordSystem(banWordSystem);
-        }
-        if (keyWordSystem != null) {
-            commandSystem.setKeyWordSystem(keyWordSystem);
-        }
-        if (todoSystem != null) {
-            commandSystem.setTodoSystem(todoSystem);
-        }
-        commandSystem.setServer(serverInstance);
-        if (commandExecutor != null) {
-            commandSystem.setCommandExecutor(commandExecutor);
-        }
-        if (idMapper != null) {
-            commandSystem.setIdMapper(idMapper);
-        }
-        if (voteSystem != null) {
-            commandSystem.setVoteSystem(voteSystem);
-        }
-        commandSystem.setConfigChecker(new ConfigChecker(config));
-        // 配置编辑（v1.0.4）：#改配置 直接改 config.yml 并热重载
-        commandSystem.setConfigEditor(new com.kele.serverlink.system.ConfigEditor(
-                config, this::reloadAll));
-        if (playerStats != null) {
-            commandSystem.setPlayerStats(playerStats);
-        }
-        if (startupCommands != null) {
-            commandSystem.setStartupCommands(startupCommands);
-        }
-        if (activeWhiteList != null) {
-            commandSystem.setActiveWhiteList(activeWhiteList);
-        }
-        // 热重载：重新读盘 + 按新模式重启连接器（连接器换网关，命令/绑定
-        // 等系统对象保持 —— 数据都在同一个实例里）
-        commandSystem.setReloadRunnable(this::reloadAll);
+        initCommands();
     }
 
     /** 热重载全部：配置 → 连接器 → 投票系统。 */
@@ -1151,7 +1317,7 @@ public class ServerLinkCore {
             previousMode = null;
         }
         startConnector(previousMode);
-        // 多通道：TG / DC 独立启动（与 QQ 互不影响）
+        // 多通道：TG / DC 独立刷新
         startExtraPlatforms();
         // 投票：重读关键词与类型；**进行中的投票保留**（改配置不该让
         // 正在表决的票消失）
@@ -1196,7 +1362,7 @@ public class ServerLinkCore {
                     }
                 });
         gateway = new OneBotGateway(oneBotClient);
-        // 注册到多通道管理器（v1.0.4：QQ 与 TG/DC 并列）
+        // 注册到多通道管理器（v1.0.4）
         gatewayManager.register(gateway);
         oneBotClient.start();
     }
@@ -1240,7 +1406,6 @@ public class ServerLinkCore {
             // 上层走 OneBotGateway（onebot 语义）→ EmbeddedGensokyo → 官方 API。
             embeddedGensokyo = new EmbeddedGensokyo(wsApi, idMapper, config, appid);
             gateway = new OneBotGateway(embeddedGensokyo);
-            // 注册到多通道管理器（v1.0.4）
             gatewayManager.register(gateway);
             LOGGER.info("[Kele] 内置官方转接器已启用（OneBot v11 → QQ 官方协议，进程内转换）");
             wsClient.connect();
@@ -1256,7 +1421,6 @@ public class ServerLinkCore {
             return bySlot != null && !bySlot.isEmpty() ? bySlot : idMapper.toOpenid(id);
         });
         gateway = wsGateway;
-        // 注册到多通道管理器（v1.0.4）
         gatewayManager.register(gateway);
         wsClient.connect();
     }
@@ -1298,7 +1462,7 @@ public class ServerLinkCore {
             wsClient.disconnect();
             wsClient = null;
         }
-        // 从多通道管理器注销（v1.0.4：QQ 通道停掉后 manager 里不能残留）
+        // 从多通道管理器注销（v1.0.4）
         gatewayManager.unregister("QQ");
     }
 
@@ -1661,7 +1825,6 @@ public class ServerLinkCore {
         // 群里用 #语言 en_us 切过之后，这条消息及其触发的所有回复都要用
         // 该群的语言。放进 ThreadLocal 后，所有 Lang.t(key) 自动跟随，
         // 不会漏（实测过：手动传 langOf(groupId) 时 #状态 还是中文）。
-        // v1.0.4：键统一为「平台:群号」（多平台隔离）。
         com.kele.serverlink.util.Lang.setContextLanguage(
                 isGroup && commandSystem != null
                         ? commandSystem.langOf("QQ", groupId) : null);
@@ -1936,6 +2099,11 @@ public class ServerLinkCore {
 
     /** MC 聊天 → QQ。 */
     public void onServerChat(String rawText, String senderName) {
+        var relayPool=reportIO;
+        if(relayPool!=null && community!=null && rawText!=null && senderName!=null && !config.getString("system.community.shared_dir","").isBlank()
+                && !rawText.startsWith(config.getCommandPrefix())) relayPool.execute(()-> {
+            try {community.chat(senderName,rawText);} catch(Exception e){LOGGER.warn("[多服] 消息写入失败");}
+        });
         // 尊重连接器总开关
         if (!config.getBoolean("connector.QQ.enable", true)
                 || !config.getBoolean("connector.QQ.enable_send", true)) {
@@ -1966,7 +2134,6 @@ public class ServerLinkCore {
         String message = renderChatTemplate(sourceName, senderName) + text;
 
         // 异步发送：绝不在主线程做 HTTP；按群分区并行（同群串行）
-        // v1.0.4：转发到**所有平台**的转发目标（QQ + TG + DC）
         final String finalMessage = message;
         for (String sessionId : forwardSessions()) {
             ioFor(sessionId).execute(() -> {
@@ -1984,12 +2151,7 @@ public class ServerLinkCore {
         }
     }
 
-    /**
-     * 转发目标会话列表（所有平台）。
-     *
-     * <p>QQ 沿用原有回退链（含「最近活跃群」兜底）；其他平台用各自的
-     * forward_group_ids → group_ids 回退。
-     */
+    /** 转发目标会话列表（所有平台）。 */
     private List<String> forwardSessions() {
         List<String> out = new ArrayList<>();
         for (String gid : forwardGroupIds()) {
@@ -2210,6 +2372,7 @@ public class ServerLinkCore {
 
     /** 玩家进入。 */
     public void onPlayerLogin(String playerName) {
+        recordVisit(playerName);
         // **统计必须放在通知开关之前**：关掉进出播报不代表不记在线时长，
         // 否则排行榜的在线时长会漏掉所有关闭播报的服务器
         String onlineName = playerName;
@@ -2247,6 +2410,7 @@ public class ServerLinkCore {
 
     /** 玩家离开。 */
     public void onPlayerLogout(String playerName) {
+        recordVisit(playerName);
         // 结算在线时长（同样在通知开关之前）
         String offlineName = playerName;
         Long startAt = loginTimes.remove(offlineName);
@@ -2369,10 +2533,24 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
      * 「Incorrect argument for command」（真机报错抓到）。
      */
     public void onRegisterCommands(com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher) {
+        // 玩家工单使用独立命令，不降低 /kele 的 OP 权限；正文不经过聊天转发。
+        for(String action:List.of("feedback","report","ticket")) {
+            dispatcher.register(net.minecraft.commands.Commands.literal("kele"+action)
+                .then(net.minecraft.commands.Commands.argument("message",com.kele.serverlink.core.McBridge.get().greedyArg())
+                .executes(ctx->{
+                    var source=ctx.getSource();var player=source.getPlayerOrException();
+                    var pool=reportIO;if(pool==null || community==null)return 0;
+                    String uuid=player.getUUID().toString();String username=player.getName().getString();
+                    var actor=new CommandSystem.Context("Game",true,uuid,uuid,username,false);
+                    String msg=com.kele.serverlink.core.McBridge.get().getStringArg(ctx,"message");
+                    pool.execute(()->{
+                        String answer=community.command(actor,action.equals("report")?"举报":action.equals("ticket")?"工单":"反馈",msg,(a,n)->false);
+                        serverInstance.execute(()->source.sendSuccess(()->Component.literal(answer),false));
+                    });return 1;
+                })));
+        }
         var root = com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("kele")
-                // 26.x：requires 谓词会被序列化进命令树（发给客户端），任意 lambda
-                // 在 26.4 启动即崩；平台差异收在 McBridge.commandPermission()
                 .requires(com.kele.serverlink.core.McBridge.get().commandPermission())
                 .executes(ctx -> {
                     ctx.getSource().sendSuccess(() -> Component.literal(
@@ -2395,6 +2573,7 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.status"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.lang"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.test"),
+                            "en_us".equals(L) ? "Group: #help → #chart 6h | #help all" : "群里发送：#帮助 → #在线统计 6h ｜ #帮助 全部",
                             "",
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.qq"))), false);
                     return 1;
@@ -2411,8 +2590,6 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                 .then(com.mojang.brigadier.builder.RequiredArgumentBuilder
                         .<net.minecraft.commands.CommandSourceStack, String>argument(
                                 "lang",
-                                // 26.4 需 vanilla 包装参数；26.1-26.3 用 Brigadier 原生；
-                                // 平台差异收在 McBridge.wordArg()
                                 com.kele.serverlink.core.McBridge.get().wordArg())
                         .executes(ctx -> {
                             String code = com.kele.serverlink.core.McBridge.get().getStringArg(ctx, "lang");
@@ -2436,11 +2613,11 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("status").executes(ctx -> {
-                    StringBuilder statusMsg = new StringBuilder(Lang.t("k.87d4fe49d9") + mode
+                    String msg = Lang.t("k.87d4fe49d9") + mode
                             + (embeddedOneBot ? Lang.t("k.b69ef8d5f5") : "")
                             + Lang.t("k.1374af5db9") + (gateway != null && gateway.isConnected()
                             ? Lang.t("k.e648f8657a") : Lang.t("k.2a86085587"))
-                            + Lang.t("k.eae3f34121") + (boundSystem == null ? 0 : boundSystem.size()));
+                            + Lang.t("k.eae3f34121") + (boundSystem == null ? 0 : boundSystem.size());
                     // v1.0.4：Telegram / Discord 固定显示（未启用也标出来，
                     // 避免用户以为漏检）
                     for (String p : new String[]{"Telegram", "Discord"}) {
@@ -2448,27 +2625,28 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                         boolean connected = gw != null && gw.isConnected();
                         boolean enabled = config.getBoolean(
                                 "connector." + p + ".enable", false);
-                        statusMsg.append("\n").append(p).append(": ").append(
-                                connected ? Lang.t("k.e648f8657a")
+                        msg += "\n" + p + ": "
+                                + (connected ? Lang.t("k.e648f8657a")
                                         : enabled ? Lang.t("k.2a86085587")
                                         : Lang.t("k.6f2a09a1b3"));
                     }
-                    final String msg = statusMsg.toString();
-                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                    final String out = msg;
+                    ctx.getSource().sendSuccess(() -> Component.literal(out), false);
                     return 1;
                 }));
 
         // /kele test —— 一键自检（群里 #测试 的游戏内等价命令，v1.0.4）
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("test").executes(ctx -> {
-                    String msg = commandSystem != null
+                    String out2 = commandSystem != null
                             ? commandSystem.selfTestText() : "配置系统未初始化";
-                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                    final String msg2 = out2;
+                    ctx.getSource().sendSuccess(() -> Component.literal(msg2), false);
                     return 1;
                 }));
 
         // /kele setconfig <args...> —— 群里 #改配置 的游戏内等价命令（v1.0.4）
-        // 只支持 ASCII 字面量调用名；中文别名走 QQ/消息路径的 switch 分支。
+        // 1.20.1 命令树不序列化给客户端校验，直接用 Brigadier 原生贪婪参数。
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("setconfig")
                 .then(com.mojang.brigadier.builder.RequiredArgumentBuilder
@@ -2476,8 +2654,8 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                                 "args",
                                 com.kele.serverlink.core.McBridge.get().greedyArg())
                         .executes(ctx -> {
-                            String args = com.kele.serverlink.core.McBridge.get()
-                                    .getStringArg(ctx, "args");
+                            String args = com.mojang.brigadier.arguments.StringArgumentType
+                                    .getString(ctx, "args");
                             String out = commandSystem != null
                                     ? commandSystem.handleEditConfigText(args)
                                     : "配置系统未初始化";

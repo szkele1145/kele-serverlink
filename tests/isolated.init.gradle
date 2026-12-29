@@ -1,0 +1,27 @@
+gradle.beforeProject { p ->
+    def local = new File(System.getenv('KELE_LOCAL_REPO'))
+    if (local != null && local.isDirectory()) {
+        p.repositories.maven { name = 'keleLocal'; url = local.toURI() }
+    }
+    p.afterEvaluate {
+        def names = p.tasks.names
+        def target = names.find { it.toLowerCase() == 'runserver' }
+        if (target == null) return
+        p.tasks.named(target).configure { t ->
+            def sandbox = new File(System.getenv('KELE_SMOKE_DIR'))
+            workingDir sandbox
+            if (t instanceof JavaExec) {
+                standardInput = System.in
+            }
+            doFirst { if (workingDir.canonicalFile != sandbox.canonicalFile) throw new GradleException('Unexpected server directory') }
+        }
+    }
+}
+gradle.beforeSettings { s ->
+    System.setProperty('http.proxyHost','')
+    System.setProperty('https.proxyHost','')
+    System.setProperty('http.proxyPort','')
+    System.setProperty('https.proxyPort','')
+    System.setProperty('http.nonProxyHosts','*')
+    System.setProperty('https.nonProxyHosts','*')
+}

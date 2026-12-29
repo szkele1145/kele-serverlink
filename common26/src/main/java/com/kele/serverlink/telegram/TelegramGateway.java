@@ -104,6 +104,8 @@ public final class TelegramGateway implements ChatGateway {
         return false;
     }
 
+    public boolean sendChart(String id, byte[] png) { return api.sendChart(id, png); }
+
     @Override
     public void sendGroupMessage(String groupId, List<Segment> segments) {
         sendText(groupId, segments);

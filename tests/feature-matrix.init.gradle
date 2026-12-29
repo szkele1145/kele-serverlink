@@ -1,0 +1,13 @@
+allprojects { p ->
+ afterEvaluate {
+  if(p.plugins.hasPlugin('java')) {
+   p.tasks.register('featureMatrix',JavaExec) {
+    dependsOn 'classes'
+    def suite = new File(p.projectDir.parentFile,'tests/FeatureMatrix.java')
+    classpath=p.sourceSets.main.output+p.sourceSets.main.compileClasspath
+    jvmArgs '-Djava.awt.headless=true','-Dfile.encoding=UTF-8','--add-modules=jdk.httpserver'
+    mainClass=suite.absolutePath
+   }
+  }
+ }
+}

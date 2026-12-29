@@ -510,26 +510,33 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
 
 
 def _plugin_asset_url(cfg, tag):
-    """按 tag 拼插件资产直链。
-
-    网页 latest 模式没有 assets 数组（asset_from_tag 只返回 jar），
-    所以不能依赖 release["assets"]，必须自己拼。
-    """
-    return (f"https://github.com/{cfg['repo']}/releases/download/{tag}/"
-            "kele_mod_updater.mcdr")
+    """插件和模组版本独立，优先匹配该 Release 中带版本的资产。"""
+    base = f"https://github.com/{cfg['repo']}/releases/download/{tag}/"
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{tag}",
+                                     headers={"User-Agent": "kele-mod-updater"})
+        with urllib.request.urlopen(req, timeout=min(6, int(cfg.get("timeout_seconds", 8)))) as r:
+            names = [a.get("name", "") for a in json.load(r).get("assets", [])]
+        versions = [n for n in names if re.fullmatch(r"kele_mod_updater-v[0-9]+(?:[.][0-9]+)+[.]mcdr", n)]
+        if versions:
+            return base + max(versions, key=lambda n: tuple(map(int, re.findall(r"[0-9]+", n))))
+        if "kele_mod_updater.mcdr" in names:
+            return base + "kele_mod_updater.mcdr"
+    except Exception:
+        pass
+    return base + f"kele_mod_updater-v{VERSION}.mcdr"
 
 
 def _plugin_local_path():
-    """MCDR plugins/ 下本插件 .mcdr 的路径；找不到返回 None。"""
-    try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        # MCDR 把 .mcdr 解压到 plugins/kele_mod_updater/ 下，
-        # 往上两级就是 MCDR 根目录。
-        root = os.path.dirname(os.path.dirname(here))
-        target = os.path.join(root, "plugins", "kele_mod_updater.mcdr")
-        return target if os.path.isfile(target) else None
-    except Exception:
-        return None
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here.endswith(".mcdr") and os.path.isfile(here):
+        return here
+    for folder in (here, os.path.dirname(here)):
+        for name in (f"kele_mod_updater-v{VERSION}.mcdr", "kele_mod_updater.mcdr"):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                return path
+    return None
 
 
 def _md5_of_file(path):
@@ -586,7 +593,17 @@ def _self_update_plugin(server, cfg, tag):
             os.remove(tmp)
             server.logger.warning("[Updater] 插件下载内容过小，放弃自更新")
             return False
+        import zipfile
+        with zipfile.ZipFile(tmp) as package:
+            meta = json.loads(package.read("mcdreforged.plugin.json"))
+            if meta.get("id") != "kele_mod_updater" or package.testzip() is not None:
+                raise ValueError("更新包无效")
+        target = os.path.join(os.path.dirname(local), url.rsplit("/", 1)[1])
+        if target != local and os.path.exists(target):
+            raise ValueError("检测到重复插件，请先检查 plugins 目录")
         os.replace(tmp, local)
+        if target != local:
+            os.replace(local, target)
         server.logger.info("[Updater] 插件已更新，重启 MCDR 后生效")
         return True
     except Exception as e:
@@ -826,7 +843,8 @@ def worker(server):
                     _write(data)
                     src = BridgeSource(server, token)
                     # 开 on_info 捕获窗（QB say 输出走 stdout）
-                    _capture.update(active=True, token=token, group=group,
+                    lifecycle = bool(re.fullmatch(r"!!mcdr\s+server\s+(restart|stop)(?:\s+.*)?", cmd.strip(), re.I))
+                    _capture.update(active=True, token=token, group=group, lifecycle=lifecycle,
                                     lines=[], until=time.time() + 3.0)
                     try:
                         server._mcdr_server.command_manager.execute_command(cmd, src)
@@ -894,7 +912,7 @@ def on_info(server: PluginServerInterface, info):
     content = info.content or ""
 
     # ---- 1) 捕获窗：收集 stdout 行到桥接 replies ----
-    if _capture.get("active") and not getattr(info, "is_user", False):
+    if _capture.get("active") and not _capture.get("lifecycle") and not getattr(info, "is_user", False):
         text = re.sub(r"§.", "", content).strip()
         # 过滤噪音：空行、本插件自己的日志
         if text and "[KeleBridge]" not in text and "[Updater]" not in text:

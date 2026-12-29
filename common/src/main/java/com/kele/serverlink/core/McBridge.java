@@ -20,6 +20,34 @@ public abstract class McBridge {
     /** 当前加载器名（neoforge / forge / fabric），用于状态显示与更新检查文件名。 */
     public abstract String loader();
 
+    /**
+     * /kele language &lt;code&gt; 的字符串参数类型。
+     *
+     * <p>26.x 需要 vanilla 的 StringArgument，1.20.1 用 Brigadier 原生即可。
+     */
+    public com.mojang.brigadier.arguments.ArgumentType<String> wordArg() {
+        return com.mojang.brigadier.arguments.StringArgumentType.word();
+    }
+
+    /**
+     * /kele setconfig &lt;args&gt; 的贪婪字符串参数类型（含空格，路径+值）。
+     */
+    public com.mojang.brigadier.arguments.ArgumentType<String> greedyArg() {
+        return com.mojang.brigadier.arguments.StringArgumentType.greedyString();
+    }
+
+    /** 从命令上下文取字符串参数值（与 {@link #wordArg()} 配对）。 */
+    public String getStringArg(com.mojang.brigadier.context.CommandContext<?> ctx, String name) {
+        return com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, name);
+    }
+
+    /**
+     * /kele 命令的权限谓词（ {@code .requires(...)} 直接引用返回值）。
+     */
+    public java.util.function.Predicate<net.minecraft.commands.CommandSourceStack> commandPermission() {
+        return src -> src.hasPermission(2);
+    }
+
     /** 当前 MC 版本（如 1.20.1 / 1.21.1）。 */
     public abstract String mcVersion();
 

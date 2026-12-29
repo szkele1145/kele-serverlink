@@ -32,6 +32,19 @@ public final class DiscordApi {
     private final String token;
     private final HttpClient http;
 
+    public boolean memberRole(String guild,String user,String role,boolean add) {
+        if(!guild.matches("[0-9]{15,20}") || !user.matches("[0-9]{15,20}") || !role.matches("[0-9]{15,20}") || guild.equals(role)) return false;
+        var req=HttpRequest.newBuilder(URI.create(API_BASE+"/guilds/"+guild+"/members/"+user+"/roles/"+role))
+                .timeout(Duration.ofSeconds(15)).header("Authorization","Bot "+token)
+                .method(add?"PUT":"DELETE",HttpRequest.BodyPublishers.noBody()).build();
+        try { return http.send(req,java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode()==204; }
+        catch(InterruptedException ex){Thread.currentThread().interrupt();return false;}
+        catch(java.io.IOException ex){return false;}
+    }
+    public boolean sendChart(String id, byte[] png) {
+        return com.kele.serverlink.system.ChartUpload.send(http, API_BASE + "/channels/" + id + "/messages", id, token, png);
+    }
+
     public DiscordApi(String token, String proxy) {
         this.token = token;
         HttpClient.Builder b = HttpClient.newBuilder()

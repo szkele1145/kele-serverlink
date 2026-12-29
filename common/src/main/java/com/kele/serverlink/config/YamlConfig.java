@@ -124,18 +124,24 @@ public final class YamlConfig {
                 return;
             }
 
-            // 4) 备份 + 写回 + 记录新 MD5
-            try {
-                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"),
-                        StandardCopyOption.REPLACE_EXISTING);
-            } catch (Exception ignored) {
-                // 备份失败不阻断迁移
+            // 先做语义校验，避免模板合并吞掉未知字段、动态群名或整个列表。
+            Map<String,Object> checked = MiniYaml.parse(merged);
+            if (!preserves(oldRoot,checked)) {
+                LOGGER.warn("[配置] 新模板未能完整保留原设置，保留原文件。请对照 config.yml.example 手工合并。");
+                Files.writeString(file.resolveSibling(file.getFileName()+".example"),defYaml,StandardCharsets.UTF_8);
+                return;
             }
-            Files.writeString(file, merged, StandardCharsets.UTF_8);
-            Files.writeString(md5File, newMd5, StandardCharsets.UTF_8);
-            root = MiniYaml.parse(merged);
+            if (!userText.equals(merged)) {
+                if (!Files.readString(file).equals(userText)) throw new IOException("迁移期间配置被编辑，请重试");
+                Path backup=file.resolveSibling(file.getFileName()+".migration-"+System.currentTimeMillis()+".bak");
+                Files.copy(file,backup);
+                replaceConfig(merged);
+                LOGGER.info("[配置] 迁移备份：{}",backup);
+            }
+            root = checked;
+            Files.writeString(md5File,newMd5,StandardCharsets.UTF_8);
             lastModified = Files.getLastModifiedTime(file).toMillis();
-            LOGGER.info("[配置] 模组配置模板已更新，用户的配置值已迁移到新格式（原文件备份为 .bak）");
+            LOGGER.info("[配置] 模组配置模板已更新，用户的配置值已迁移到新格式（原设置已校验）");
         } catch (Exception e) {
             LOGGER.warn("[配置] 迁移失败，沿用现有配置（不影响启动）：{}", e.toString());
         }
@@ -173,40 +179,43 @@ public final class YamlConfig {
         lastModified = Files.getLastModifiedTime(file).toMillis();
     }
 
-    /**
-     * 原子写盘。
-     *
-     * <p><b>注意</b>：{@link MiniYaml#dump} 只输出数据，**不保留注释与说明块**。
-     * 系统开关命令（如 {@code #关键词 关闭}）会走到这里，用户手写的注释会被
-     * 覆盖。所以写盘前先把原文件备份为 {@code config.yml.bak}，需要时能对照
-     * 恢复（完整「保留注释的写盘」待后续实现）。
-     */
-    public synchronized void save() throws IOException {
-        if (file == null) {
-            return;
-        }
-        Path parent = file.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        // 写盘会丢注释 → 先留一份原样备份
-        try {
-            if (Files.exists(file) && Files.size(file) > 0) {
-                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"),
-                        StandardCopyOption.REPLACE_EXISTING);
+    private static boolean preserves(Object old, Object next) {
+        if (old instanceof Map<?,?> map && next instanceof Map<?,?> target) {
+            for (var entry : map.entrySet()) {
+                if (!target.containsKey(entry.getKey()) || !preserves(entry.getValue(),target.get(entry.getKey()))) return false;
             }
-        } catch (Exception e) {
-            // 备份失败不影响写盘本身
+            return true;
         }
-        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, MiniYaml.dump(root), StandardCharsets.UTF_8);
+        return java.util.Objects.equals(old,next);
+    }
+
+    private void replaceConfig(String text) throws IOException {
+        Path tmp=Files.createTempFile(file.toAbsolutePath().getParent(),"kele-config-",".tmp");
         try {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
-            // 部分文件系统不支持原子移动，退化为普通替换
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(tmp,text,StandardCharsets.UTF_8);
+            try { Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE); }
+            catch (java.nio.file.AtomicMoveNotSupportedException e) { Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING); }
+        } finally { Files.deleteIfExists(tmp); }
+    }
+
+    /** 优先沿用现有注释与布局，校验后才替换。 */
+    public synchronized void save() throws IOException {
+        if(file==null) return;
+        Files.createDirectories(file.toAbsolutePath().getParent());
+        boolean exists=Files.exists(file);
+        String original=exists ? Files.readString(file) : defaultConfigYaml();
+        String text=ConfigDiff.mergeText(original,root);
+        if (!root.equals(MiniYaml.parse(text))) {
+            text=MiniYaml.dump(root);
+            if (!root.equals(MiniYaml.parse(text))) throw new IOException("配置回读不一致，未覆盖原文件");
+            LOGGER.warn("[配置] 新增动态字段，旧注释可在 .bak 中查看");
         }
-        lastModified = Files.getLastModifiedTime(file).toMillis();
+        if (exists) {
+            if (original.equals(text)) return;
+            Files.copy(file,file.resolveSibling(file.getFileName()+".bak"),StandardCopyOption.REPLACE_EXISTING);
+        }
+        replaceConfig(text);
+        lastModified=Files.getLastModifiedTime(file).toMillis();
     }
 
     /** 配置是否在磁盘上被改动过（用于自动热重载轮询）。 */
@@ -673,6 +682,28 @@ public final class YamlConfig {
                 "  enable: true                     # 允许 #mcdr 转发",
                 "",
                 "system:",
+                "  # ---- 启动自检 ----",
+                "  self_test:",
+                "    auto: false                    # 启动后自动跑一次 /kele test 并写入 selftest-latest.txt",
+                "  # ── 社区管理 ｜ 不填即关闭。管理群必须已获机器人授权。",
+                "  community:",
+                "    staff_session: ''              # 例如 'QQ:123456' 或 'Discord:频道ID'，用于接收反馈和申请",
+                "    approval: false                # 开启后普通玩家用 #申请 Steve 理由，需同时开启绑定和自动加白",
+                "    shared_dir: ''                 # 多服共用的可信绝对目录，所有实例需有读写权限",
+                "    server_id: ''                  # 本服唯一英文代号，如 survival，不同服不可重复",
+                "    discord_guild: ''              # Discord 服务器 ID，不是频道 ID",
+                "    discord_role: ''               # 绑定玩家身份组 ID；只用普通成员组，机器人需有管理身份组权限",
+                "    weekly_time: ''                # 每周一发送上周报告，例如 '09:00'，沿用日报收件群",
+                "  # ── 在线统计 ｜ 默认可用，群里发送 #在线统计 6h ──",
+                "  # ① 改 name 设置图片左上角名称；② 选主题；③ 需要日报才填写最后两项。",
+                "  # 机器人命令前缀可自定义。改完保存后执行 /kele reload，再用 /kele test 检查。",
+                "  online_report:                  # 群内发 #在线统计 6h，每分钟记录一次，保留 90 天",
+                "    enable: true",
+                "    filter_bots: true              # 沿用 bot_names_pattern",
+                "    name: Minecraft               # 图上显示的服务器名称",
+                "    theme: light                  # light 浅色 / dark 深色",
+                "    daily_time: ''                # 例如 '21:00'，空值关闭日报，服务器本地时间",
+                "    daily_groups: []              # 仅限通知目标，如 ['QQ:123456','Telegram:-100123','Discord:123456']",
                 "  # ---- 绑定提醒 / 配置检验 / 启动指令 ----",
                 "  bound_notice:                    # 群里没绑定的人发言时提示他绑定",
                 "    enable: false",

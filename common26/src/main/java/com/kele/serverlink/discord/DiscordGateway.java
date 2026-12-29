@@ -113,6 +113,11 @@ public final class DiscordGateway implements ChatGateway {
         return true;
     }
 
+    public boolean memberRole(String guild,String user,String role,boolean add) {
+        return api.memberRole(guild,user,role,add);
+    }
+    public boolean sendChart(String id, byte[] png) { return api.sendChart(id, png); }
+
     @Override
     public void sendGroupMessage(String groupId, List<Segment> segments) {
         sendText(groupId, segments);

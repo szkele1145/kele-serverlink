@@ -38,6 +38,10 @@ public final class TelegramApi {
     /** 代理设置（格式 http://host:port，留空 = 直连）。 */
     private final String proxy;
 
+    public boolean sendChart(String id, byte[] png) {
+        return com.kele.serverlink.system.ChartUpload.send(http, API_BASE + "/bot" + token + "/sendPhoto", id, null, png);
+    }
+
     public TelegramApi(String token, String proxy) {
         this.token = token;
         this.proxy = proxy == null ? "" : proxy.trim();
