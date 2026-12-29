@@ -942,8 +942,22 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
 
 
 def _plugin_asset_url(cfg, tag):
-    """插件和模组版本独立，优先匹配该 Release 中带版本的资产。"""
+    """插件和模组版本独立，优先匹配该 Release 中带版本的资产。
+
+    走**网页路径**（releases/expanded_assets）而不是 API：API 匿名额度只有
+    60 次/小时且容易触发限流（真机：403 rate limit exceeded），而网页路径
+    实测 0.5 秒返回且不限流。API 只作为兜底。
+    """
     base = f"https://github.com/{cfg['repo']}/releases/download/{tag}/"
+    try:
+        names = _release_assets_via_page(cfg, tag)
+        versions = [n for n in names if re.fullmatch(r"kele_mod_updater-v[0-9]+(?:[.][0-9]+)+[.]mcdr", n)]
+        if versions:
+            return base + max(versions, key=lambda n: tuple(map(int, re.findall(r"[0-9]+", n))))
+        if "kele_mod_updater.mcdr" in names:
+            return base + "kele_mod_updater.mcdr"
+    except Exception:
+        pass
     try:
         release = _get_json_multi(cfg, f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{tag}",
                                   {"User-Agent": "kele-mod-updater"})
@@ -951,8 +965,6 @@ def _plugin_asset_url(cfg, tag):
         versions = [n for n in names if re.fullmatch(r"kele_mod_updater-v[0-9]+(?:[.][0-9]+)+[.]mcdr", n)]
         if versions:
             return base + max(versions, key=lambda n: tuple(map(int, re.findall(r"[0-9]+", n))))
-        if "kele_mod_updater.mcdr" in names:
-            return base + "kele_mod_updater.mcdr"
     except Exception:
         pass
     return base + f"kele_mod_updater-v{VERSION}.mcdr"
@@ -1315,7 +1327,7 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
                     return 'skipped', msg
 
         # ---- 1) mod jar 是否需要更新（MD5 → 大小 → 时间）----
-        say("比对本地与远端文件…")
+        say("查询远端文件信息（比对 mod 内容）…")
         remote_ts, remote_size, remote_md5 = remote_info(
             cfg, asset.get("browser_download_url", ""))
         local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
@@ -1350,7 +1362,7 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
             mod_detail = "远端信息缺失，无法判断 mod 是否需要更新"
 
         # ---- 2) 插件自身是否需要更新（独立于 mod）----
-        say("检查 MCDR 插件版本…")
+        say("查询 MCDR 插件的远端信息…")
         plugin_need, plugin_detail = _plugin_needs_update(server, cfg, tag)
 
         # ---- 3) 完全查不到远端 → 失败，绝不报"已是最新" ----
@@ -1367,7 +1379,9 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
                 msg = f"mod 状态无法确认（{mod_detail}），插件已是最新"
             else:
                 msg = f"已是最新（{tag}）：mod 与插件内容均一致，无需重启"
-            server.logger.info(f"[Updater] {msg}")
+            # 最终结论只由命令层回复一次。这里**不再重复打印结论**，
+            # 否则控制台里同一句话会出现两遍（logger 一遍 + reply 一遍），
+            # 看着很乱（真机反馈）。
             return "latest", msg
 
         what = []
@@ -1392,12 +1406,10 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
                 return 'confirm', (f'检测到 {tag} 测试版，5 分钟内输入以下命令确认更新：\n'
                                    f'!!klsl confirm {token}')
             msg += '\n如需安装，请由管理员发送 !!klsl update 并二次确认。'
-            server.logger.info('[Updater] '+msg)
             return 'found', msg
 
         if not auto:
             msg = f"发现更新（{tag}）：{desc}；发送 !!klsl update 安装"
-            server.logger.info(f"[Updater] {msg}")
             return "found", msg
 
         # ---- 4) 真正安装 ----
@@ -1726,8 +1738,6 @@ def on_load(server: PluginServerInterface, prev_module):
     @new_thread("KeleUpdate")
     def cmd_update(src, code=None):
         # **必须异步**：网络下载可能几秒到几十秒，不能占 MCDR 同步线程。
-        src.reply("§e正在检查更新…")
-
         def progress(text):
             src.reply("§7… " + text)
 
