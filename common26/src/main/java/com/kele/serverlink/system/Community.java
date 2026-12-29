@@ -109,7 +109,7 @@ public final class Community {
                 q.setProperty("sender",clean(ctx.displayName==null?"":ctx.displayName));
                 q.setProperty("source",sid);q.setProperty("body",clean(args));q.setProperty("name",name);q.setProperty("state","待处理");
                 save(dir.resolve(id+".properties"),q);
-                notify.accept(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"回复 "+id+" 内容 或 "+prefix+"结单 "+id)+"\n待处理："+prefix+"工单 列表");
+                notify.accept(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"工单回复 "+id+" 内容 或 "+prefix+"工单结单 "+id)+"\n待处理："+prefix+"工单 列表");
                 return "已登记 "+id+"，查询："+query+id;
             }
             String[] parts=args.split("\\s+",2);String id=parts[0];
@@ -123,8 +123,8 @@ public final class Community {
                 if(q.containsKey("closing")) details+="\n结单说明："+q.getProperty("closing");
                 if(admin) {
                     details+="\n提交者："+q.getProperty("sender","")+" · "+q.getProperty("owner");
-                    if("待处理".equals(q.getProperty("state"))) details+="\n"+prefix+("申请".equals(q.getProperty("kind"))?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"回复 "+id+" 内容 或 "+prefix+"结单 "+id);
-                    if("已回复".equals(q.getProperty("state"))) details+="\n"+prefix+"结单 "+id+" [说明]";
+                    if("待处理".equals(q.getProperty("state"))) details+="\n"+prefix+("申请".equals(q.getProperty("kind"))?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"工单回复 "+id+" 内容 或 "+prefix+"工单结单 "+id);
+                    if("已回复".equals(q.getProperty("state"))) details+="\n"+prefix+"工单结单 "+id+" [说明]";
                 }
                 return details;
             }
@@ -133,7 +133,7 @@ public final class Community {
             boolean apply="申请".equals(q.getProperty("kind"));
             if(apply && !sub.equals("通过") && !sub.equals("拒绝")) return "申请请使用通过或拒绝。";
             if(!apply && !sub.equals("回复") && !sub.equals("结单")) return "工单请使用回复或结单。";
-            if(sub.equals("回复") && parts.length<2) return prefix+"回复 "+id+" 内容";
+            if(sub.equals("回复") && parts.length<2) return prefix+"工单回复 "+id+" 内容";
             if(parts.length>1 && parts[1].length()>300) return "处理说明过长，请控制在 300 字以内。";
             if(sub.equals("通过")) {
                 if(!cfg.getBoolean("system.community.approval",false) || !q.getProperty("owner").startsWith(ctx.platform+":")) return "审核已关闭或平台不一致。";
