@@ -70,8 +70,13 @@ LOADER_ALIAS = {
 def detect_minecraft_version(server: PluginServerInterface) -> str:
     """检测服务端 MC 版本。
 
-    优先用 MCDR 自己解析出来的 server_information.version（它从服务端
-    启动输出里提取，最准）；拿不到时回退到看服务端目录里的 jar 名。
+    依次尝试：
+      1. MCDR 解析出的 server_information.version（从服务端启动输出提取，最准）；
+      2. 服务端目录里的 jar 名（forge-1.20.1-47.2.0.jar / fabric-server-*.jar …）；
+      3. 已安装的 keleserverlink 包名（keleserverlink-26.4-fabric-….jar）。
+
+    第 3 条对**面板服**很关键：这类服务端往往没有独立的启动 jar，
+    只有 mods 目录，靠前两条都拿不到版本。
     """
     try:
         info = server.get_server_information()
@@ -101,6 +106,16 @@ def detect_minecraft_version(server: PluginServerInterface) -> str:
                     return m.group(1)
     except Exception:
         pass
+    # 再回退：已安装的官方包名（面板服没有服务端 jar 时的主要来源）。
+    try:
+        folder = _mods_dir(server, "mods")
+        for name in sorted(os.listdir(folder)):
+            m = re.match(r"^keleserverlink-([\d]+(?:\.[\d]+)*)-(?:fabric|neoforge|forge)-",
+                         name)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
     return ""
 
 
@@ -112,7 +127,10 @@ def detect_loader(server: PluginServerInterface) -> str:
        / {@code fabric-server-*.jar} → 对应加载器；
     2. mods 目录里有 {@code neoforge-*.jar}（NeoForge 的版本 jar 放 mods）
        / {@code forge-*.jar}；
-    3. 启动脚本或服务端目录里的 universal jar。
+    3. **已安装的 keleserverlink 包名**里的加载器标识
+       （{@code keleserverlink-26.4-fabric-*.jar} → fabric）——
+       面板服常常前两条都失效，这条最可靠；
+    4. 启动脚本或服务端目录里的 universal jar。
     """
     dirs = []
     try:
@@ -139,6 +157,15 @@ def detect_loader(server: PluginServerInterface) -> str:
                 return "forge"
             if "fabric-server" in low or low.startswith("fabric-"):
                 return "fabric"
+    # 从已安装的官方包名反推加载器（面板服的主要来源）。
+    try:
+        folder = _mods_dir(server, "mods")
+        for name in sorted(os.listdir(folder)):
+            m = re.match(r"^keleserverlink-[\d.]+-(fabric|neoforge|forge)-", name)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
     # 服务端本体是 universal jar 时，看 libs 里的加载器
     return ""
 
@@ -203,17 +230,38 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
     - {@code asset_pattern} → 按检测到的加载器重新生成
 
     结果写回 cfg（内存副本，不落盘 —— 用户改配置仍然优先）。
-    检测失败时保持原配置并给出明确提示，不静默用错版本。
++
++    检测顺序（越靠前越可靠）：
++      1. MCDR 解析出的服务端版本 / 目录里的服务端 jar 名；
++      2. mods 目录里**已安装的 keleserverlink 包名**（最可靠的自证：
++         包名里就带着 MC 版本和加载器）；
++      3. 兜底默认值（1.21.1 + neoforge），并在日志里明确提示。
++
++    第 3 步不能省：检测不到就直接放弃更新，会让「auto」配置的用户
++    永远拿不到更新（真机反馈：无法自动检测游戏版本）。
     """
     mc = str(cfg.get("minecraft_version", "auto")).strip()
     loader = str(cfg.get("loader", "auto")).strip().lower()
 
     cfg = dict(cfg)
+    local_mc, local_loader = '', ''
     if mc == 'auto' or loader == 'auto':
-        folder = _mods_dir(server, cfg['mods_dir'])
-        pairs = {m.groups() for path in installed_jars(folder, asset_pattern_for(''))
-                 if (m := re.match(r'keleserverlink-([\d.]+)-(fabric|neoforge|forge)-', os.path.basename(path)))}
-        local_mc, local_loader = next(iter(pairs)) if len(pairs) == 1 else ('', '')
+        # 从 mods 目录里已安装的官方包名反推 MC 版本与加载器。
+        # 包名形如 keleserverlink-<mc>-<loader>-<version>.jar，是最可靠的自证。
+        folder = _mods_dir(server, cfg.get('mods_dir', 'mods'))
+        found = set()
+        try:
+            for name in os.listdir(folder):
+                m = re.match(r'^keleserverlink-([\d]+(?:\.[\d]+)*)-(fabric|neoforge|forge)-', name)
+                if m:
+                    found.add(m.groups())
+        except Exception:
+            pass
+        if len(found) == 1:
+            local_mc, local_loader = next(iter(found))
+        elif len(found) > 1:
+            server.logger.info("[Updater] mods 目录里有多个版本的 keleserverlink，"
+                               "请在配置中显式指定 minecraft_version 和 loader")
 
     if mc == "auto":
         detected = detect_minecraft_version(server)
@@ -221,7 +269,11 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
             mc = detected
             server.logger.info(f"[Updater] 自动检测到服务端 MC 版本：{mc}")
         else:
-            mc = local_mc
+            mc = local_mc or "1.21.1"
+            if not local_mc:
+                server.logger.warning(
+                    "[Updater] 未能自动检测 MC 版本，回退 1.21.1"
+                    "（可在 config.json 里显式填写 minecraft_version）")
 
     if loader == "auto":
         detected = detect_loader(server)
@@ -229,7 +281,11 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
             loader = detected
             server.logger.info(f"[Updater] 自动检测到服务端加载器：{loader}")
         else:
-            loader = local_loader
+            loader = local_loader or "neoforge"
+            if not local_loader:
+                server.logger.warning(
+                    "[Updater] 未能自动检测加载器，回退 neoforge"
+                    "（可在 config.json 里显式填写 loader）")
 
     cfg["minecraft_version"] = mc
     cfg["loader"] = loader
