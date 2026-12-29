@@ -54,6 +54,11 @@ DEFAULT_CONFIG = {
         "https://ghproxy.net/",
         "https://mirror.ghproxy.com/",
     ],
+    # API 镜像（网页镜像代理不了 api.github.com，需要单独配）。
+    "api_mirrors": [
+        "https://gh-api.p3terx.com/",
+        "https://api.github.moeyy.xyz/",
+    ],
     # mod 端 #mcdr 转发：允许执行的 MCDR 命令前缀；空列表 = 不限制
     "mcdr_command_allow": [],
     # 按日期判断更新（推荐）：远端资产 Last-Modified vs 本地 jar 修改时间。
@@ -332,8 +337,27 @@ def _opener(cfg: dict):
     return urllib.request.build_opener(urllib.request.ProxyHandler())
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """不跟随重定向：把 302 当成正常响应返回。
+
+    取 tag 只需要 Location 头；跟随重定向意味着要下载整个页面，
+    机房网络下传输上百 KB 极易被 SSL 掐断。
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _opener_no_redirect(cfg: dict):
+    """构建不跟随重定向的 opener（仍保留代理设置）。"""
+    proxy = str(cfg.get("proxy") or "").strip()
+    handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy \
+        else [urllib.request.ProxyHandler()]
+    return urllib.request.build_opener(_NoRedirect(), *handlers)
+
+
 def _open(cfg: dict, url: str, method: str = "GET", headers: dict = None,
-          timeout: int = None, stream: bool = False):
+          timeout: int = None, stream: bool = False, no_redirect: bool = False):
     """带重试的 HTTP 请求。
 
     网络抖动（SSL EOF、读超时、5xx）在服务器机房很常见，单次失败就放弃
@@ -352,13 +376,18 @@ def _open(cfg: dict, url: str, method: str = "GET", headers: dict = None,
             "User-Agent": "kele-mod-updater", "Connection": "close",
             **(headers or {})})
         try:
-            resp = _opener(cfg).open(req, timeout=timeout)
+            opener = _opener_no_redirect(cfg) if no_redirect else _opener(cfg)
+            resp = opener.open(req, timeout=timeout)
             if stream:
                 return resp, None
             data = resp.read()
             resp.close()
             return resp, data
         except urllib.error.HTTPError as e:
+            # 不跟随重定向时，urllib 会把 302 抛成 HTTPError。
+            # 这种情况响应本身就是要的信息（Location 头），不算失败。
+            if no_redirect and e.code in (301, 302, 303, 307, 308):
+                return e, None
             try:
                 e.close()
             except Exception:
@@ -378,62 +407,205 @@ def _get_json(cfg: dict, url: str, headers: dict = None):
     return json.loads(data.decode("utf-8"))
 
 
+def _get_json_multi(cfg: dict, url: str, headers: dict = None):
+    """取 JSON，依次尝试官方 API 和 API 镜像。
+
+    网页镜像（gh-proxy 等）只代理 github.com，转不到 api.github.com，
+    所以 API 路径单独用 API 镜像列表。两者都失败才抛异常。
+    """
+    single = dict(cfg, retry_times=1)
+    errors = []
+    for candidate in _api_mirror_urls(cfg, url):
+        try:
+            _, data = _open(single, candidate, headers=headers)
+            return json.loads(data.decode("utf-8"))
+        except Exception as e:
+            errors.append(f"{candidate.split('/')[2]}: {e}")
+    raise RuntimeError("所有 API 源均失败：" + "；".join(errors[:3]))
+
+
+def _api_mirror_urls(cfg: dict, url: str):
+    """API 请求的候选地址：官方源在前，API 镜像在后。"""
+    yield url
+    if "api.github.com" not in url:
+        return
+    for raw in (cfg.get("api_mirrors") or []):
+        prefix = str(raw).strip()
+        if not prefix:
+            continue
+        if "{url}" in prefix:
+            yield prefix.replace("{url}", url)
+            continue
+        if not prefix.endswith("/"):
+            prefix += "/"
+        yield prefix + url
+
+
 def fetch_latest_tag_via_web(cfg: dict):
     """通过网页重定向取最新 tag。
 
-    github.com/{repo}/releases/latest 会 302 到 .../releases/tag/vX.Y.Z，
-    跟随重定向后读最终 URL 即可 —— **不消耗 GitHub API 额度、不需要 token**。
-    用户实测 API 经常 403（匿名 60 次/小时），这条路径基本不会失败。
+    github.com/{repo}/releases/latest 会 302 到 .../releases/tag/vX.Y.Z。
+
+    **只读 302 的 Location 头，不跟随重定向下载整个页面** ——
+    跟随重定向意味着要下载上百 KB 的 HTML，机房网络下极易在传输中途
+    被 SSL 掐断（真机：302 成功、跟随重定向时 UNEXPECTED_EOF）。
+    只取响应头就能拿到 tag，传输量从上百 KB 降到几 KB。
+
+    机房网络不稳时依次尝试官方源和镜像源；全都失败才返回 None，
+    由调用方退到 API 路径。
     """
     url = f"https://github.com/{cfg['repo']}/releases/latest"
-    resp, _ = _open(cfg, url)
-    final = resp.geturl()
-    resp.close()
-    m = re.search(r"/tag/([^/?#]+)", final or "")
-    if not m:
-        return None
-    return m.group(1).strip()
+    single = dict(cfg, retry_times=1)
+    errors = []
+    for candidate in _mirror_urls(cfg, url):
+        try:
+            resp, _ = _open(single, candidate, headers={"Accept": "text/html"},
+                            no_redirect=True)
+            location = resp.headers.get("Location") or ""
+            final = resp.geturl() or ""
+            resp.close()
+            # 302 的 Location 里直接带 tag；没拿到就退回最终 URL 解析。
+            m = re.search(r"/tag/([^/?#]+)", location or "")
+            if not m:
+                m = re.search(r"/tag/([^/?#]+)", final)
+            if m:
+                return m.group(1).strip()
+            errors.append(f"{candidate.split('/')[2]}: 未取到 tag")
+        except Exception as e:
+            errors.append(f"{candidate.split('/')[2]}: {e}")
+    print(f"[Updater] 网页方式取 tag 失败: {'; '.join(errors[:3])}")
+    return None
 
 
 def asset_from_tag(cfg: dict, tag: str):
     """按文件名规则从 tag 拼出资产（网页方式拿不到 assets 列表时用）。
 
     规则：keleserverlink-&lt;mc版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar，版本 = tag 去掉 v。
+
+    MC 版本和加载器必须来自**已解析**的配置（auto 要先解析成实际值），
+    否则会拼出 ``keleserverlink-auto-neoforge-*.jar`` 这种不存在的文件名。
     """
     version = tag[1:] if tag[:1] in ("v", "V") else tag
-    mc = cfg.get("minecraft_version", "1.21.1")
-    loader = cfg.get("loader", "auto")
-    if loader == "auto":
-        loader = cfg.get("_detected_loader", "neoforge")
-    name = asset_name_for(mc, loader, tag)
+    mc = str(cfg.get("minecraft_version", "") or "").strip()
+    loader = str(cfg.get("loader", "") or "").strip().lower()
+    if loader in ("", "auto"):
+        loader = str(cfg.get("_detected_loader", "") or "").strip().lower() or "neoforge"
+    if not mc or mc == "auto":
+        # 版本没解析出来就没法拼文件名，交给调用方走 API 路径。
+        raise RuntimeError("尚未解析出 MC 版本，无法按文件名定位资产")
+    name = asset_name_for(mc, loader, version)
     url = f"https://github.com/{cfg['repo']}/releases/download/{tag}/{name}"
     return {"name": name, "browser_download_url": url, "tag_name": tag}
+
+
+def _release_tags_via_feed(cfg: dict):
+    """从 releases.atom 取最近的 tag 列表（含预发布）。
+
+    **不消耗 API 额度、不需要令牌** —— 匿名 API 只有 60 次/小时且很容易
+    被同机其他程序耗尽（真机：403 rate limit exceeded）。
+    Atom feed 不限流，实测 0.7 秒返回。
+    """
+    url = f"https://github.com/{cfg['repo']}/releases.atom"
+    single = dict(cfg, retry_times=1)
+    errors = []
+    for candidate in _mirror_urls(cfg, url):
+        try:
+            _, data = _open(single, candidate)
+            text = data.decode("utf-8", "replace")
+            tags = re.findall(r"releases/tag/([^\"<>\s]+)", text)
+            if tags:
+                return tags
+            errors.append(f"{candidate.split('/')[2]}: 未解析到 tag")
+        except Exception as e:
+            errors.append(f"{candidate.split('/')[2]}: {e}")
+    print(f"[Updater] Atom feed 取 tag 失败: {'; '.join(errors[:3])}")
+    return []
+
+
+def _release_assets_via_page(cfg: dict, tag: str):
+    """从 releases/expanded_assets/{tag} 取该发行的资产名列表。
+
+    同样绕开 API 额度限制，实测 0.7 秒返回完整的资产清单。
+    """
+    url = f"https://github.com/{cfg['repo']}/releases/expanded_assets/{tag}"
+    single = dict(cfg, retry_times=1)
+    for candidate in _mirror_urls(cfg, url):
+        try:
+            _, data = _open(single, candidate)
+            text = data.decode("utf-8", "replace")
+            names = re.findall(r"/releases/download/[^\"]+/([^\"/]+)", text)
+            if names:
+                return names
+        except Exception:
+            continue
+    return []
+
+
+def _release_via_web(cfg: dict, tag: str):
+    """用网页方式构造一个 release 对象（含资产列表），完全不用 API。"""
+    names = _release_assets_via_page(cfg, tag)
+    if not names:
+        return None
+    assets = []
+    for n in names:
+        if not n.endswith(".jar") and not n.endswith(".mcdr"):
+            continue
+        assets.append({
+            "name": n,
+            "browser_download_url":
+                f"https://github.com/{cfg['repo']}/releases/download/{tag}/{n}",
+            "state": "uploaded",
+        })
+    if not assets:
+        return None
+    preview = _preview_release({"tag_name": tag}, assets[0]["name"])
+    return {
+        "id": tag,
+        "tag_name": tag,
+        "name": tag,
+        "draft": False,
+        "prerelease": preview,
+        "assets": assets,
+    }
 
 
 def fetch_release(cfg: dict) -> dict:
     """取最新的 Release（或预发布）。网络/JSON 异常向上抛，由调用方兜底。
 
-    优先网页重定向（无 API 限流）；失败再退 GitHub API（可配 token/镜像）。
+    优先网页方式（Atom feed + expanded_assets，**不消耗 API 额度**）；
+    网页方式失败再退 GitHub API（可配 token / 镜像）。
     """
     repo = cfg["repo"]
-    # 预发布只能走 API（网页 latest 只给正式版）
+    # 预发布只能走列表接口（网页 latest 只给正式版），但两者都有网页路径。
     if cfg.get("prefer_web", True) and not cfg.get("include_prerelease"):
         try:
             tag = fetch_latest_tag_via_web(cfg)
             if tag:
+                # expanded_assets 能拿到真实资产列表，优先用；拿不到再按文件名拼。
+                release = _release_via_web(cfg, tag)
+                if release:
+                    return release
                 return asset_from_tag(cfg, tag)
         except Exception as e:
-            # 网页方式失败不致命，继续走 API
             print(f"[Updater] web latest failed: {e!r}")
     if cfg.get("include_prerelease"):
+        tags = _release_tags_via_feed(cfg)
+        for tag in tags:
+            try:
+                release = _release_via_web(cfg, tag)
+            except Exception:
+                release = None
+            if release and pick_asset(release, cfg['asset_pattern']):
+                return release
+        # 网页路径没拿到，退回 API。
         url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
-        data = _get_json(cfg, url, _headers(cfg))
+        data = _get_json_multi(cfg, url, _headers(cfg))
         for release in data:
             if not release.get('draft') and pick_asset(release, cfg['asset_pattern']):
                 return release
         raise RuntimeError("最近 20 个发行版中没有匹配当前 MC 版本和加载器的包")
     url = f"https://api.github.com/repos/{repo}/releases/latest"
-    return _get_json(cfg, url, _headers(cfg))
+    return _get_json_multi(cfg, url, _headers(cfg))
 
 
 def pick_asset(release: dict, pattern: str):
@@ -709,8 +881,8 @@ def _plugin_asset_url(cfg, tag):
     """插件和模组版本独立，优先匹配该 Release 中带版本的资产。"""
     base = f"https://github.com/{cfg['repo']}/releases/download/{tag}/"
     try:
-        release = _get_json(cfg, f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{tag}",
-                            {"User-Agent": "kele-mod-updater"})
+        release = _get_json_multi(cfg, f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{tag}",
+                                  {"User-Agent": "kele-mod-updater"})
         names = [a.get("name", "") for a in release.get("assets", [])]
         versions = [n for n in names if re.fullmatch(r"kele_mod_updater-v[0-9]+(?:[.][0-9]+)+[.]mcdr", n)]
         if versions:
