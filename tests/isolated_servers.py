@@ -45,10 +45,30 @@ def test(m):
         if source.is_file() and source.suffix in ('.gradle','.properties','.kts','.toml'): shutil.copy2(source,module/source.name)
     for name in ('src','gradle','libs'):
         if (root/m/name).is_dir():shutil.copytree(root/m/name,module/name,dirs_exist_ok=True)
-    # localrepo 用目录联接，避免复制体积占满磁盘
-    if (root/'localrepo').is_dir() and not (project/'localrepo').exists():
-        try: os.symlink(root/'localrepo',project/'localrepo',target_is_directory=True)
-        except OSError: shutil.copytree(root/'localrepo',project/'localrepo')
+    # 测试专用本地仓库：从 Gradle 缓存复制少量离线依赖（不进版本库）
+    local=project/'localrepo'
+    # NeoForge 的 moddev 插件本体（只存在于仓库里）
+    if (root/'localrepo').is_dir():
+        for f in (root/'localrepo').rglob('*'):
+            if f.is_file():
+                out=local/f.relative_to(root/'localrepo')
+                out.parent.mkdir(parents=True,exist_ok=True)
+                if not out.exists(): shutil.copy2(f,out)
+    for group,art,ver in [('net.minecrell','terminalconsoleappender','1.3.0'),
+                           ('org.jline','jline-reader','3.20.0'),
+                           ('org.jline','jline-terminal','3.20.0'),
+                           ('org.jline','jline-terminal-jna','3.20.0'),
+                           ('org.jline','jline-parent','3.20.0'),
+                           ('org.jline','jline-native','3.20.0'),
+                           ('org.jline','jline-builtins','3.20.0')]:
+        src=base/'caches/modules-2/files-2.1'/group/art/ver
+        if not src.is_dir(): continue
+        dst=local/Path(*group.split('.'))/art/ver
+        dst.mkdir(parents=True,exist_ok=True)
+        for f in src.rglob('*'):
+            if f.is_file() and f.suffix in ('.jar','.pom','.module'):
+                out=dst/f.name
+                if not out.exists(): shutil.copy2(f,out)
     shared='common26' if m=='mod' else ('common' if '1.20.1' in m else 'common26')
     shutil.copytree(root/shared/'src',project/shared/'src')
     for extra in ('common','common26'):

@@ -1,4 +1,11 @@
 gradle.beforeProject { p ->
+    // 离线依赖：从本机 Gradle 缓存按坐标直接引入，不往项目仓库复制文件。
+    def cache = new File(System.getenv('GRADLE_USER_HOME') ?: 'C:/gradle-home', 'caches/modules-2/files-2.1')
+    def wanted = ['net.minecrell:terminalconsoleappender:1.3.0',
+                  'org.jline:jline-reader:3.20.0',
+                  'org.jline:jline-terminal:3.20.0',
+                  'org.jline:jline-terminal-jna:3.20.0']
+
     def local = new File(System.getenv('KELE_LOCAL_REPO'))
     if (local != null && local.isDirectory()) {
         p.repositories.maven { name = 'keleLocal'; url = local.toURI() }
