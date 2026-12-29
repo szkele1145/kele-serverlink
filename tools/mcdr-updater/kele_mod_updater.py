@@ -39,6 +39,11 @@ DEFAULT_CONFIG = {
     "keep_backup": True,
     "github_token": "",
     "timeout_seconds": 8,
+    # 网络不稳时自动重试（SSL EOF / 超时 / 5xx 常见于中间代理断连）
+    "retry_times": 3,
+    "retry_backoff": 1.6,
+    # 可选代理，形如 http://127.0.0.1:7890；留空则直连
+    "proxy": "",
     # mod 端 #mcdr 转发：允许执行的 MCDR 命令前缀；空列表 = 不限制
     "mcdr_command_allow": [],
     # 按日期判断更新（推荐）：远端资产 Last-Modified vs 本地 jar 修改时间。
@@ -244,6 +249,61 @@ def _headers(cfg: dict) -> dict:
     return h
 
 
+def _opener(cfg: dict):
+    """按配置构建 opener（可选代理）。"""
+    proxy = str(cfg.get("proxy") or "").strip()
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(urllib.request.ProxyHandler())
+
+
+def _open(cfg: dict, url: str, method: str = "GET", headers: dict = None,
+          timeout: int = None, stream: bool = False):
+    """带重试的 HTTP 请求。
+
+    网络抖动（SSL EOF、读超时、5xx）在服务器机房很常见，单次失败就放弃
+    会让「检查更新」成功率极低。这里对可重试的错误做指数退避重试；
+    4xx（401/403/404/422）属于请求本身有问题，重试没有意义，直接抛出。
+
+    返回 ``(response, data)``；``stream=True`` 时 data 为 None，由调用方
+    自己读流并负责关闭。
+    """
+    times = max(1, int(cfg.get("retry_times", 3)))
+    backoff = float(cfg.get("retry_backoff", 1.6))
+    timeout = int(timeout or cfg.get("timeout_seconds", 8))
+    last = None
+    for attempt in range(1, times + 1):
+        req = urllib.request.Request(url, method=method, headers={
+            "User-Agent": "kele-mod-updater", "Connection": "close",
+            **(headers or {})})
+        try:
+            resp = _opener(cfg).open(req, timeout=timeout)
+            if stream:
+                return resp, None
+            data = resp.read()
+            resp.close()
+            return resp, data
+        except urllib.error.HTTPError as e:
+            try:
+                e.close()
+            except Exception:
+                pass
+            if e.code in (400, 401, 403, 404, 422):
+                raise
+            last = e
+        except Exception as e:
+            last = e
+        if attempt < times:
+            time.sleep(backoff ** (attempt - 1))
+    raise last if last else RuntimeError("请求失败")
+
+
+def _get_json(cfg: dict, url: str, headers: dict = None):
+    _, data = _open(cfg, url, headers=headers)
+    return json.loads(data.decode("utf-8"))
+
+
 def fetch_latest_tag_via_web(cfg: dict):
     """通过网页重定向取最新 tag。
 
@@ -252,9 +312,9 @@ def fetch_latest_tag_via_web(cfg: dict):
     用户实测 API 经常 403（匿名 60 次/小时），这条路径基本不会失败。
     """
     url = f"https://github.com/{cfg['repo']}/releases/latest"
-    req = urllib.request.Request(url, headers={"User-Agent": "kele-mod-updater"})
-    with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
-        final = r.geturl()
+    resp, _ = _open(cfg, url)
+    final = resp.geturl()
+    resp.close()
     m = re.search(r"/tag/([^/?#]+)", final or "")
     if not m:
         return None
@@ -293,17 +353,13 @@ def fetch_release(cfg: dict) -> dict:
             print(f"[Updater] web latest failed: {e!r}")
     if cfg.get("include_prerelease"):
         url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
-        req = urllib.request.Request(url, headers=_headers(cfg))
-        with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
-            data = json.loads(r.read().decode("utf-8"))
+        data = _get_json(cfg, url, _headers(cfg))
         for release in data:
             if not release.get('draft') and pick_asset(release, cfg['asset_pattern']):
                 return release
         raise RuntimeError("最近 20 个发行版中没有匹配当前 MC 版本和加载器的包")
     url = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(url, headers=_headers(cfg))
-    with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _get_json(cfg, url, _headers(cfg))
 
 
 def pick_asset(release: dict, pattern: str):
@@ -332,10 +388,9 @@ def pick_asset(release: dict, pattern: str):
 def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
     """下载到临时文件，成功后再原子替换。"""
     tmp = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "kele-mod-updater"})
-    with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r, \
-            open(tmp, "wb") as f:
-        shutil.copyfileobj(r, f)
+    resp, _ = _open(cfg, url, stream=True)
+    with resp, open(tmp, "wb") as f:
+        shutil.copyfileobj(resp, f)
     size = os.path.getsize(tmp)
     if size < 1024:
         os.remove(tmp)
@@ -368,7 +423,7 @@ def installed_jars(mods_dir: str, pattern: str):
             if n.endswith(".jar") and rx.search(n) and "sources" not in n]
 
 
-def remote_info(url: str, timeout: int):
+def remote_info(cfg: dict, url: str):
     """远端资产的 (Last-Modified 时间戳, Content-Length, 内容 MD5)。
 
     **必须加 cache-busting 参数**：GitHub 下载 URL 走 CDN，同名资产覆盖重传
@@ -382,12 +437,12 @@ def remote_info(url: str, timeout: int):
     try:
         import time
         bust = url + ("&" if "?" in url else "?") + f"t={int(time.time()*1000)}"
-        req = urllib.request.Request(
-            bust, method="HEAD", headers={"User-Agent": "kele-mod-updater"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            lm = r.headers.get("Last-Modified")
-            size = int(r.headers.get("Content-Length") or 0)
-            md5 = r.headers.get("x-ms-blob-content-md5")
+        resp, _ = _open(cfg, bust, method="HEAD",
+                        timeout=min(int(cfg.get("timeout_seconds", 8)), 10))
+        lm = resp.headers.get("Last-Modified")
+        size = int(resp.headers.get("Content-Length") or 0)
+        md5 = resp.headers.get("x-ms-blob-content-md5")
+        resp.close()
         ts = 0.0
         if lm:
             import email.utils
@@ -423,27 +478,6 @@ def local_jar_size(mods_dir: str, pattern: str) -> int:
         return 0
 
 
-def remote_last_modified(url: str, timeout: int) -> float:
-    """远端资产的 Last-Modified（Unix 时间戳）；取不到返回 0。
-
-    GitHub Release 资产是 302 到 objects/release-assets 域名，urllib 默认
-    跟随重定向，HEAD 请求能拿到最终响应的 Last-Modified —— 这就是「这个文件
-    是什么时候上传的」，与版本号无关。
-    """
-    try:
-        req = urllib.request.Request(
-            url, method="HEAD", headers={"User-Agent": "kele-mod-updater"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            lm = r.headers.get("Last-Modified")
-        if not lm:
-            return 0.0
-        import email.utils
-        return email.utils.parsedate_to_datetime(lm).timestamp()
-    except Exception as e:
-        print(f"[Updater] 取 Last-Modified 失败: {e!r}")
-        return 0.0
-
-
 def newest_local_jar_time(mods_dir: str, pattern: str) -> float:
     """mods 目录里符合模式的 jar 的最新修改时间；没有则 0。"""
     jars = installed_jars(mods_dir, pattern)
@@ -474,7 +508,7 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
         # 插件却一直说"已是同版本"）。
         local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
         remote_md5 = remote_info(
-            asset.get("browser_download_url", ""), cfg["timeout_seconds"])[2]
+            cfg, asset.get("browser_download_url", ""))[2]
         if local_md5 and remote_md5 and local_md5 == remote_md5:
             return name  # 内容真的一样，跳过
         server.logger.info(f"[Updater] 同名但内容不同，重新安装 {name}")
@@ -525,10 +559,9 @@ def _plugin_asset_url(cfg, tag):
     """插件和模组版本独立，优先匹配该 Release 中带版本的资产。"""
     base = f"https://github.com/{cfg['repo']}/releases/download/{tag}/"
     try:
-        req = urllib.request.Request(f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{tag}",
-                                     headers={"User-Agent": "kele-mod-updater"})
-        with urllib.request.urlopen(req, timeout=min(6, int(cfg.get("timeout_seconds", 8)))) as r:
-            names = [a.get("name", "") for a in json.load(r).get("assets", [])]
+        release = _get_json(cfg, f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{tag}",
+                            {"User-Agent": "kele-mod-updater"})
+        names = [a.get("name", "") for a in release.get("assets", [])]
         versions = [n for n in names if re.fullmatch(r"kele_mod_updater-v[0-9]+(?:[.][0-9]+)+[.]mcdr", n)]
         if versions:
             return base + max(versions, key=lambda n: tuple(map(int, re.findall(r"[0-9]+", n))))
@@ -539,15 +572,38 @@ def _plugin_asset_url(cfg, tag):
     return base + f"kele_mod_updater-v{VERSION}.mcdr"
 
 
-def _plugin_local_path():
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here.endswith(".mcdr") and os.path.isfile(here):
-        return here
-    for folder in (here, os.path.dirname(here)):
-        for name in (f"kele_mod_updater-v{VERSION}.mcdr", "kele_mod_updater.mcdr"):
-            path = os.path.join(folder, name)
-            if os.path.isfile(path):
+def _plugin_local_path(server=None):
+    """定位当前正在运行的插件文件。
+
+    优先用 MCDR 的权威接口 ``get_plugin_file_path`` —— 它返回的正是被加载的
+    那个文件，热更新换名后依然准确。拿不到时再按目录扫描兜底。
+
+    旧实现只在 plugins 目录里找固定名字（kele_mod_updater-v1.1.mcdr），
+    一旦热更新把文件换了名字，下次就找不到自己，只能报「本地插件未找到」。
+    """
+    if server is not None:
+        try:
+            path = server.get_plugin_file_path("kele_mod_updater")
+            if path and os.path.isfile(path):
                 return path
+        except Exception:
+            pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    for folder in (here, os.path.dirname(here)):
+        candidates = []
+        try:
+            for name in os.listdir(folder):
+                if re.fullmatch(r"kele_mod_updater(?:-v[0-9.]+)*(?:\.[0-9]+)?[.]mcdr", name):
+                    candidates.append(os.path.join(folder, name))
+        except Exception:
+            continue
+        # 优先固定版本名，其次取最新修改时间的一个。
+        for name in (f"kele_mod_updater-v{VERSION}.mcdr", "kele_mod_updater.mcdr"):
+            for path in candidates:
+                if os.path.basename(path) == name:
+                    return path
+        if candidates:
+            return max(candidates, key=os.path.getmtime)
     return None
 
 
@@ -569,9 +625,8 @@ def _plugin_needs_update(server, cfg, tag):
     必须单独比对，否则用户永远拿不到修好的插件。
     """
     url = _plugin_asset_url(cfg, tag)
-    timeout = min(int(cfg.get("timeout_seconds", 8)), 6)
-    _, remote_size, remote_md5 = remote_info(url, timeout)
-    local = _plugin_local_path()
+    _, remote_size, remote_md5 = remote_info(cfg, url)
+    local = _plugin_local_path(server)
     if not local:
         return True, "本地插件文件未找到"
     local_md5 = _md5_of_file(local)
@@ -589,18 +644,42 @@ def _plugin_needs_update(server, cfg, tag):
 
 
 def _self_update_plugin(server, cfg, tag):
-    """下载插件资产覆盖自身；返回是否真的替换了文件（需重启 MCDR 生效）。"""
-    local = _plugin_local_path()
+    """下载插件新版本并热切换；返回是否完成切换（用户无需任何操作）。
+
+    **绝不能覆盖正在运行的 .mcdr 文件。**
+
+    旧实现用 ``os.replace(tmp, local)`` 直接替换运行中的插件包。MCDR 用
+    zipimport 从同一个文件读源码，而 zipimport 会缓存该文件的目录表；文件
+    被替换后缓存指向新文件、Python 却按旧偏移解压，读到被截断的数据流，
+    于是抛 ``zlib.error: Error -5 while decompressing data``。这条异常发生在
+    MCDR 的 watchdog 里，会连带把 watchdog 自身打崩（真机日志：TaskExecutor
+    线程无响应 + WatchDog 反复报 Error ticking watch dog）。
+
+    现在改成完全安全的热切换：
+      1. 新版下载到**同目录的新文件**（带版本号），运行中的文件零改动；
+      2. 卸载旧插件后调用 MCDR 的 ``load_plugin`` 加载新版；
+      3. 加载成功后删除旧文件。
+
+    任何一步失败都回退：重新加载旧插件继续运行，不影响开服。
+    """
+    local = _plugin_local_path(server)
     if not local:
         server.logger.warning("[Updater] 找不到本地 .mcdr，跳过插件自更新")
         return False
     url = _plugin_asset_url(cfg, tag)
-    tmp = local + ".new"
+    folder = os.path.dirname(local)
+    remote_name = url.rsplit("/", 1)[1]
+    version = re.search(r"kele_mod_updater-v([0-9]+(?:[.][0-9]+)*)[.]mcdr", remote_name)
+    final_name = f"kele_mod_updater-v{version.group(1) if version else VERSION}.mcdr"
+    # **下载用的临时名必须唯一且与运行中的文件不同**：
+    # 覆盖运行中的 .mcdr 就是把 MCDR watchdog 打崩的根因。
+    target = os.path.join(folder, f"{final_name[:-5]}.{int(_now())}.mcdr")
+    tmp = target + ".part"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "kele-mod-updater"})
-        with urllib.request.urlopen(req, timeout=max(15, int(cfg.get("timeout_seconds", 8)))) as r, \
-                open(tmp, "wb") as f:
-            shutil.copyfileobj(r, f)
+        resp, _ = _open(cfg, url, stream=True,
+                        timeout=max(20, int(cfg.get("timeout_seconds", 8))))
+        with resp, open(tmp, "wb") as f:
+            shutil.copyfileobj(resp, f)
         if os.path.getsize(tmp) < 1024:
             os.remove(tmp)
             server.logger.warning("[Updater] 插件下载内容过小，放弃自更新")
@@ -610,14 +689,8 @@ def _self_update_plugin(server, cfg, tag):
             meta = json.loads(package.read("mcdreforged.plugin.json"))
             if meta.get("id") != "kele_mod_updater" or package.testzip() is not None:
                 raise ValueError("更新包无效")
-        target = os.path.join(os.path.dirname(local), url.rsplit("/", 1)[1])
-        if target != local and os.path.exists(target):
-            raise ValueError("检测到重复插件，请先检查 plugins 目录")
-        os.replace(tmp, local)
-        if target != local:
-            os.replace(local, target)
-        server.logger.info("[Updater] 插件已更新，重启 MCDR 后生效")
-        return True
+        os.replace(tmp, target)
+        return _hot_swap_plugin(server, local, target, final_name)
     except Exception as e:
         try:
             if os.path.exists(tmp):
@@ -626,6 +699,68 @@ def _self_update_plugin(server, cfg, tag):
             pass
         server.logger.warning(f"[Updater] 插件自更新失败: {e}")
         return False
+
+
+def _hot_swap_plugin(server, local: str, new_file: str, final_name: str = None) -> bool:
+    """热切换插件：卸载旧版 → 加载新版 → 删旧文件 → 规范命名。用户无需任何操作。
+
+    MCDR 不允许同一 id 的两个插件同时存在，所以必须先卸载旧的再加载新的。
+    加载失败时把旧插件重新加载回来，保证功能不中断。
+
+    ``final_name`` 是新版应有的规范文件名。加载用的临时文件名带时间戳，
+    加载成功后重命名成规范名，避免下次启动 MCDR 把它当成另一个插件。
+    """
+    plugin_id = "kele_mod_updater"
+    old_name = os.path.basename(local)
+    new_name = final_name or os.path.basename(new_file)
+    if os.path.abspath(local) == os.path.abspath(new_file):
+        server.logger.info("[Updater] 插件文件名未变化，保持当前版本")
+        return False
+    try:
+        unloaded = server.unload_plugin(plugin_id)
+    except Exception as e:
+        server.logger.warning(f"[Updater] 卸载旧插件失败，保留当前版本: {e}")
+        return False
+    if not unloaded:
+        server.logger.warning("[Updater] 卸载旧插件未成功，保持当前版本")
+        return False
+    try:
+        loaded = server.load_plugin(new_file)
+    except Exception as e:
+        server.logger.warning(f"[Updater] 加载新插件失败，正在恢复旧插件: {e}")
+        _restore_old_plugin(server, local)
+        return False
+    if not loaded:
+        server.logger.warning("[Updater] 加载新插件未成功，正在恢复旧插件")
+        _restore_old_plugin(server, local)
+        return False
+    # 新版已加载，旧文件可以安全删除。
+    try:
+        os.remove(local)
+    except Exception as e:
+        server.logger.info(f"[Updater] 插件已热更新为 {new_name}，"
+                          f"但旧文件 {old_name} 删除失败，请手动清理: {e}")
+    # 临时名 → 规范名。
+    final_path = os.path.join(os.path.dirname(new_file), new_name)
+    if os.path.abspath(final_path) != os.path.abspath(new_file):
+        try:
+            if os.path.exists(final_path):
+                os.remove(final_path)
+            os.replace(new_file, final_path)
+        except Exception as e:
+            server.logger.info(f"[Updater] 插件已热更新，但规范命名失败，"
+                               f"请手动改名为 {new_name}: {e}")
+    server.logger.info(f"[Updater] 插件已热更新为 {new_name}，无需重启 MCDR")
+    return True
+
+
+def _restore_old_plugin(server, local: str):
+    """新插件加载失败时把旧插件加载回来。"""
+    try:
+        server.load_plugin(local)
+        server.logger.info("[Updater] 已恢复旧版插件，更新未生效")
+    except Exception as e:
+        server.logger.error(f"[Updater] 恢复旧插件失败，请检查 plugins 目录: {e}")
 
 
 import secrets as _secrets
@@ -729,7 +864,7 @@ def _run_update(server, cfg, auto, actor, expected):
 
         # ---- 1) mod jar 是否需要更新（MD5 → 大小 → 时间）----
         remote_ts, remote_size, remote_md5 = remote_info(
-            asset.get("browser_download_url", ""), cfg["timeout_seconds"])
+            cfg, asset.get("browser_download_url", ""))
         local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
         local_ts = newest_local_jar_time(mods_dir, cfg["asset_pattern"])
         local_size = local_jar_size(mods_dir, cfg["asset_pattern"])
@@ -861,7 +996,7 @@ def _calc_bridge_path(server):
     BRIDGE = os.path.join(_mcdr_root, wd, "config", "keleserverlink",
                           "mcdr_bridge.json")
 POLL = 0.3
-VERSION = "1.1"
+VERSION = "1.2"
 
 _hit_files = {}  # token -> list of reply lines (suppressed from console)
 
