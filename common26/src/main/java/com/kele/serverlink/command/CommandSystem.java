@@ -1242,21 +1242,23 @@ public final class CommandSystem {
                     + "），自动安装失败。请手动把插件放进 MCDR 的 plugins/。";
         }
         java.nio.file.Path plugins = parent.resolve("plugins");
-        java.nio.file.Path target = plugins.resolve("kele_mod_updater-v1.1.mcdr");
+        // 目标文件名跟随内置插件自身的版本，避免写死版本号后装错名。
+        java.nio.file.Path target = plugins.resolve("kele_mod_updater-v" + bridgePluginVersion() + ".mcdr");
         if (java.nio.file.Files.isDirectory(plugins)) {
             try (var installed = java.nio.file.Files.list(plugins)) {
-                var matches = installed.filter(f -> f.getFileName().toString().matches("kele_mod_updater(?:-v[0-9.]+)?\\.mcdr")).toList();
+                var matches = installed.filter(f -> f.getFileName().toString()
+                        .matches("kele_mod_updater(?:-v[0-9.]+)?\\.?[0-9]*\\.mcdr")).toList();
                 if (matches.size()>1) return "[MCDR] 检测到重复插件，请先在 plugins 中只保留一个版本。";
                 if (!matches.isEmpty()) {
-                    if (!matches.get(0).equals(target) && !matches.get(0).endsWith("kele_mod_updater.mcdr"))
-                        return "[MCDR] 已有其他版本，请使用 !!klsl update 或手动替换。";
-                    target = matches.get(0);
+                    // 已有插件时**不覆盖**：正在被 MCDR 读取的 .mcdr 被替换会让
+                    // Python zipimport 读到错位数据（zlib Error -5），连带拖垮
+                    // MCDR 的 watchdog。改为提示用 !!klsl update 热更新。
+                    return "[MCDR] 已安装 " + matches.get(0).getFileName()
+                            + "，不再覆盖正在运行的插件文件。\n"
+                            + "请发送 !!klsl update 让插件自行热更新，或手动删除旧文件后重新执行本命令。";
                 }
             } catch (java.io.IOException e) { return "[MCDR] 请检查 plugins 目录权限。"; }
         }
-        // **总是覆盖安装**：不要求用户手动删旧文件。覆盖后提示重启 MCDR。
-        // （Windows/Linux 上覆盖正在被 MCDR 读取的 .mcdr 一般没问题；
-        //  即使失败也有下面的异常兜底提示。）
         String res = "/keleserverlink/internal/kele_mod_updater.mcdr";
         try (java.io.InputStream in = com.kele.serverlink.command.CommandSystem.class
                 .getResourceAsStream(res)) {
@@ -1272,6 +1274,35 @@ public final class CommandSystem {
             LOGGER.warn("[MCDR] 自动安装插件失败：{}", e.toString());
             return "[MCDR] 自动安装失败（" + e.toString()
                     + "）。\n请手动下载 kele_mod_updater.mcdr 放进 MCDR 的 plugins/ 目录。";
+        }
+    }
+
+    /**
+     * 读取内置插件包的版本号（取自包内 mcdreforged.plugin.json）。
+     *
+     * <p>用于让安装的目标文件名跟随插件自身版本，避免写死版本号后装错名。
+     */
+    private String bridgePluginVersion() {
+        try (java.io.InputStream in = com.kele.serverlink.command.CommandSystem.class
+                .getResourceAsStream("/keleserverlink/internal/kele_mod_updater.mcdr")) {
+            if (in == null) return "1.1";
+            java.nio.file.Path tmp = java.nio.file.Files.createTempFile("kele-plugin", ".mcdr");
+            try {
+                java.nio.file.Files.copy(in, tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(tmp.toFile())) {
+                    java.util.zip.ZipEntry entry = zip.getEntry("mcdreforged.plugin.json");
+                    if (entry == null) return "1.1";
+                    String json = new String(zip.getInputStream(entry).readAllBytes(),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("\"version\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+                    return m.find() ? m.group(1) : "1.1";
+                }
+            } finally {
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+        } catch (Exception e) {
+            return "1.1";
         }
     }
 
