@@ -47,6 +47,9 @@ DEFAULT_CONFIG = {
     # 下载大文件的超时（秒）。与 timeout_seconds 分开：jar 有 2MB 左右，
     # 用 8 秒的短超时下载必然频繁 timed out。
     "download_timeout_seconds": 120,
+    # 开服检查的总时限（秒）。MCDR 的 on_server_start_pre 在同步线程上跑，
+    # 超过 10 秒会被 watchdog 判定为无响应。超时即跳过更新、用现有版本开服。
+    "startup_budget_seconds": 8,
     # 下载镜像：按顺序尝试，先失败自动换下一个。留空则只用官方源。
     # 国内机房直连 GitHub 经常超时，镜像能显著提高成功率。
     "download_mirrors": [
@@ -663,6 +666,8 @@ def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
     逐个尝试候选源（官方 → 镜像），每个源都有独立的下载超时。
     **单个源不再内部重试**：机房网络不稳时，快速换源比死磕一个源更快，
     三个镜像轮一圈通常几秒内就能拿到文件。
+
+    开服场景下还受**总时限**约束：剩余时间不够就直接放弃，不拖累开服。
     """
     tmp = dest + ".part"
     timeout = max(30, int(cfg.get("download_timeout_seconds", 120)))
@@ -670,6 +675,8 @@ def download(server: PluginServerInterface, cfg: dict, url: str, dest: str):
     single = dict(cfg, retry_times=1)
     errors = []
     for candidate in _mirror_urls(cfg, url):
+        if _abort_requested():
+            raise TimeoutError("开服检查已超时，放弃下载")
         try:
             resp, _ = _open(single, candidate, stream=True, timeout=timeout)
             with resp, open(tmp, "wb") as f:
@@ -839,6 +846,9 @@ def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str
 
     # 先下载到 mods 目录下的临时名，成功后再替换
     download(server, cfg, asset["browser_download_url"], target + ".download")
+    # **替换前再确认一次没有被放弃**：开服检查超时后，后台线程可能还在
+    # 下载，若此时替换 jar，会让「本次更新已放弃」变成「其实改了文件」。
+    _require_not_aborted("安装 mod")
     os.replace(target + ".download", target)
 
     # 备份/清理旧版。兜底扫整个 mods 目录里所有 keleserverlink jar：
@@ -1109,6 +1119,26 @@ from time import monotonic as _now
 _update_lock = _threading.Lock()
 _pending = {}
 
+# 开服检查的总时限（秒）。超过就放弃本次更新、用现有版本开服。
+# MCDR 的 on_server_start_pre 跑在 TaskExecutor 同步线程上，卡住超过 10 秒
+# 就会触发 MCDR 自带的 watchdog（真机日志：TaskExecutor 线程已经 10 秒
+# 没有响应了）。宁可跳过更新，也不能拖住开服。
+#
+# 实现方式：检查跑在独立线程里，主线程只等 budget 秒。到点就放弃并
+# 置上 _startup_aborted，后台线程随后不得再改动任何文件。
+STARTUP_BUDGET_SECONDS = 8.0
+_startup_aborted = _threading.Event()
+
+
+def _abort_requested():
+    """开服检查是否已被放弃（超时）。放弃后不允许再改文件。"""
+    return _startup_aborted.is_set()
+
+
+def _require_not_aborted(stage: str):
+    if _abort_requested():
+        raise TimeoutError(f"{stage}：开服检查已超时，放弃本次更改")
+
 
 def _preview_release(release, name):
     marker = r'(?i)(?:^|[-_.+\d])(?:alpha|beta|rc|preview|pre|snapshot|dev|test)(?=\d|[-_.+]|$)'
@@ -1302,6 +1332,11 @@ def _run_update(server, cfg, auto, actor, expected):
                + ("（API 限流，可填 github_token）" if e.code in (403, 429) else ""))
         server.logger.warning(f"[Updater] {msg}")
         return "failed", msg
+    except TimeoutError as e:
+        # 开服时限：安静跳过，不要刷一屏警告，更不要拖住开服。
+        msg = f"检查超时，已跳过本次更新（不影响开服）: {e}"
+        server.logger.warning(f"[Updater] {msg}")
+        return "skipped", msg
     except Exception as e:
         msg = f"检查更新失败（不影响开服）: {e}"
         server.logger.warning(f"[Updater] {msg}")
@@ -1643,8 +1678,43 @@ def on_load(server: PluginServerInterface, prev_module):
 
 
 def on_server_start_pre(server: PluginServerInterface):
-    """服务端启动**前**检查并替换 —— 此刻 mods/ 还没被加载，替换安全。"""
+    """服务端启动**前**检查并替换 —— 此刻 mods/ 还没被加载，替换安全。
+
+    **必须限时**：这个钩子跑在 MCDR 的 TaskExecutor 同步线程上，
+    卡住超过 10 秒会触发 MCDR 自带的 watchdog（真机日志：TaskExecutor
+    线程已经 10 秒没有响应了）。机房网络差时 GitHub 连接很慢，
+    不能让开服被拖住。
+
+    实现：在**独立线程**里跑检查，主线程只等有限时间；到点就放弃，
+    用现有 jar 开服。线程里没有超时控制的环节（如文件 IO 卡住）
+    也无法拖住开服，因为主线程不会等它。
+
+    注意：不在后台补装 mod —— 服务器一旦启动，mod 已被类加载器加载，
+    此时替换 jar 会导致下次启动崩溃或重复加载。
+    """
     cfg = load_config(server)
     if not cfg.get("auto_update_on_start"):
         return
-    check_and_update(server, cfg, auto=True)
+    budget = float(cfg.get("startup_budget_seconds", STARTUP_BUDGET_SECONDS))
+    result = {}
+
+    def worker():
+        try:
+            result["value"] = check_and_update(server, cfg, auto=True)
+        except Exception as e:
+            result["value"] = ("failed", f"开服检查异常（不影响开服）: {e}")
+
+    _startup_aborted.clear()
+    thread = _threading.Thread(target=worker, name="KeleStartupCheck", daemon=True)
+    thread.start()
+    thread.join(budget)
+    if thread.is_alive():
+        # 放弃本次更新，并通知后台线程**不要再改任何文件**。
+        _startup_aborted.set()
+        server.logger.warning(
+            f"[Updater] 开服检查超过 {budget:.0f} 秒，已放弃并用现有版本开服"
+            "（可稍后发送 !!klsl update 手动检查）")
+        return
+    status, detail = result.get("value", ("failed", "开服检查未完成"))
+    if status in ("failed", "skipped"):
+        server.logger.warning(f"[Updater] {detail}")

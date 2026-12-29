@@ -410,7 +410,12 @@ public final class CommandSystem {
         cmd = switch (cmd) {
             case "菜单", "怎么玩", "新手", "?", "？" -> "帮助";
             case "谁在线", "在线人数", "有谁在线" -> "在线";
-            case "服务器状态", "卡不卡" -> "状态";
+            // 注意：**不要**把「服务器状态 / 卡不卡」映射到「状态」。
+            // 「状态」是**模组状态**（连接方式、机器人、TPS、出站统计），
+            // 和别的插件的「服务器状态」不是一回事。beta1 把两者混在一起，
+            // 导致群里的 #status 同时触发模组状态和服务器状态两条回复
+            // （真机反馈：新加的相近命令名把模组状态和服务器状态串一起了）。
+            case "卡不卡" -> "TPS";
             case "我的绑定" -> "我是谁";
             case "在线走势", "在线曲线", "人数曲线" -> "在线统计";
             case "今日在线" -> "在线统计 今天";
@@ -564,9 +569,29 @@ public final class CommandSystem {
         }
 
         switch (sub) {
-            case "全服状态": case "申请": case "通过": case "拒绝": case "反馈": case "举报": case "工单": case "回复": case "结单":
+            case "全服状态": case "申请": case "反馈": case "举报": case "工单":
                 reply.accept(community==null?"社区服务初始化中":community.command(ctx,sub,args,(account,name)->approvePlayer(ctx,account,name)));
                 return true;
+            // 工单管理动作（通过/拒绝/回复/结单）：只在**指定管理群**且
+            // **管理员**可用。命令名很通用，开放给所有群会抢占其他插件或
+            // 系统的同名命令（真机反馈：新加的工单命令和别的插件串了）。
+            case "通过": case "拒绝": case "工单回复": case "工单结单": {
+                if(community==null){reply.accept("社区服务初始化中");return true;}
+                String staffGroup=config.getString("system.community.staff_session","");
+                boolean staffHere=ctx.isGroup && staffGroup.equals(ctx.platform+":"+ctx.groupId);
+                if(!staffHere||!ctx.isAdmin){
+                    reply.accept("工单管理命令只能在指定管理群由管理员使用。");
+                    return true;
+                }
+                String action=switch(sub){
+                    case "通过" -> "通过";
+                    case "拒绝" -> "拒绝";
+                    case "工单回复" -> "回复";
+                    default -> "结单";
+                };
+                reply.accept(community.command(ctx,action,args,(account,name)->approvePlayer(ctx,account,name)));
+                return true;
+            }
             case "同步身份组":
                 if(!"Discord".equals(ctx.platform) || syncRole==null || config.getString("system.community.discord_role","").isBlank()) reply.accept("请先配置 Discord 身份组。");
                 else {syncRole.accept(ctx.userId);reply.accept("已提交同步请求，请检查 Discord 身份组。");}
