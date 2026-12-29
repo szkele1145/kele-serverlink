@@ -1776,21 +1776,19 @@ def on_load(server: PluginServerInterface, prev_module):
 def on_server_start_pre(server: PluginServerInterface):
     """服务端启动**前**检查并替换 —— 此刻 mods/ 还没被加载，替换安全。
 
-    **必须限时 + 有进度输出**：
-    - 这个钩子跑在 MCDR 的 TaskExecutor 同步线程上，卡住超过 10 秒
-      会触发 MCDR 自带的 watchdog（真机日志：TaskExecutor 线程已经 10 秒
-      没有响应了）。机房网络差时 GitHub 连接很慢，不能让开服被拖住。
-    - 用户看不到进度就会以为卡死（真机反馈：没有实时进度显示）。
+    **按 MCDR 官方插件 Resources-Updater 的做法**：执行期间临时把
+    ``watchdog_threshold`` 置 0，结束后恢复。
 
-    实现：检查跑在**独立线程**里，主线程只等有限时间；到点就放弃并置上
-    中止标志，后台线程随后不得再改动任何文件。
+    原因：``server_start_pre`` 是 MCDR 2.14 引入的**阻塞型事件** —— 官方
+    文档明确写着「MCDR 将等待所有派发的事件触发的回调函数运行完成，再继续
+    运行下去」，也就是说这里本来就允许做耗时准备。watchdog 报
+    「TaskExecutor 线程已经 10 秒没有响应了」只是误报。
 
-    为什么必须用线程而不是只用 socket 超时：``urlopen`` 的 timeout 只约束
-    **读取**，**连接建立**阶段不受约束 —— 机房链路把 TCP 握手卡住时，
-    一次 urlopen 能挂 30 秒以上（实测）。线程方案能给出硬上限。
+    与此同时仍保留**总时限**（默认 8 秒）：watchdog 误报解决了，但不该让
+    机房网络问题把开服无限期拖住 —— 超时就跳过更新，用现有版本开服。
 
-    注意：不在后台补装 mod —— 服务器一旦启动，mod 已被类加载器加载，
-    此时替换 jar 会导致下次启动崩溃或重复加载。
+    还有**实时进度**：每一步都打日志（识别版本 → 查询 → 比对 → 下载进度
+    → 安装），用户不会以为卡死（真机反馈）。
     """
     global _startup_deadline
     cfg = load_config(server)
@@ -1799,25 +1797,39 @@ def on_server_start_pre(server: PluginServerInterface):
     budget = float(cfg.get("startup_budget_seconds", STARTUP_BUDGET_SECONDS))
     _startup_deadline = _now() + budget
     _startup_aborted.clear()
-    server.logger.info(f"[Updater] 开服前检查更新（最多 {budget:.0f} 秒，网络慢会自动跳过）")
 
     def progress(text):
         server.logger.info(f"[Updater] {text}")
 
-    def worker():
-        try:
-            check_and_update(server, cfg, auto=True, progress=progress)
-        except Exception as e:
-            server.logger.warning(f"[Updater] 开服检查异常（不影响开服）: {e}")
+    server.logger.info(f"[Updater] 开服前检查更新（最多 {budget:.0f} 秒，网络慢会自动跳过）")
 
-    thread = _threading.Thread(target=worker, name="KeleStartupCheck", daemon=True)
-    thread.start()
-    thread.join(budget)
-    if thread.is_alive():
-        # 放弃本次更新，并通知后台线程**不要再改任何文件**。
-        _startup_aborted.set()
-        server.logger.warning(
-            f"[Updater] 开服检查超过 {budget:.0f} 秒，已放弃并用现有版本开服"
-            "（可稍后发送 !!klsl update 手动检查）")
-    else:
-        server.logger.info("[Updater] 开服前检查完成")
+    # **按 MCDR 官方插件的做法临时关掉 watchdog**（Resources-Updater 同款）：
+    # server_start_pre 是**阻塞型事件**，设计上就允许插件在这里做耗时准备，
+    # MCDR 会等回调跑完才继续。watchdog 看到「TaskExecutor 10 秒无响应」
+    # 只是误报 —— 官方插件的处理是执行期间把 watchdog_threshold 置 0。
+    #
+    # 只做这一次更新尝试，异常也必须恢复阈值，否则 MCDR 会永久失去看门狗。
+    config = None
+    saved_threshold = None
+    try:
+        config = server._mcdr_server.config
+        saved_threshold = config.watchdog_threshold
+        config.watchdog_threshold = 0
+    except Exception as e:
+        server.logger.info(f"[Updater] 无法调整 watchdog 阈值（继续执行）: {e}")
+
+    try:
+        status, detail = check_and_update(server, cfg, auto=True, progress=progress)
+        if status in ("failed", "skipped"):
+            server.logger.warning(f"[Updater] {detail}")
+        else:
+            server.logger.info(f"[Updater] 开服前检查完成：{detail}")
+    except Exception as e:
+        server.logger.warning(f"[Updater] 开服检查异常，已跳过更新（不影响开服）: {e}")
+    finally:
+        if config is not None and saved_threshold is not None:
+            try:
+                config.watchdog_threshold = saved_threshold
+            except Exception:
+                pass
+        _startup_deadline = 0.0
