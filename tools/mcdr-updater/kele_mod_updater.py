@@ -6,7 +6,7 @@
    jar 是加载状态，替换会导致类加载混乱/下次启动崩溃。
 2. 网络失败绝不阻塞开服：任何异常都只记日志，继续用现有 jar。
 3. 保留旧版备份（mods/.backup/），出问题能一键回退。
-4. 只认 NeoForge 1.21.1 的资产（文件名模式匹配），Fabric 版不会被误拉。
+4. 同时匹配 MC 版本和加载器，不自动回退到旧版本。
 """
 
 import json
@@ -138,16 +138,26 @@ def detect_loader(server: PluginServerInterface) -> str:
     return ""
 
 
-def asset_pattern_for(loader: str) -> str:
+def asset_pattern_for(loader: str, mc_version: str = '') -> str:
     """按加载器生成资产匹配模式。
 
     资产命名：keleserverlink-&lt;mc版本&gt;-&lt;加载器&gt;-&lt;版本&gt;.jar
     例：keleserverlink-26.4-fabric-1.0.4.jar / keleserverlink-1.21.1-neoforge-1.0.4.jar
     """
     tok = LOADER_ALIAS.get(loader.lower(), loader.lower())
-    if not tok:
-        return r"keleserverlink-.*\.jar"
-    return rf"keleserverlink-.*-{re.escape(tok)}-.*\.jar"
+    mc = re.escape(mc_version) if mc_version else r'\d+(?:\.\d+)+'
+    platform = re.escape(tok) if tok else r'(?:fabric|neoforge|forge)'
+    return rf'^keleserverlink-{mc}-{platform}-.+\.jar$'
+
+
+def _version_key(name):
+    """比较官方包版本；同版本重发仍交给内容比对。"""
+    match = re.fullmatch(r'keleserverlink-[\d.]+-(?:fabric|neoforge|forge)-v?(\d+)\.(\d+)\.(\d+)(?:[-.]?(alpha|beta|rc)(\d*))?\.jar', name, re.I)
+    if not match:
+        return None
+    major, minor, patch, phase, serial = match.groups()
+    rank = {'alpha': 0, 'beta': 1, 'rc': 2, '': 3}
+    return int(major), int(minor), int(patch), rank[(phase or '').lower()], int(serial or 0)
 
 
 def asset_name_for(mc_version: str, loader: str, tag: str) -> str:
@@ -193,16 +203,20 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
     mc = str(cfg.get("minecraft_version", "auto")).strip()
     loader = str(cfg.get("loader", "auto")).strip().lower()
 
+    cfg = dict(cfg)
+    if mc == 'auto' or loader == 'auto':
+        folder = _mods_dir(server, cfg['mods_dir'])
+        pairs = {m.groups() for path in installed_jars(folder, asset_pattern_for(''))
+                 if (m := re.match(r'keleserverlink-([\d.]+)-(fabric|neoforge|forge)-', os.path.basename(path)))}
+        local_mc, local_loader = next(iter(pairs)) if len(pairs) == 1 else ('', '')
+
     if mc == "auto":
         detected = detect_minecraft_version(server)
         if detected:
             mc = detected
             server.logger.info(f"[Updater] 自动检测到服务端 MC 版本：{mc}")
         else:
-            mc = "1.21.1"
-            server.logger.warning(
-                "[Updater] 未能自动检测 MC 版本，回退 1.21.1"
-                "（可在 config.json 里显式填写 minecraft_version）")
+            mc = local_mc
 
     if loader == "auto":
         detected = detect_loader(server)
@@ -210,15 +224,12 @@ def resolve_runtime_config(server: PluginServerInterface, cfg: dict) -> dict:
             loader = detected
             server.logger.info(f"[Updater] 自动检测到服务端加载器：{loader}")
         else:
-            loader = "neoforge"
-            server.logger.warning(
-                "[Updater] 未能自动检测加载器，回退 neoforge"
-                "（可在 config.json 里显式填写 loader）")
+            loader = local_loader
 
     cfg["minecraft_version"] = mc
     cfg["loader"] = loader
     cfg["_detected_loader"] = loader
-    cfg["asset_pattern"] = asset_pattern_for(loader)
+    cfg["asset_pattern"] = asset_pattern_for(loader, mc)
     return cfg
 
 
@@ -281,13 +292,14 @@ def fetch_release(cfg: dict) -> dict:
             # 网页方式失败不致命，继续走 API
             print(f"[Updater] web latest failed: {e!r}")
     if cfg.get("include_prerelease"):
-        url = f"https://api.github.com/repos/{repo}/releases?per_page=1"
+        url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
         req = urllib.request.Request(url, headers=_headers(cfg))
         with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
             data = json.loads(r.read().decode("utf-8"))
-        if not data:
-            raise RuntimeError("仓库还没有任何 Release")
-        return data[0]
+        for release in data:
+            if not release.get('draft') and pick_asset(release, cfg['asset_pattern']):
+                return release
+        raise RuntimeError("最近 20 个发行版中没有匹配当前 MC 版本和加载器的包")
     url = f"https://api.github.com/repos/{repo}/releases/latest"
     req = urllib.request.Request(url, headers=_headers(cfg))
     with urllib.request.urlopen(req, timeout=cfg["timeout_seconds"]) as r:
@@ -616,7 +628,57 @@ def _self_update_plugin(server, cfg, tag):
         return False
 
 
-def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tuple:
+import secrets as _secrets
+import threading as _threading
+from time import monotonic as _now
+
+_update_lock = _threading.Lock()
+_pending = {}
+
+
+def _preview_release(release, name):
+    marker = r'(?i)(?:^|[-_.+\d])(?:alpha|beta|rc|preview|pre|snapshot|dev|test)(?=\d|[-_.+]|$)'
+    return bool(release.get('prerelease') or re.search(marker, str(release.get('tag_name', ''))) or re.search(marker, name))
+
+
+def _release_key(cfg, release, asset, mods_dir):
+    # 同标签重新上传、切换加载器、变更目标目录都必须重新确认。
+    assets = tuple(sorted(tuple(str(a.get(k, '')) for k in
+        ('id', 'name', 'size', 'updated_at', 'digest', 'browser_download_url'))
+        for a in release.get('assets', [])))
+    return (cfg['repo'], os.path.abspath(mods_dir), release.get('id'), release.get('tag_name'),
+            asset['name'], asset.get('browser_download_url'), assets)
+
+
+def _waiting(actor):
+    request = _pending.get(actor)
+    if request and request[0] <= _now():
+        _pending.pop(actor, None)
+        return None
+    return request
+
+
+def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool, *, actor=None, code=None) -> tuple:
+    if not _update_lock.acquire(blocking=False):
+        return 'busy', '已有更新任务正在执行，请稍后再试。'
+    try:
+        expected = None
+        if code is not None:
+            request = _waiting(actor)
+            if not actor or not request or request[1] != code:
+                return 'invalid', '确认编号不匹配、已使用或已过期。请重新发送 !!klsl update。'
+            expected = _pending.pop(actor)[2]
+        elif actor and auto:
+            _pending.pop(actor, None)
+        # 手动更新会查找测试版；不写回配置，也不改变开服自动更新渠道。
+        if actor:
+            cfg = dict(cfg, include_prerelease=True)
+        return _run_update(server, cfg, auto, actor, expected)
+    finally:
+        _update_lock.release()
+
+
+def _run_update(server, cfg, auto, actor, expected):
     """检查并（可选）安装更新，返回 ``(status, detail)``。
 
     status 取值（命令层据此回复，**绝不再无条件说"重启生效"**）：
@@ -631,7 +693,11 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tu
     try:
         cfg = resolve_runtime_config(server, cfg)
     except Exception as e:
-        server.logger.warning(f"[Updater] 自动检测服务端信息失败（沿用配置）: {e!r}")
+        return 'failed', f'无法确定服务端信息，已跳过更新：{e}'
+    if not cfg.get('minecraft_version') or not cfg.get('loader'):
+        msg = '无法识别服务端，请在配置中指定 minecraft_version 和 loader，未安装。'
+        server.logger.warning('[Updater] '+msg)
+        return 'failed', msg
     mods_dir = _mods_dir(server, cfg["mods_dir"])
     try:
         release = fetch_release(cfg)
@@ -643,6 +709,23 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tu
             return "failed", msg
 
         name = asset["name"]
+        if release.get('draft'):
+            return 'failed', '目标为草稿，未安装。'
+        preview = _preview_release(release, name)
+        key = _release_key(cfg, release, asset, mods_dir)
+        if expected is not None and (not preview or key != expected[0]):
+            return 'changed', '发行版本或文件已变化，未安装。请重新发送 !!klsl update 核对目标。'
+        if preview and not cfg.get('include_prerelease'):
+            return 'found', f'检测到测试版 {tag}，当前只接收正式版，已跳过。'
+
+        target_version = _version_key(name)
+        if target_version:
+            for path in installed_jars(mods_dir, cfg['asset_pattern']):
+                current_version = _version_key(os.path.basename(path))
+                if current_version and current_version > target_version:
+                    msg = f'本地版本高于 {tag}，已跳过模组和插件更新，避免降级。'
+                    server.logger.info('[Updater] '+msg)
+                    return 'skipped', msg
 
         # ---- 1) mod jar 是否需要更新（MD5 → 大小 → 时间）----
         remote_ts, remote_size, remote_md5 = remote_info(
@@ -704,6 +787,24 @@ def check_and_update(server: PluginServerInterface, cfg: dict, auto: bool) -> tu
         if plugin_need:
             what.append("插件")
         desc = "、".join(what)
+
+        plan = (key, desc, local_md5, local_size, remote_md5, remote_size)
+        if expected is not None and expected != plan:
+            return 'changed', '本地文件或更新内容已变化，未安装。请重新发送 !!klsl update。'
+        if preview and expected is None:
+            current = '、'.join(os.path.basename(j) for j in installed_jars(mods_dir, cfg['asset_pattern'])) or '未检测到匹配的模组'
+            msg = (f'测试版 {tag} · 尚未安装\n当前：{current}\n计划更新：{desc}。测试版可能不稳定，建议先备份。'
+                   '\n安装后需重启；忽略本提示将保留当前版本。')
+            if actor and auto:
+                for user in list(_pending):
+                    _waiting(user)
+                token = _secrets.token_hex(4)
+                _pending[actor] = (_now()+300, token, plan)
+                return 'confirm', (f'检测到 {tag} 测试版，5 分钟内输入以下命令确认更新：\n'
+                                   f'!!klsl confirm {token}')
+            msg += '\n如需安装，请由管理员发送 !!klsl update 并二次确认。'
+            server.logger.info('[Updater] '+msg)
+            return 'found', msg
 
         if not auto:
             msg = f"发现更新（{tag}）：{desc}；发送 !!klsl update 安装"
@@ -975,17 +1076,35 @@ def on_load(server: PluginServerInterface, prev_module):
         src.reply(
             "§6kele's Mod Updater§r\n"
             "§7!!klsl check§r  检查最新版本\n"
-            "§7!!klsl update§r 立即下载并安装（需重启服务器生效）\n"
+            "§7!!klsl update§r 检查最新版本，测试版需确认后才安装\n"
+            "§7!!klsl confirm <编号>§r 确认本次测试版更新（5 分钟内）\n"
+            "§7!!klsl cancel§r 取消我的待确认更新\n"
             "§7!!klsl status§r 当前安装与配置状态"
         )
 
+    def actor_id(src):
+        return 'player:'+src.player if src.is_player else 'console'
+
     def do_status(src):
-        cfg2 = load_config(server)
+        cfg2 = resolve_runtime_config(server, load_config(server))
         mods_dir = _mods_dir(server, cfg2["mods_dir"])
         jars = installed_jars(mods_dir, cfg2["asset_pattern"])
         lines = [f"§7仓库：§f{cfg2['repo']}",
                  f"§7mods 目录：§f{mods_dir}",
                  f"§7自动更新：§f{'开' if cfg2['auto_update_on_start'] else '关'}"]
+        lines.append('§7自动检查：§f'+('含测试版（仅提醒）' if cfg2.get('include_prerelease') else '仅正式版'))
+        lines.append('§7手动更新：§f含测试版（需确认）')
+        if _update_lock.acquire(blocking=False):
+            try:
+                req = _waiting(actor_id(src))
+                if req:
+                    lines.append(f'§e待确认：{req[2][0][3]} · 剩余 {max(0,int(req[0]-_now()))} 秒\n!!klsl confirm {req[1]} 或 !!klsl cancel')
+                else:
+                    lines.append('§7没有待确认更新')
+            finally:
+                _update_lock.release()
+        else:
+            lines.append('§e更新任务执行中')
         if jars:
             for j in jars:
                 lines.append(f"§7已安装：§f{os.path.basename(j)}")
@@ -997,34 +1116,55 @@ def on_load(server: PluginServerInterface, prev_module):
     def cmd_check(src):
         # **必须异步**：check_and_update 里有网络请求（urlopen），
         # 跑在 MCDR 同步命令线程会卡住 TaskExecutor（WatchDog 报警）。
-        status, detail = check_and_update(server, load_config(server), auto=False)
+        status, detail = check_and_update(server, load_config(server), auto=False, actor=actor_id(src))
         # 按真实状态回复 —— 不再无条件"检查完成/已是最新"。
         prefix = {"found": "§e发现更新", "updated": "§e发现更新",
-                  "latest": "§a已是最新", "failed": "§c检查失败"}.get(status, "§c检查失败")
+                  "latest": "§a已是最新", "skipped": "§e已跳过", "busy": "§e请稍候", "failed": "§c检查失败"}.get(status, "§c检查失败")
         src.reply(f"{prefix}：{detail}")
 
 
     @new_thread("KeleUpdate")
-    def cmd_update(src):
+    def cmd_update(src, code=None):
         # **必须异步**：网络下载可能几秒到几十秒，不能占 MCDR 同步线程。
         src.reply("§e正在检查更新…")
-        status, detail = check_and_update(server, load_config(server), auto=True)
+        status, detail = check_and_update(server, load_config(server), auto=True, actor=actor_id(src), code=code)
         # **按真实状态回复**：失败 / 已是最新都说清楚"无需重启"，
         # 只有真的替换了文件才提示重启（用户反馈：原来失败也报"重启生效"）。
         if status == "updated":
             src.reply(f"§a已更新：{detail}")
         elif status == "latest":
             src.reply(f"§a{detail}")
+        elif status in ('confirm', 'busy', 'changed', 'skipped'):
+            src.reply('§e'+detail)
         elif status == "found":
             src.reply(f"§e发现更新但未安装：{detail}")
         else:
             src.reply(f"§c{detail}")
 
 
+    def cancel(src):
+        if not _update_lock.acquire(blocking=False):
+            src.reply('更新任务正在执行，不能取消已开始的操作。')
+            return
+        try:
+            actor = actor_id(src)
+            active = _waiting(actor)
+            _pending.pop(actor, None)
+        finally:
+            _update_lock.release()
+        src.reply('已取消本次测试版更新，文件未更改。' if active else '没有待确认的更新。')
+
+    from mcdreforged.api.all import Text as CommandText
+    def admin(src):
+        return src.has_permission(3)
+
     root = Literal("!!klsl").runs(show_help)
     root.then(Literal("check").runs(cmd_check))
-    root.then(Literal("update").runs(cmd_update))
-    root.then(Literal("status").runs(do_status))
+    root.then(Literal('update').requires(admin).runs(lambda src: cmd_update(src)))
+    root.then(Literal('confirm').requires(admin).runs(lambda src: src.reply('请复制更新提示中的完整命令，或发送 !!klsl status。')).then(
+        CommandText('code').runs(lambda src, ctx: cmd_update(src, ctx['code']))))
+    root.then(Literal('cancel').requires(admin).runs(cancel))
+    root.then(Literal('status').requires(admin).runs(do_status))
     server.register_command(root)
 
 

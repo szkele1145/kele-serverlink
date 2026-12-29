@@ -32,6 +32,38 @@ public final class Community {
     private Properties load(Path f) throws IOException {
         Properties p=new Properties();try(var in=Files.newInputStream(f)){p.load(in);}return p;
     }
+    private String inbox(String args,String prefix) throws IOException {
+        String[] parts=args.split("\\s+");
+        String filter=parts[0].isEmpty() || parts[0].equals("列表") ? "待处理" : parts[0];
+        String help=prefix+"工单 列表 [页码] · "+prefix+"工单 已回复 · "+prefix+"工单 已结单 · "+prefix+"工单 全部";
+        if(!Set.of("待处理","已回复","已结单","全部").contains(filter) || parts.length>2 ||
+                (parts.length==2 && !parts[1].matches("[1-9][0-9]{0,6}"))) return help;
+        int page=parts.length==2?Integer.parseInt(parts[1]):1;
+        record Entry(String id,String kind,String state,long created) {}
+        List<Entry> rows=new ArrayList<>();int skipped=0;
+        if(Files.isDirectory(dir)) try(var files=Files.newDirectoryStream(dir,"*.properties")) {
+            for(Path file:files) try {
+                Properties q=load(file);
+                String id=q.getProperty("id",""),state=q.getProperty("state",""),kind=q.getProperty("kind","");
+                if(!id.matches("[a-f0-9]{11}") || !file.getFileName().toString().equals(id+".properties") || state.isBlank() || kind.isBlank()){skipped++;continue;}
+                if(!filter.equals("全部") && !filter.equals(state)) continue;
+                long created=q.containsKey("created")?Long.parseLong(q.getProperty("created")):Files.getLastModifiedTime(file).toMillis();
+                rows.add(new Entry(id,kind,state,created));
+            } catch(IOException|IllegalArgumentException badRecord){skipped++;}
+        }
+        rows.sort(Comparator.comparingLong(Entry::created).reversed().thenComparing(Entry::id));
+        int pages=Math.max(1,(rows.size()+4)/5);
+        if(page>pages) return "页码超出范围，共 "+pages+" 页。";
+        var format=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
+        StringBuilder out=new StringBuilder("管理工单 · "+filter+" · "+rows.size()+" 条 · "+page+"/"+pages);
+        for(int i=(page-1)*5;i<Math.min(page*5,rows.size());i++) {
+            Entry row=rows.get(i);
+            out.append("\n").append(row.id()).append(" · ").append(row.kind()).append(" · ").append(row.state()).append(" · ").append(format.format(Instant.ofEpochMilli(row.created())));
+        }
+        if(skipped>0) out.append("\n有 ").append(skipped).append(" 条异常记录未列出，请检查存储目录。");
+        if(page<pages) out.append("\n下一页：").append(prefix).append("工单 ").append(filter).append(" ").append(page+1);
+        return out+"\n详情："+prefix+"工单 编号\n"+help;
+    }
     public interface Approval { boolean approve(String account,String name); }
     public synchronized String command(Context ctx,String sub,String args,Approval approval) {
         String prefix=cfg.getCommandPrefix();
@@ -43,6 +75,11 @@ public final class Community {
         try {
             if(sub.equals("全服状态")) return status();
             if(!ctx.isGroup) return "请在已授权群或频道内使用。";
+            args=args.trim();
+            if(sub.equals("工单") && !args.matches("[a-f0-9]{11}")) {
+                if(admin) return inbox(args,prefix);
+                return "请使用 "+query+"编号 查询本人提交的记录。列表仅限指定管理群管理员。";
+            }
             if(sub.equals("申请") || sub.equals("反馈") || sub.equals("举报")) {
                 boolean apply=sub.equals("申请");
                 if(staff.isBlank()) return "尚未设置管理群 system.community.staff_session";
@@ -55,7 +92,11 @@ public final class Community {
                 int open=0;
                 try(var files=Files.newDirectoryStream(dir,"*.properties")) {
                     for(Path f:files) {
-                        var q=load(f);
+                        // 与列表一致：单条格式损坏的历史记录不应阻断所有玩家提交。
+                        // 目录权限或 I/O 错误仍交给外层处理，避免漏算正常记录。
+                        Properties q;
+                        try { q=load(f); }
+                        catch(IllegalArgumentException malformed) { continue; }
                         if(owner.equals(q.getProperty("owner")) && "待处理".equals(q.getProperty("state"))) {
                             if(apply && "申请".equals(q.getProperty("kind"))) return "已有待审核申请："+q.getProperty("id");
                             if(++open>=5) return "已有 5 条待处理记录，请等待管理员回复。";
@@ -64,9 +105,11 @@ public final class Community {
                 }
                 String id=UUID.randomUUID().toString().substring(0,12).replace("-","");
                 Properties q=new Properties();q.setProperty("id",id);q.setProperty("kind",sub);q.setProperty("owner",owner);
+                q.setProperty("created",Long.toString(System.currentTimeMillis()));
+                q.setProperty("sender",clean(ctx.displayName==null?"":ctx.displayName));
                 q.setProperty("source",sid);q.setProperty("body",clean(args));q.setProperty("name",name);q.setProperty("state","待处理");
                 save(dir.resolve(id+".properties"),q);
-                notify.accept(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"回复 "+id+" 内容"));
+                notify.accept(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"回复 "+id+" 内容 或 "+prefix+"结单 "+id)+"\n待处理："+prefix+"工单 列表");
                 return "已登记 "+id+"，查询："+query+id;
             }
             String[] parts=args.split("\\s+",2);String id=parts[0];
@@ -75,21 +118,29 @@ public final class Community {
             Properties q=load(file);
             if(sub.equals("工单")) {
                 if(!admin && !(owner.equals(q.getProperty("owner")) && sid.equals(q.getProperty("source")))) return "仅提交者在原群或审核管理员可以查询。";
-                return id+" · "+q.getProperty("kind")+" · "+q.getProperty("state")+"\n"+q.getProperty("body")+"\n"+q.getProperty("answer","");
+                String details=id+" · "+q.getProperty("kind")+" · "+q.getProperty("state")+"\n"+q.getProperty("body");
+                if(q.containsKey("answer")) details+="\n回复："+q.getProperty("answer");
+                if(q.containsKey("closing")) details+="\n结单说明："+q.getProperty("closing");
+                if(admin) {
+                    details+="\n提交者："+q.getProperty("sender","")+" · "+q.getProperty("owner");
+                    if("待处理".equals(q.getProperty("state"))) details+="\n"+prefix+("申请".equals(q.getProperty("kind"))?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"回复 "+id+" 内容 或 "+prefix+"结单 "+id);
+                    if("已回复".equals(q.getProperty("state"))) details+="\n"+prefix+"结单 "+id+" [说明]";
+                }
+                return details;
             }
             if(!admin) return "请由指定管理群的管理员处理。";
-            if(!"待处理".equals(q.getProperty("state"))) return "该记录已处理。";
+            if(!"待处理".equals(q.getProperty("state")) && !(sub.equals("结单") && "已回复".equals(q.getProperty("state")))) return "该记录已处理。";
             boolean apply="申请".equals(q.getProperty("kind"));
             if(apply && !sub.equals("通过") && !sub.equals("拒绝")) return "申请请使用通过或拒绝。";
             if(!apply && !sub.equals("回复") && !sub.equals("结单")) return "工单请使用回复或结单。";
             if(sub.equals("回复") && parts.length<2) return prefix+"回复 "+id+" 内容";
-            if(args.length()>350) return "回复过长，请控制在 300 字以内。";
+            if(parts.length>1 && parts[1].length()>300) return "处理说明过长，请控制在 300 字以内。";
             if(sub.equals("通过")) {
                 if(!cfg.getBoolean("system.community.approval",false) || !q.getProperty("owner").startsWith(ctx.platform+":")) return "审核已关闭或平台不一致。";
                 if(!approval.approve(q.getProperty("owner").split(":",2)[1],q.getProperty("name"))) return "操作未完成，请检查绑定冲突、名额及白名单配置。";
             }
             q.setProperty("state",sub.equals("回复")?"已回复":"已"+sub);
-            if(parts.length>1) q.setProperty("answer",clean(parts[1]));
+            if(parts.length>1) q.setProperty(sub.equals("结单")?"closing":"answer",clean(parts[1]));
             save(file,q);
             notify.accept(q.getProperty("source"),id+" · "+q.getProperty("state")+"，查询："+(q.getProperty("source").startsWith("Game:")?"/keleticket ":prefix+"工单 ")+id);
             return "已处理："+id;
