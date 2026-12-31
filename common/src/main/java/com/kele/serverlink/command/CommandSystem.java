@@ -431,7 +431,11 @@ public final class CommandSystem {
         // 群里有别的插件时短名（#状态、#在线…）极易和对方撞名，一条消息
         // 收到两份互不相干的回复（真机反馈）。命名空间形式天然不撞名。
         String ns = config.getCommandNamespace();
-        cmd = stripNamespace(cmd, ns);
+        String stripped = stripNamespace(cmd, ns);
+        if (ns != null && !ns.isBlank() && !config.isShortCommandAllowed() && stripped.equals(cmd)) {
+            return false;
+        }
+        cmd = stripped;
         cmd = switch (cmd) {
             case "菜单", "怎么玩", "新手", "?", "？" -> "帮助";
             case "谁在线", "在线人数", "有谁在线" -> "在线";
@@ -440,6 +444,7 @@ public final class CommandSystem {
             // 和别的插件的「服务器状态」不是一回事。beta1 把两者混在一起，
             // 导致群里的 #status 同时触发模组状态和服务器状态两条回复
             // （真机反馈：新加的相近命令名把模组状态和服务器状态串一起了）。
+            case "服务器状态" -> "状态图";
             case "卡不卡" -> "TPS";
             case "我的绑定" -> "我是谁";
             case "在线走势", "在线曲线", "人数曲线" -> "在线统计";
@@ -457,6 +462,18 @@ public final class CommandSystem {
         String sub = space < 0 ? cmd : cmd.substring(0, space);
         String args = space < 0 ? "" : cmd.substring(space + 1).trim();
 
+        // ---- group_admin：群指令仅限管理员 ----
+        // 原版语义：配置为 true 时，群里只有管理员能发指令。
+        // 例外保留「帮助 / klsl」：否则普通群员被拒绝后完全不知道怎么回事，
+        // 群里也没人解释 —— 这两条是纯信息展示，无副作用。
+        if (ctx.isGroup && !ctx.isAdmin
+                && config.getBoolean("Kele.group_admin", false)
+                && !sub.equals("帮助") && !sub.equals("help")
+                && !sub.equals("klsl") && !sub.equals("项目信息")) {
+            reply.accept(Lang.t("k.1f34b654b0"));
+            return true;
+        }
+
         // ---- 卡顿告警阈值（#告警 阈值 <tps> <mspt>）----
         if ("告警".equals(sub) || "lag".equals(sub)) {
             if (!ctx.isAdmin) {
@@ -468,7 +485,7 @@ public final class CommandSystem {
             // 原本这个分支无条件 return，导致开关永远到不了 handleSystemSwitch。
             if (a.equals("开启") || a.equals("关闭") || a.equals("on") || a.equals("off")
                     || a.equals("enable") || a.equals("disable")) {
-                String sw = handleSystemSwitch(sub, args, ctx);
+                String sw = handleSystemSwitch("告警", args, ctx);
                 if (sw != null) {
                     reply.accept(sw);
                 }
@@ -581,18 +598,6 @@ public final class CommandSystem {
             return true;
         }
 
-        // ---- group_admin：群指令仅限管理员 ----
-        // 原版语义：配置为 true 时，群里只有管理员能发指令。
-        // 例外保留「帮助 / klsl」：否则普通群员被拒绝后完全不知道怎么回事，
-        // 群里也没人解释 —— 这两条是纯信息展示，无副作用。
-        if (ctx.isGroup && !ctx.isAdmin
-                && config.getBoolean("Kele.group_admin", false)
-                && !sub.equals("帮助") && !sub.equals("help")
-                && !sub.equals("klsl") && !sub.equals("项目信息")) {
-            reply.accept(Lang.t("k.1f34b654b0"));
-            return true;
-        }
-
         switch (sub) {
             case "全服状态": case "申请": case "反馈": case "举报": case "工单":
                 reply.accept(community==null?"社区服务初始化中":community.command(ctx,sub,args,(account,name)->approvePlayer(ctx,account,name)));
@@ -675,7 +680,7 @@ public final class CommandSystem {
             case "帮助":
             case "help":
                 String language = langOf(ctx.platform,ctx.groupId);
-                String p = getPrefix();
+                String p = usagePrefix();
                 boolean en = "en_us".equals(language);
                 String guide = switch (args) {
                     case "全部", "all" -> helpText(language);
@@ -694,9 +699,7 @@ public final class CommandSystem {
                 return handleLanguage(args, ctx, reply);
             case "状态":
             case "status":
-                if(ctx.isGroup && chart!=null && args.isEmpty() && config.getBoolean("system.online_report.enable",true)) {
-                    chart.accept(ctx,"@status");return true;
-                }
+                // 群聊也只返回模组状态，服务器报表由「状态图」单独触发。
                 return handleStatus(ctx, reply);
             case "违禁词":
                 return handleBanWord(args, ctx, reply);
@@ -2531,13 +2534,13 @@ public final class CommandSystem {
                     "在线玩家|查看在线玩家列表|用法：#在线玩家",
                     "玩家列表|查看在线玩家列表|用法：#玩家列表",
                     "TPS|查看服务器 TPS|用法：#TPS　显示当前 TPS 与每 tick 耗时",
-                    "状态|查看模组自身的运行状态|用法：#状态　显示连接方式、机器人标识、TPS、出站统计等（**这是模组状态，不是服务器状态**）",
+                    "状态|查看模组自身的运行状态|用法：#状态 或 #status　显示连接方式、机器人标识、TPS、出站统计等（**这是模组状态，不是服务器状态**）",
                     "在线统计|查看在线人数曲线图|用法：#在线统计　可加时间范围：#在线统计 6h / 今天 / 昨天",
                     "人数统计|查看在线人数曲线图|用法：#人数统计",
                     "在线图|查看在线人数曲线图|用法：#在线图",
                     "性能统计|查看性能曲线图|用法：#性能统计　默认 24 小时",
                     "性能图|查看性能曲线图|用法：#性能图",
-                    "状态图|查看在线状态图|用法：#状态图",
+                    "状态图|查看 Minecraft 服务器状态|用法：#状态图 或 #服务器状态　显示在线人数、TPS、MSPT 和堆内存",
                     "周报|查看每周在线报告|用法：#周报",
                     "查玩家 <游戏名>|查询某个玩家的在线记录|用法：#查玩家 Steve　显示该玩家的在线曲线",
                     "档案|查看玩家档案|用法：#档案",
@@ -2606,9 +2609,8 @@ public final class CommandSystem {
         if (ns == null || ns.isEmpty()) {
             return cmd;
         }
-        String lower = cmd.toLowerCase();
         for (String sep : new String[]{" ", "."}) {
-            if (lower.startsWith(ns + sep)) {
+            if (cmd.regionMatches(true, 0, ns + sep, 0, ns.length() + 1)) {
                 return cmd.substring(ns.length() + 1).trim();
             }
         }
@@ -2621,7 +2623,20 @@ public final class CommandSystem {
      * <p>与 {@link #COMMAND_LIST} 同源，只是返回副本，避免外部改到内部状态。
      */
     public static String[][] commandListData() {
-        return COMMAND_LIST.clone();
+        return java.util.Arrays.stream(COMMAND_LIST).map(String[]::clone).toArray(String[][]::new);
+    }
+
+    private String usagePrefix() {
+        String ns = config.getCommandNamespace();
+        return getPrefix() + (ns != null && !ns.isBlank() && !config.isShortCommandAllowed() ? ns + " " : "");
+    }
+
+    private static boolean adminEntry(String name) {
+        return switch (name) {
+            case "工单 列表", "mcdr", "重载配置", "拉取更新", "下载更新", "配置检验", "安装插件",
+                 "告警", "设置群名", "活跃白名单", "绑定群", "解绑群", "帮助 管理" -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -2632,7 +2647,7 @@ public final class CommandSystem {
      */
     private boolean handleCommandList(Context ctx, String args,
                                       java.util.function.Consumer<String> reply) {
-        String p = getPrefix();
+        String p = usagePrefix();
         String q = args == null ? "" : args.trim();
         if (!q.isEmpty()) {
             String one = commandDetail(q, ctx.isAdmin);
@@ -2656,6 +2671,7 @@ public final class CommandSystem {
             for (int i = 1; i < group.length; i++) {
                 String[] parts = group[i].split("\\|", 3);
                 String name = parts[0];
+                if (!ctx.isAdmin && adminEntry(name)) continue;
                 String desc = parts.length > 1 ? parts[1] : "";
                 String usage = parts.length > 2 ? parts[2] : "";
                 sb.append("· ").append(name);
@@ -2683,34 +2699,45 @@ public final class CommandSystem {
      * @return 找不到时返回 {@code null}
      */
     private String commandDetail(String name, boolean admin) {
-        String p = getPrefix();
-        for (String[] group : COMMAND_LIST) {
-            if ("管理员".equals(group[0]) && !admin) {
-                continue;
-            }
-            for (int i = 1; i < group.length; i++) {
-                String[] parts = group[i].split("\\|", 3);
-                String cmdName = parts[0];
-                // 「工单 <编号>」这类带参数的，命令名是第一个词
-                int sp = cmdName.indexOf(' ');
-                String head = sp > 0 ? cmdName.substring(0, sp) : cmdName;
-                String query = name.trim();
-                int qsp = query.indexOf(' ');
-                String qhead = qsp > 0 ? query.substring(0, qsp) : query;
-                if (!head.equals(query) && !head.equals(qhead)) {
-                    continue;
+        String p = usagePrefix();
+        String query = name.replace('　', ' ').trim().replaceAll("\\s+", " ");
+        String[] words = query.split(" ", 2);
+        String head = switch (words[0]) {
+            case "status" -> "状态";
+            case "服务器状态" -> "状态图";
+            case "卡不卡", "tps" -> "TPS";
+            case "reload" -> "重载配置";
+            case "MCDR" -> "mcdr";
+            case "pull" -> "拉取更新";
+            case "help" -> "帮助";
+            case "commands", "cmds" -> "命令列表";
+            case "online", "谁在线", "在线人数", "有谁在线" -> "在线";
+            case "chart", "在线走势", "在线曲线", "人数曲线" -> "在线统计";
+            default -> words[0];
+        };
+        query = head + (words.length == 2 ? " " + words[1] : "");
+        if (query.matches("工单 (列表|待处理|已回复|已结单|全部)( .*)?")) query = "工单 列表";
+        // 先匹配完整子命令，再考虑带占位符的通用条目；禁止权限失败后降级。
+        for (int pass = 0; pass < 2; pass++) {
+            for (String[] group : COMMAND_LIST) {
+                for (int i = 1; i < group.length; i++) {
+                    String[] parts = group[i].split("\\|", 3);
+                    String cmdName = parts[0];
+                    if (pass == 0 ? !cmdName.equals(query)
+                            : !(cmdName.equals(head) || cmdName.startsWith(head + " <"))) continue;
+                    if (!admin && ("管理员".equals(group[0]) || adminEntry(cmdName))) return null;
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("【").append(group[0]).append("】\n");
+                    sb.append("命令：").append(cmdName).append('\n');
+                    if (parts.length > 1 && !parts[1].isEmpty()) {
+                        sb.append("作用：").append(parts[1]).append('\n');
+                    }
+                    if (parts.length > 2 && !parts[2].isEmpty()) {
+                        sb.append(parts[2].replace("#", p)).append('\n');
+                    }
+                    sb.append("\n发送 ").append(p).append("命令列表 查看全部命令。");
+                    return sb.toString();
                 }
-                StringBuilder sb = new StringBuilder();
-                sb.append("【").append(group[0]).append("】\n");
-                sb.append("命令：").append(cmdName).append('\n');
-                if (parts.length > 1 && !parts[1].isEmpty()) {
-                    sb.append("作用：").append(parts[1]).append('\n');
-                }
-                if (parts.length > 2 && !parts[2].isEmpty()) {
-                    sb.append(parts[2].replace("#", p)).append('\n');
-                }
-                sb.append("\n发送 ").append(p).append("命令列表 查看全部命令。");
-                return sb.toString();
             }
         }
         return null;
@@ -2726,7 +2753,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.1.0-beta2";
+    public static final String VERSION = "1.1.0-beta3";
 
     /**
      * 一键自检（{@code #测试} / 游戏内 {@code /kele test}，v1.0.4）。

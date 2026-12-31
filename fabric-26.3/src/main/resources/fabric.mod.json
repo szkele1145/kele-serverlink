@@ -3,9 +3,9 @@
   "id": "keleserverlink",
   "version": "${version}",
   "name": "Kele ServerLink",
-  "description": "QQ <-> Minecraft bridge via MCDR file bridge (no ports).",
+  "description": "Server-side two-way chat between Minecraft, QQ, Telegram and Discord.",
   "authors": ["szkele1145"],
-  "license": "MIT",
+  "license": "CC-BY-NC-ND-4.0",
   "environment": "server",
   "entrypoints": {
     "main": ["com.kele.serverlink.fabric.KeleServerLinkFabric"]

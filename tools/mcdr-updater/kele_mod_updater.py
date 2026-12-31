@@ -13,6 +13,8 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import zipfile
 import threading
 import time
 import urllib.error
@@ -733,6 +735,9 @@ def download(server: PluginServerInterface, cfg: dict, url: str, dest: str, prog
                         else:
                             say(f"下载中 {source}：{done // 1024} KB")
             size = os.path.getsize(tmp)
+            if total and size != total:
+                raise ValueError(f"下载不完整，预期 {total} 字节，实际 {size} 字节")
+            _validate_mod_jar(tmp, cfg.get("loader", ""))
             if size < 1024:
                 os.remove(tmp)
                 raise RuntimeError(f"下载文件过小（{size} 字节），可能不是 jar")
@@ -876,68 +881,71 @@ def fmt_ts(ts: float) -> str:
         return str(ts)
 
 
+def _validate_mod_jar(path, loader):
+    """拒绝代理错误页、截断包和不属于当前加载器的文件。"""
+    manifests = {"fabric": "fabric.mod.json", "neoforge": "META-INF/neoforge.mods.toml",
+                 "forge": "META-INF/mods.toml"}
+    with zipfile.ZipFile(path) as jar:
+        expected = manifests.get(loader.lower())
+        if (expected and expected not in jar.namelist()) or not any(
+                m in jar.namelist() for m in manifests.values()):
+            raise ValueError("模组包与加载器不匹配")
+        if "com/kele/serverlink/core/ServerLinkCore.class" not in jar.namelist() or jar.testzip():
+            raise ValueError("不是完整的 ServerLink 模组包")
+
+
 def install(server: PluginServerInterface, cfg: dict, asset: dict, mods_dir: str,
             progress=None) -> str:
-    """把资产装进 mods/；返回安装后的文件名。"""
+    """在同一文件系统暂存旧版，全部移出后才启用新包，失败则回滚。"""
     name = asset["name"]
     target = os.path.join(mods_dir, name)
-
-    existing = installed_jars(mods_dir, cfg["asset_pattern"])
-    same_name = next((p for p in existing if os.path.basename(p) == name), None)
-    if same_name:
-        # **同名 ≠ 同内容**：覆盖发布时版本号不变（如 v1.0.3），
-        # 文件名永远一样。必须按 MD5 判断内容是否真的相同，否则
-        # 修复版永远不会被下载安装（真机：本地 09:57 构建，远端 10:45 更新，
-        # 插件却一直说"已是同版本"）。
-        local_md5 = local_jar_md5(mods_dir, cfg["asset_pattern"])
-        remote_md5 = remote_info(
-            cfg, asset.get("browser_download_url", ""))[2]
-        if local_md5 and remote_md5 and local_md5 == remote_md5:
-            return name  # 内容真的一样，跳过
-        server.logger.info(f"[Updater] 同名但内容不同，重新安装 {name}")
-
     os.makedirs(mods_dir, exist_ok=True)
+    if os.path.isfile(target):
+        local_md5 = _md5_of_file(target)
+        remote_md5 = remote_info(cfg, asset["browser_download_url"])[2]
+        if local_md5 and remote_md5 and local_md5 == remote_md5:
+            return name
 
-    # 先下载到 mods 目录下的临时名，成功后再替换
-    download(server, cfg, asset["browser_download_url"], target + ".download", progress)
-    # **替换前再确认一次没有被放弃**：开服检查超时后，后台线程可能还在
-    # 下载，若此时替换 jar，会让「本次更新已放弃」变成「其实改了文件」。
-    _require_not_aborted("安装 mod")
-    os.replace(target + ".download", target)
-
-    # 备份/清理旧版。兜底扫整个 mods 目录里所有 keleserverlink jar：
-    # 旧版本（≤1.0.3）的文件名是旧格式（keleserverlink-fabric-…-1.0.3.jar），
-    # 不匹配新 asset_pattern，不兜底的话会和新 jar 同时留在 mods/ 里造成重复加载。
-    stale = []
+    # 同时兼容旧版 loader 在前的文件名，勿误移同前缀的附属模组。
+    official = re.compile(
+        r"keleserverlink-(?:[\d.]+-(?:fabric|neoforge|forge)|(?:fabric|neoforge|forge)-[\d.]+)"
+        r"-v?\d[^/]*\.jar", re.I)
+    backup_dir = os.path.join(mods_dir, ".backup")
+    os.makedirs(backup_dir, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix="update-", dir=backup_dir)
+    pending = os.path.join(stage, "incoming.download")
+    moved = []
     try:
+        download(server, cfg, asset["browser_download_url"], pending, progress)
+        _require_not_aborted("安装 mod")
+        old_paths = set(installed_jars(mods_dir, cfg["asset_pattern"]))
         for n in os.listdir(mods_dir):
-            if (n.endswith(".jar") and n.lower().startswith("keleserverlink")
-                    and n != name and "sources" not in n):
-                stale.append(os.path.join(mods_dir, n))
-    except Exception:
-        pass
-    # pattern 内的旧 jar（重名/旧版本）+ 兜底扫出的旧命名 jar，合并去重
-    all_old = list(dict.fromkeys(existing + stale))
-    if cfg.get("keep_backup") and all_old:
-        backup_dir = os.path.join(mods_dir, ".backup")
-        os.makedirs(backup_dir, exist_ok=True)
-        for old in all_old:
-            if os.path.basename(old) == name:
+            if n == name or (official.fullmatch(n) and "sources" not in n):
+                old_paths.add(os.path.join(mods_dir, n))
+        for old in sorted(old_paths):
+            if not os.path.isfile(old):
                 continue
+            saved = os.path.join(stage, os.path.basename(old))
+            os.replace(old, saved)
+            moved.append((old, saved))
+        _require_not_aborted("启用 mod")
+        os.replace(pending, target)
+    except Exception:
+        failed = []
+        for old, saved in reversed(moved):
             try:
-                shutil.move(old, os.path.join(backup_dir, os.path.basename(old)))
-                server.logger.info(f"[Updater] 旧版已备份: {os.path.basename(old)}")
-            except Exception as e:
-                server.logger.warning(f"[Updater] 备份旧版失败: {e}")
-    elif all_old:
-        for old in all_old:
-            if os.path.basename(old) != name:
-                try:
-                    os.remove(old)
-                    server.logger.info(f"[Updater] 已删除旧版: {os.path.basename(old)}")
-                except Exception as e:
-                    server.logger.warning(f"[Updater] 删除旧版失败: {e}")
+                os.replace(saved, old)
+            except OSError:
+                failed.append(saved)
+        if failed:
+            raise RuntimeError(f"更新失败，以下旧包须手动恢复：{failed}")
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
 
+    if cfg.get("keep_backup", True) and moved:
+        server.logger.info(f"[Updater] 旧版已备份至 {stage}")
+    else:
+        shutil.rmtree(stage, ignore_errors=True)
     return name
 
 
@@ -1071,7 +1079,7 @@ def _self_update_plugin(server, cfg, tag):
     final_name = f"kele_mod_updater-v{version.group(1) if version else VERSION}.mcdr"
     # **下载用的临时名必须唯一且与运行中的文件不同**：
     # 覆盖运行中的 .mcdr 就是把 MCDR watchdog 打崩的根因。
-    target = os.path.join(folder, f"{final_name[:-5]}.{int(_now())}.mcdr")
+    target = os.path.join(folder, f"{final_name[:-5]}.{_secrets.randbits(96)}.mcdr")
     tmp = target + ".part"
     try:
         # 插件包也要走镜像和独立下载超时，否则大文件同样会 timed out。
@@ -1118,66 +1126,66 @@ def _self_update_plugin(server, cfg, tag):
         return False
 
 
+def _mcdr_load_path(server, filename):
+    """MCDR 按 Path 原值筛选扫描结果；保留配置目录的相对/绝对形式。"""
+    from pathlib import Path
+    path = Path(filename)
+    try:
+        dirs = server.get_mcdr_config().get("plugin_directories", [])
+    except (AttributeError, TypeError):
+        dirs = []
+    for directory in dirs:
+        if Path(directory).resolve() == path.parent.resolve():
+            return str(Path(directory) / path.name)
+    return str(path)
+
+
+def _active_package(server, plugin_id):
+    path = server.get_plugin_file_path(plugin_id)
+    return os.path.normcase(os.path.realpath(path)) if path else None
+
+
 def _hot_swap_plugin(server, local: str, new_file: str, final_name: str = None) -> bool:
-    """热切换插件：卸载旧版 → 加载新版 → 删旧文件 → 规范命名。用户无需任何操作。
-
-    MCDR 不允许同一 id 的两个插件同时存在，所以必须先卸载旧的再加载新的。
-    加载失败时把旧插件重新加载回来，保证功能不中断。
-
-    ``final_name`` 是新版应有的规范文件名。加载用的临时文件名带时间戳，
-    加载成功后重命名成规范名，避免下次启动 MCDR 把它当成另一个插件。
-    """
+    """只切换不同路径的包；MCDR 注册之后禁止再改名，否则 zipimport 路径失效。"""
     plugin_id = "kele_mod_updater"
-    old_name = os.path.basename(local)
-    new_name = final_name or os.path.basename(new_file)
-    if os.path.abspath(local) == os.path.abspath(new_file):
-        server.logger.info("[Updater] 插件文件名未变化，保持当前版本")
+    old = os.path.normcase(os.path.realpath(local))
+    new = os.path.normcase(os.path.realpath(new_file))
+    if old == new:
         return False
     try:
-        unloaded = server.unload_plugin(plugin_id)
-    except Exception as e:
-        server.logger.warning(f"[Updater] 卸载旧插件失败，保留当前版本: {e}")
-        return False
-    if not unloaded:
-        server.logger.warning("[Updater] 卸载旧插件未成功，保持当前版本")
-        return False
-    try:
-        loaded = server.load_plugin(new_file)
-    except Exception as e:
-        server.logger.warning(f"[Updater] 加载新插件失败，正在恢复旧插件: {e}")
-        _restore_old_plugin(server, local)
-        return False
-    if not loaded:
-        server.logger.warning("[Updater] 加载新插件未成功，正在恢复旧插件")
-        _restore_old_plugin(server, local)
-        return False
-    # 新版已加载，旧文件可以安全删除。
+        load_path = _mcdr_load_path(server, new_file)
+        if _active_package(server, plugin_id) != old:
+            raise RuntimeError("当前插件路径已变化，取消切换")
+        if not server.unload_plugin(plugin_id) or _active_package(server, plugin_id) is not None:
+            raise RuntimeError("卸载未确认")
+        if not server.load_plugin(load_path) or _active_package(server, plugin_id) != new:
+            raise RuntimeError("新版未注册到预期路径")
+    except Exception as exc:
+        server.logger.warning(f"[Updater] 切换插件异常: {exc}")
+        try:
+            active = _active_package(server, plugin_id)
+            if active is None:
+                restored = server.load_plugin(_mcdr_load_path(server, local))
+                active = _active_package(server, plugin_id)
+                if not restored or active != old:
+                    server.logger.error("[Updater] 旧插件恢复未确认，请检查插件列表和目录")
+                else:
+                    server.logger.info("[Updater] 已核实旧插件恢复，更新未生效")
+            if active == new:
+                # MCDR 返回失败时，路径登记并不等于插件已就绪。
+                server.logger.error("[Updater] 新路径已登记但加载未确认，已保留新旧包，请检查插件列表")
+            elif active in (old, None) and os.path.isfile(new_file):
+                os.replace(new_file, new_file + ".failed")
+            return False
+        except Exception as recovery:
+            server.logger.error(f"[Updater] 恢复或隔离失败，请检查插件目录: {recovery}")
+            return False
     try:
         os.remove(local)
-    except Exception as e:
-        server.logger.info(f"[Updater] 插件已热更新为 {new_name}，"
-                          f"但旧文件 {old_name} 删除失败，请手动清理: {e}")
-    # 临时名 → 规范名。
-    final_path = os.path.join(os.path.dirname(new_file), new_name)
-    if os.path.abspath(final_path) != os.path.abspath(new_file):
-        try:
-            if os.path.exists(final_path):
-                os.remove(final_path)
-            os.replace(new_file, final_path)
-        except Exception as e:
-            server.logger.info(f"[Updater] 插件已热更新，但规范命名失败，"
-                               f"请手动改名为 {new_name}: {e}")
-    server.logger.info(f"[Updater] 插件已热更新为 {new_name}，无需重启 MCDR")
+    except OSError as exc:
+        server.logger.warning(f"[Updater] 新版已加载，但旧包未删除，请手动移出 {local}: {exc}")
+    server.logger.info(f"[Updater] 插件已热更新为 {os.path.basename(new_file)}，无需重启 MCDR")
     return True
-
-
-def _restore_old_plugin(server, local: str):
-    """新插件加载失败时把旧插件加载回来。"""
-    try:
-        server.load_plugin(local)
-        server.logger.info("[Updater] 已恢复旧版插件，更新未生效")
-    except Exception as e:
-        server.logger.error(f"[Updater] 恢复旧插件失败，请检查 plugins 目录: {e}")
 
 
 import secrets as _secrets
@@ -1454,10 +1462,12 @@ def _run_update(server, cfg, auto, actor, expected, progress=None):
         if changed:
             parts = []
             if mod_changed:
-                parts.append("模组已更新")
+                parts.append("模组文件已写入，运行版本尚未切换")
             if plugin_changed:
                 parts.append("MCDR 插件已热更新（无需重启）")
-            tail = "，请重启服务器让模组生效。" if mod_changed else "，无需重启。"
+            if plugin_need and not plugin_changed:
+                parts.append("MCDR 插件更新失败，请检查插件列表和日志")
+            tail = "，请重启 Minecraft 服务器让模组生效。" if mod_changed else "。"
             msg = "已安装更新（" + "、".join(parts) + "）" + tail
             return "updated", msg
         return "failed", "更新流程执行了但文件未发生变化"
@@ -1504,7 +1514,7 @@ def _calc_bridge_path(server):
     BRIDGE = os.path.join(_mcdr_root, wd, "config", "keleserverlink",
                           "mcdr_bridge.json")
 POLL = 0.3
-VERSION = "1.2"
+VERSION = "1.2.1"
 
 _hit_files = {}  # token -> list of reply lines (suppressed from console)
 

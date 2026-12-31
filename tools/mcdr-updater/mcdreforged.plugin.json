@@ -1,8 +1,8 @@
 {
   "id": "kele_mod_updater",
   "name": "Kele's ServerLink Updater & Bridge",
-  "version": "1.2",
-  "description": "Auto-updater for kele's ServerLink mod + file bridge for #mcdr (no ports). v1.2: network retry/proxy support and safe hot plugin self-update",
+  "version": "1.2.1",
+  "description": "Auto-updater for kele's ServerLink mod + file bridge for #mcdr (no ports). v1.2.1: validate mod archives and roll back failed installations",
   "author": "szkele1145",
   "entrypoint": "kele_mod_updater",
   "requirements": []

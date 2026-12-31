@@ -3,12 +3,13 @@
   "id": "keleserverlink",
   "version": "${version}",
   "name": "Kele's ServerLink",
-  "description": "QQ ⇄ Minecraft 双向互通（onebot / QQ官方WS）。不占用端口。",
+  "description": "Server-side two-way chat between Minecraft, QQ, Telegram and Discord.",
   "authors": ["szkele1145"],
   "contact": {
     "homepage": "https://github.com/szkele1145/kele-serverlink",
     "sources": "https://github.com/szkele1145/kele-serverlink"
   },
+  "license": "CC-BY-NC-ND-4.0",
   "environment": "server",
   "entrypoints": {
     "main": ["com.kele.serverlink.fabric.KeleServerLinkFabric"]

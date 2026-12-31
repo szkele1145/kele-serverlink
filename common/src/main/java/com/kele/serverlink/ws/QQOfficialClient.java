@@ -403,6 +403,26 @@ public final class QQOfficialClient {
                 msgId, msgSeq, useReplyPool, true);
     }
 
+    /** 将本地生成的 PNG 上传到目标群，再使用该群的被动回复额度发图。 */
+    public JsonObject sendGroupPng(String groupOpenid, byte[] png) {
+        if (png == null || png.length == 0 || png.length > 5 * 1024 * 1024) {
+            throw new IllegalArgumentException("图片为空或超过 QQ 直传上限");
+        }
+        String groupPath = "/v2/groups/" + groupOpenid;
+        JsonObject upload = new JsonObject();
+        upload.addProperty("file_type", 1);
+        upload.addProperty("file_name", "serverlink.png");
+        upload.addProperty("file_data", java.util.Base64.getEncoder().encodeToString(png));
+        upload.addProperty("srv_send_msg", false);
+        JsonObject result = request("POST", groupPath + "/files", upload);
+        JsonElement info = result == null ? null : result.get("file_info");
+        if (info == null || !info.isJsonPrimitive() || !info.getAsJsonPrimitive().isString()
+                || info.getAsString().isBlank()) {
+            throw new IllegalStateException("QQ 群图片上传未返回 file_info");
+        }
+        return sendMedia(groupPath + "/messages", groupOpenid, info.getAsString(), null, null, true, true);
+    }
+
     /** 上传并发送单聊富媒体消息。 */
     public JsonObject sendUserMediaMessage(String userOpenid, int fileType, String url,
                                            String msgId, Integer msgSeq, int srv,

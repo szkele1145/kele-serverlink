@@ -1,65 +1,31 @@
-# kele's Mod Updater
+# kele's Mod Updater 1.2.1
 
-开服前自动把最新的 **kele's ServerLink（NeoForge 1.21.1）** 换进服务端 `mods/`。
+自动识别 Minecraft 版本和加载器，为服务端安装匹配的 ServerLink。模组可独立运行，自动更新功能需要 MCDR。
 
-## 为什么不用"运行中替换"
+## 安装和配置
 
-服务器运行时 mods/ 里的 jar 是已加载状态，替换会导致类加载问题。本插件只在
-**`on_server_start_pre`**（服务端启动前、mods 还没被加载时）替换，安全。
+将 `kele_mod_updater-v1.2.1.mcdr` 放进 MCDR 的 `plugins/`，移出旧版插件，然后重载插件或重启 MCDR。首次加载会生成 `config/kele_mod_updater/config.json`。
 
-## 安装
+| 配置 | 默认值 | 用途 |
+|---|---|---|
+| `minecraft_version` | `auto` | 无法识别时填写游戏版本，例如 `1.21.1` |
+| `loader` | `auto` | 可手动指定 `fabric` 或 `neoforge` |
+| `mods_dir` | `mods` | 相对服务端工作目录的模组路径 |
+| `auto_update_on_start` | `true` | 开服前检查更新 |
+| `include_prerelease` | `false` | 开启后自动检查也会提示测试版，安装仍需确认 |
+| `keep_backup` | `true` | 在 `mods/.backup/` 保留原文件 |
 
-把 `kele_mod_updater.mcdr` 放进 MCDR 的 `plugins/` 目录，重载插件或重启 MCDR。
+## 管理命令
 
-首次加载会在 `config/kele_mod_updater/config.json` 生成配置。
-
-## 配置
-
-```json
-{
-  "repo": "szkele1145/kele-serverlink",
-  "asset_pattern": "keleserverlink-.*-neoforge-.*\\.jar",
-  "mods_dir": "mods",
-  "auto_update_on_start": true,
-  "include_prerelease": false,
-  "keep_backup": true,
-  "github_token": "",
-  "timeout_seconds": 30
-}
-```
-
-| 字段 | 说明 |
+| 命令 | 用途 |
 |---|---|
-| `repo` | GitHub 仓库 `owner/name` |
-| `asset_pattern` | 要拉哪个资产的**正则**；默认只匹配 NeoForge 版，Fabric 版不会被误拉 |
-| `mods_dir` | 相对服务端工作目录的 mods 路径 |
-| `auto_update_on_start` | 开服前自动检查并更新 |
-| `include_prerelease` | true = 也考虑预发布（取最新 release 而非 latest） |
-| `keep_backup` | 旧版移到 `mods/.backup/`，可手动回退 |
-| `github_token` | 可选。匿名调用 GitHub API 限 60 次/小时，多台服务器建议填 |
+| `!!klsl status` | 查看安装情况和待确认的更新 |
+| `!!klsl check` | 仅检查更新 |
+| `!!klsl update` | 请求安装，更新模组后重启服务器生效 |
+| `!!klsl confirm <编号>` | 在 5 分钟内确认测试版更新 |
+| `!!klsl cancel` | 取消自己的待确认更新 |
 
-## 命令
-
-| 命令 | 作用 |
-|---|---|
-| `!!klsl status` | 当前安装的 jar、mods 目录、自动更新开关 |
-| `!!klsl check` | 只检查有没有新版本（不下载） |
-| `!!klsl update` | 立即下载安装（**重启服务器后生效**） |
-
-## 行为说明
-
-1. 开服前查 GitHub 最新 Release
-2. 在 assets 里匹配 `asset_pattern`（跳过 sources/javadoc）
-3. 若 `mods/` 里已有同名 jar → 视为已是最新，跳过
-4. 否则下载 → 原子替换 → 旧版移到 `mods/.backup/`
-5. 任何网络/API 异常都**只记日志，不阻塞开服**
-
-## 排错
-
-- 日志前缀 `[Updater]`
-- 被限流（HTTP 403/429）→ 填 `github_token`
-- 想回退：`mods/.backup/` 里拿出旧 jar 覆盖回去
-
+下载后会检查 jar 完整性、加载器和模组核心类。替换失败时插件会尝试恢复原文件，如需手动回退，请先停服，再从 `mods/.backup/` 取出旧 jar 替换当前版本。
 
 ## 关于 #mcdr 命令转发
 

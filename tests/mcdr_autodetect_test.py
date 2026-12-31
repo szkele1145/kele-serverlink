@@ -33,7 +33,8 @@ sys.modules["mcdreforged"] = fake
 sys.modules["mcdreforged.api"] = api
 sys.modules["mcdreforged.api.all"] = alli
 
-PLUGIN = r"F:\vibe coding工程\gugubot-qq-ws\tools\mcdr-updater\kele_mod_updater.py"
+PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      'tools', 'mcdr-updater', 'kele_mod_updater.py')
 spec = types.ModuleType("kele_mod_updater")
 spec.__file__ = PLUGIN
 with open(PLUGIN, encoding="utf-8") as f:
@@ -103,15 +104,13 @@ with tempfile.TemporaryDirectory() as d:
     check("加载器（mods 目录里找）", "neoforge", spec.detect_loader(FakeServer(d)))
 
 # ---- 3. 资产匹配模式 ----
-check("pattern fabric", r"keleserverlink-.*-fabric-.*\.jar",
-      spec.asset_pattern_for("fabric"))
-check("pattern neoforge", r"keleserverlink-.*-neoforge-.*\.jar",
-      spec.asset_pattern_for("neoforge"))
-check("pattern forge", r"keleserverlink-.*-forge-.*\.jar",
-      spec.asset_pattern_for("forge"))
-
-# pattern 必须能匹配到正确的资产名、且不匹配别的加载器
 import re
+for loader in ('fabric', 'neoforge', 'forge'):
+    pattern = spec.asset_pattern_for(loader)
+    for other in ('fabric', 'neoforge', 'forge'):
+        check(f'pattern {loader} vs {other}', loader == other,
+              bool(re.search(pattern, f'keleserverlink-1.20.1-{other}-1.1.0-beta3.jar')))
+# pattern 必须能匹配到正确的资产名、且不匹配别的加载器
 rx = re.compile(spec.asset_pattern_for("fabric"))
 check("pattern fabric 匹配 26.4 fabric", True,
       bool(rx.search("keleserverlink-26.4-fabric-1.0.4.jar")))
@@ -137,7 +136,9 @@ with tempfile.TemporaryDirectory() as d:
     cfg = spec.resolve_runtime_config(srv, cfg)
     check("resolve mc_version", "1.21.1", cfg["minecraft_version"])
     check("resolve loader", "neoforge", cfg["loader"])
-    check("resolve pattern", r"keleserverlink-.*-neoforge-.*\.jar", cfg["asset_pattern"])
+    pattern = re.compile(cfg["asset_pattern"])
+    check("resolve pattern", True, bool(pattern.search("keleserverlink-1.21.1-neoforge-1.1.0-beta3.jar")))
+    check("resolve pattern wrong game", False, bool(pattern.search("keleserverlink-1.20.1-neoforge-1.1.0-beta3.jar")))
 
 with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, "fabric-server-launch-26.4.jar"), "w").close()
@@ -146,8 +147,9 @@ with tempfile.TemporaryDirectory() as d:
     cfg = spec.resolve_runtime_config(srv, cfg)
     check("resolve fabric mc_version", "26.4", cfg["minecraft_version"])
     check("resolve fabric loader", "fabric", cfg["loader"])
-    check("resolve fabric pattern", r"keleserverlink-.*-fabric-.*\.jar",
-          cfg["asset_pattern"])
+    pattern = re.compile(cfg["asset_pattern"])
+    check("resolve fabric pattern", True, bool(pattern.search("keleserverlink-26.4-fabric-1.1.0-beta3.jar")))
+    check("resolve fabric pattern wrong game", False, bool(pattern.search("keleserverlink-26.3-fabric-1.1.0-beta3.jar")))
 
 # 手动指定时不应被检测覆盖
 with tempfile.TemporaryDirectory() as d:

@@ -130,6 +130,11 @@ public final class UpdateChecker {
             return new Result(false,
                     Lang.t("k.b21dac83e9") + CURRENT_VERSION);
         }
+        // /latest 只返回正式版。跨版本先比较版本号，避免把旧正式版当成更新。
+        // 仅同版本重发才需要比较下载文件。
+        if (compare(asset.version(), CURRENT_VERSION) != 0) {
+            return buildResult(asset.tag());
+        }
         RemoteInfo remote = remoteInfo(asset.url());
         String localMd5 = localJarMd5();
         long localSize = localJarSize();
@@ -371,32 +376,8 @@ public final class UpdateChecker {
 
     /** 当前运行的 MC 版本（取不到时回退编译目标版本）。 */
     private static String currentMcVersion() {
-        try {
-            // 不同 MC 版本的 WorldVersion 接口方法名不同（1.x 是 getName()，
-            // 26.x 改成 getId()/name()），用反射逐个尝试，避免编译期绑定。
-            Object ver = net.minecraft.SharedConstants.getCurrentVersion();
-            for (String m : new String[]{"getName", "getId", "name"}) {
-                try {
-                    java.lang.reflect.Method me = ver.getClass().getMethod(m);
-                    Object v = me.invoke(ver);
-                    if (v != null) {
-                        String s = v.toString();
-                        if (!s.isEmpty() && !s.equals("null")) {
-                            return s;
-                        }
-                    }
-                } catch (ReflectiveOperationException | RuntimeException ignored) {
-                    // 试下一个方法
-                }
-            }
-        } catch (Throwable ignored) {
-            // 非预期环境，用编译目标版本兜底
-        }
-        try {
-            return com.kele.serverlink.core.McBridge.get().mcVersion();
-        } catch (Exception ignored) {
-        }
-        return "1.21.1";
+        // 发布包按适配模块命名。例如 26.4.1 服仍需下载 26.4 的包。
+        return com.kele.serverlink.core.McBridge.get().mcVersion();
     }
 
     /**
@@ -588,7 +569,7 @@ public final class UpdateChecker {
     private Result buildResult(String latest) {
         String latestNum = latest.startsWith("v") || latest.startsWith("V")
                 ? latest.substring(1) : latest;
-        if (latestNum.equals(CURRENT_VERSION)) {
+        if (compare(latestNum, CURRENT_VERSION) == 0) {
             return new Result(true, Lang.t("k.634537f25c") + CURRENT_VERSION);
         }
         if (compare(latestNum, CURRENT_VERSION) > 0) {
@@ -604,24 +585,44 @@ public final class UpdateChecker {
      * @return 负数 = a 旧，0 = 相同，正数 = a 新
      */
     static int compare(String a, String b) {
+        Matcher left = RELEASE.matcher(a);
+        Matcher right = RELEASE.matcher(b);
+        if (left.matches() && right.matches()) {
+            for (int i = 1; i <= 3; i++) {
+                int result = Integer.compare(parseInt(left.group(i)), parseInt(right.group(i)));
+                if (result != 0) return result;
+            }
+            int stage = Integer.compare(stage(left.group(4)), stage(right.group(4)));
+            return stage != 0 ? stage : Integer.compare(parseInt(left.group(5)), parseInt(right.group(5)));
+        }
+        // 兼容旧的非标准标签。
         String[] pa = a.split("[.\\-+]");
         String[] pb = b.split("[.\\-+]");
-        int n = Math.max(pa.length, pb.length);
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < Math.max(pa.length, pb.length); i++) {
             int va = i < pa.length ? parseInt(pa[i]) : 0;
             int vb = i < pb.length ? parseInt(pb[i]) : 0;
-            if (va != vb) {
-                return Integer.compare(va, vb);
-            }
+            if (va != vb) return Integer.compare(va, vb);
         }
         return 0;
     }
 
+    private static final Pattern RELEASE = Pattern.compile(
+            "(?i)v?(\\d+)\\.(\\d+)\\.(\\d+)(?:[-.]?(alpha|beta|rc)[.-]?(\\d*))?(?:\\+.+)?");
+
+    private static int stage(String name) {
+        if (name == null) return 3;
+        return switch (name.toLowerCase(java.util.Locale.ROOT)) {
+            case "alpha" -> 0;
+            case "beta" -> 1;
+            default -> 2; // rc
+        };
+    }
+
     private static int parseInt(String s) {
+        if (s == null || s.isEmpty()) return 0;
         try {
             return Integer.parseInt(s);
         } catch (NumberFormatException e) {
-            // 预发布后缀（如 rc1）按 0 处理，不比正式版新
             return 0;
         }
     }

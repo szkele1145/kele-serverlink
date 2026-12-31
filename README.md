@@ -4,14 +4,11 @@
 
 不用装 MCDR，不用开 RCON，不用占端口。放到 `mods/` 里、改一行配置就能用。
 
-- 支持 **Fabric 26.1 / 26.2 / 26.3 / 26.4 / 1.20.1**、**Forge 1.20.1**、
-  **NeoForge 1.21.1**（7 个平台 jar，命名 `keleserverlink-<游戏版本>-<加载器>-<模组版本>.jar`）
+- **1.1.0-beta3** 支持 Fabric 1.20.1、26.1、26.2、26.3、26.4 和 NeoForge 1.21.1。Forge 1.20.1 停留在 beta1。
 - 支持 **QQ / Telegram / Discord 三平台**，可同时接入、互不干扰
 - 只装**服务端**，客户端什么都不用装
 - Windows / Linux 都行，单端口面板服也能用
-- **当前版本 v1.0.5**：全平台功能对齐 —— 1.21.1 NeoForge / 1.20.1 双端补齐
-  Telegram、Discord、多通道、配置编辑、自检报告；Telegram / Discord 连接
-  稳定性修复（分段消息、Gateway 重连、假死检测）
+- [正式版 v1.0.5](https://github.com/szkele1145/kele-serverlink/releases/latest) · [测试版 v1.1.0-beta3](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta3) · [更新说明](docs/ServerLink-1.1.0-beta3.md)
 
 ---
 
@@ -20,8 +17,10 @@
 ### 第 1 步：把 jar 放进服务端
 
 ```
-服务器目录/mods/keleserverlink-1.21.1-neoforge-1.0.0.jar
+服务器目录/mods/keleserverlink-1.21.1-neoforge-1.1.0-beta3.jar
 ```
+
+Fabric 服务端还需安装对应游戏版本的 Fabric API。升级前先停服，备份配置和旧 jar，确保 mods 目录中只保留一个 ServerLink 版本。
 
 ### 第 2 步：启动一次服务器
 
@@ -113,7 +112,8 @@ connector:
 | `#TPS` | 服务器性能 |
 | `#排行 在线\|发言\|死亡` | 玩家排行榜 |
 | `#执行 <MC命令>` | 远程执行服务器命令（管理员） |
-| `#状态` | 一屏健康面板 |
+| `#状态` | 查看模组连接、机器人标识和出站统计 |
+| `#服务器状态` 或 `#状态图` | 查看服务器在线人数和性能图表 |
 | `#帮助` | 全部命令 |
 | `#klsl` | 项目信息 / 免责声明 |
 | `#配置检验` | 检查配置有没有写错（管理员） |
@@ -194,29 +194,30 @@ connector:
 
 | 游戏版本 | 加载器 | 文件 |
 |---|---|---|
-| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.1.0-beta1.jar` |
-| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.1.0-beta1.jar` |
-| 1.20.1 | Forge | `keleserverlink-1.20.1-forge-1.1.0-beta1.jar` |
-| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.1.0-beta1.jar` |
+| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.1.0-beta3.jar` |
+| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.1.0-beta3.jar` |
+| 1.20.1 | Forge（已停更） | `keleserverlink-1.20.1-forge-1.1.0-beta1.jar` |
+| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.1.0-beta3.jar` |
 
-GitHub 侧：[Releases · v1.1.0-beta1](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta1)
-（7 个平台 jar + MCDR 更新插件 `kele_mod_updater-v1.1.mcdr`）；Modrinth 侧按游戏版本/加载器自动匹配。
+[下载 v1.1.0-beta3](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta3) 提供 6 个模组 jar、可选的 MCDR 更新器 `kele_mod_updater-v1.2.1.mcdr` 和 SHA256SUMS。Forge 用户可下载 [beta1](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta1)。
 
-### v1.1.0-beta1 新功能（当前测试版）
+### v1.1.0 测试版功能
+
+群管理员可用 `#工单 列表` 查看待处理记录。请先配置私密的管理会话，详见[工单管理说明](docs/ServerLink-1.1.0-beta2.md)。
 
 | 功能 | 群里怎么用 | 说明 |
 |---|---|---|
 | 在线统计图 | `#在线统计`、`#在线统计 6h`、`#在线统计 今天`、`#在线统计 昨天`、`#在线统计 7d`、`#在线统计 12-20 12-25` | 每分钟采样，保留 90 天。曲线平滑，橙色为关服时段，空白表示无记录 |
-| 服务器状态图 | `#状态图` 或群内 `#状态` | 在线人数、TPS、内存、玩家头像 |
+| 服务器状态图 | `#状态图` 或 `#服务器状态` | 在线人数、TPS、内存、玩家头像 |
 | 性能统计图 | `#性能统计 24h` | TPS、MSPT、堆内存历史曲线 |
 | 玩家档案 | `#查玩家 Steve` | 在线时长、死亡、消息数、首次与最近上线 |
 | 上周报告 | `#周报` | 活跃玩家、环比、人时、最高在线 |
 | 白名单申请 | `#申请 Steve 建筑生存` | 管理员 `#通过 编号` 或 `#拒绝 编号` |
-| 反馈与举报 | `#反馈 内容`、`#举报 内容`，游戏内 `/kele feedback 内容` | 管理员 `#回复 编号 内容`、`#结单 编号` |
+| 反馈与举报 | `#反馈 内容`、`#举报 内容`，游戏内 `/kelefeedback 内容` | 管理员 `#回复 编号 内容`、`#结单 编号` |
 | 多服互联 | 配 `shared_dir` 后自动互通，`#全服状态` 查看各服 | 需管理员配置共享目录 |
 | Discord 身份组 | 绑定后自动同步，`#同步身份组` 手动触发 | 需配置服务器 ID 与身份组 ID |
 
-**统计图说明**：默认查最近 24 小时，最多 90 天。曲线按时段取平均，峰值取实际采样值。日期区间包含首尾两天，按服务器时区计算。Telegram、Discord 与外部 OneBot 支持发图；官方 QQ 与发图失败时返回文字报告。
+**统计图说明**：默认查最近 24 小时，最多 90 天。曲线按时段取平均，峰值取实际采样值。日期区间包含首尾两天，按服务器时区计算。Telegram、Discord、外部 OneBot、QQ 官方直连和内置转接器均支持群聊发图，发图失败时返回文字报告。
 
 **默认关闭**：白名单申请、多服互联、Discord 身份组、每日与每周报告都需要在配置里显式开启，避免升级后意外触发。
 
@@ -259,7 +260,7 @@ system:
 
 ## 📄 免责声明
 
-本模组为开源软件（MIT），按「现状」提供，不附带任何担保。使用即表示你理解：
+本模组采用 [CC BY-NC-ND 4.0](mod/LICENSE) 许可，按「现状」提供，不附带任何担保。使用即表示你理解：
 
 - QQ 与游戏聊天互通意味着群里内容会出现在服务器内，请自行管理群成员与权限；
 - 本模组可远程执行游戏命令（有黑名单但无法穷举），误用/滥用后果由使用者承担；

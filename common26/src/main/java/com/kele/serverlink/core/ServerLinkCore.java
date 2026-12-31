@@ -485,6 +485,14 @@ public class ServerLinkCore {
                             gateway.sendGroupMessage(id,List.of(Segment.image("base64://"+java.util.Base64.getEncoder().encodeToString(image))));
                             return;
                         }
+                        if ("QQ".equals(platform) && wsApi != null && idMapper != null) {
+                            // 官方 WS 和内置 OneBot 共用官方 API，槽位号优先于虚拟群号。
+                            String openid = idMapper.openidOfSlot(id);
+                            if (openid == null || openid.isBlank()) openid = idMapper.toOpenid(id);
+                            if (openid == null || openid.isBlank()) throw new IllegalStateException("缺少群 OpenID");
+                            wsApi.sendGroupPng(openid, image);
+                            return;
+                        }
                         var gw = gatewayManager.get(platform);
                         if (gw instanceof com.kele.serverlink.telegram.TelegramGateway tg && tg.sendChart(id,image)) return;
                         if (gw instanceof com.kele.serverlink.discord.DiscordGateway dc && dc.sendChart(id,image)) return;
