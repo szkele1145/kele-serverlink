@@ -1,38 +1,8 @@
 kele's ServerLink
-Copyright (c) 2026 kele
 
-This work is licensed under the Creative Commons
-Attribution-NonCommercial-NoDerivatives 4.0 International License
-(CC BY-NC-ND 4.0).
+本模块使用共享源码，许可范围、上游署名和组合分发条件见仓库根目录 LICENSE。
+投票与 QQ 表情映射采用 GPL-3.0-only，其他未单独标注的 kele 原创内容采用
+CC BY-NC-ND 4.0。第三方内容保留其许可。
 
-To view a copy of this license, visit:
-  https://creativecommons.org/licenses/by-nc-nd/4.0/
-or send a letter to:
-  Creative Commons, PO Box 1866, Mountain View, CA 94042, USA
-
-------------------------------------------------------------------
-中文说明（English license text above prevails）
-------------------------------------------------------------------
-
-在 CC BY-NC-ND 4.0 下，你可以：
-
-  ✅ 自由地分享 —— 以任何媒介或格式复制和分发本作品
-     （例如放进整合包、附在服务器包里分发）
-
-  ✅ 只要遵守署名（保留作者与原仓库链接）
-
-在 CC BY-NC-ND 4.0 下，你不可以：
-
-  ❌ 演绎 / 二创 —— 不得对本作品进行改编、修改、再创作，
-     也不得基于本作品创作衍生作品
-  ❌ 商业使用 —— 不得将本作品用于商业目的
-     （包括但不限于付费整合包、付费服务器、付费下载站）
-
-本软件按「现状」提供，不附带任何明示或暗示的担保。
-作者不对使用本软件造成的任何损失承担责任。
-
-------------------------------------------------------------------
-
-Third-party components bundled or linked at runtime retain their own
-licenses (Minecraft / NeoForge / Gson / Netty, etc.). This license
-covers only the original code of this project.
+See ../LICENSE and ../LICENSES/GPL-3.0-only.txt.
+https://github.com/szkele1145/kele-serverlink/blob/main/LICENSE

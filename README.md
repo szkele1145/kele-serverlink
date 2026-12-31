@@ -254,13 +254,13 @@ system:
 
 ## 🙏 致谢
 
-本模组的产品思路与功能设计参考了 MCDReforged 插件 **GUGUBot** —— 一个在 MC 服务器上长期运行的 QQ 与 Minecraft 聊天互通方案。
+投票逻辑和 QQ 表情映射改编自 MCDReforged 插件 [GUGUBot v2.2.4](https://github.com/PFingan-Code/PF-GUGUBot/tree/v2.2.4) —— 一个在 MC 服务器上长期运行的 QQ 与 Minecraft 聊天互通方案。
 
 特别感谢 GUGUBot 项目及其作者提出的原始思路，以及围绕它形成的社区。
 
 ## 📄 免责声明
 
-本模组采用 [CC BY-NC-ND 4.0](mod/LICENSE) 许可，按「现状」提供，不附带任何担保。使用即表示你理解：
+本模组按[组件分别授权](LICENSE)，按「现状」提供，不附带任何担保。使用即表示你理解：
 
 - QQ 与游戏聊天互通意味着群里内容会出现在服务器内，请自行管理群成员与权限；
 - 本模组可远程执行游戏命令（有黑名单但无法穷举），误用/滥用后果由使用者承担；
@@ -271,11 +271,7 @@ system:
 
 ## 📜 许可证
 
-**CC BY-NC-ND 4.0**（署名 - 非商业性使用 - 禁止演绎），见 [mod/LICENSE](mod/LICENSE)。
+- 投票模块、QQ 表情映射及相关资源与生成脚本采用 [GNU GPLv3](LICENSES/GPL-3.0-only.txt)。
+- 其余未单独标注的 kele 原创内容沿用 [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/)。第三方内容保留原许可。
 
-- ✅ 可以原样分享（整合包、服务器包都可以放）
-- ❌ 不可以二次创作 / 修改后再发布
-- ❌ 不可以商用
-- 必须保留作者署名与原仓库链接
-
-完整条款：<https://creativecommons.org/licenses/by-nc-nd/4.0/>
+具体文件和上游来源见[分项许可说明](LICENSE)。当前构建会把两部分编译到同一 JAR。解决整包授权兼容性之前，请勿分发该组合构建。

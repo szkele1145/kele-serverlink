@@ -1,6 +1,6 @@
 modLoader = "javafml"
 loaderVersion = "[4,)"
-license = "CC-BY-NC-ND-4.0"
+license = "LicenseRef-ServerLink-Mixed"
 
 [[mods]]
 modId = "keleserverlink"

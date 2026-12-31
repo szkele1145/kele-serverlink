@@ -1,0 +1,46 @@
+kele's ServerLink — 分项许可 / Component licensing
+Copyright (c) 2026 kele and respective contributors
+https://github.com/szkele1145/kele-serverlink
+
+1. GNU General Public License version 3 (GPL-3.0-only)
+
+以下范围适用于 common 和 common26 两套源码，路径相对于各自的 src/main 目录。
+
+  java/com/kele/serverlink/vote/*.java
+  java/com/kele/serverlink/util/QQEmoji.java
+  resources/keleserverlink/lang/*.json 中由上述 Java 文件引用的投票和表情条目
+
+仓库中的 tests/gen_emoji.py 和 tests/data/qq_emoji.json 同样采用 GPL-3.0-only。
+完整条款见 LICENSES/GPL-3.0-only.txt。下文的非商业和禁止演绎限制不适用于 GPL 部分。
+
+来源与改动 / Attribution and changes
+PF-GUGUBot v2.2.4, XueK__, LoosePrince and contributors
+https://github.com/PFingan-Code/PF-GUGUBot/tree/v2.2.4/GUGUbot/gugubot
+  logic/system/vote.py
+  utils/vote_manager.py
+  constant/qq_emoji_map.py
+
+ServerLink contributors adapted the voting logic to Java and converted the QQ
+face mapping for localized messages on 2026-12-05. The data and generator
+were separated from the legacy plugin history on 2026-12-31.
+The GPL-covered components are provided without warranty, to the extent
+permitted by law. See the GNU GPL version 3 for details.
+
+2. Creative Commons BY-NC-ND 4.0 International (CC-BY-NC-ND-4.0)
+
+除另有标注的部分外，本项目其余由 kele 享有版权的原创内容继续采用此许可。
+可在署名并遵守条款的情况下非商业性分享未改编内容。可非商业性地制作和
+复制改编内容，但本许可不允许分享改编内容。完整条款见
+https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode
+Other original material owned by kele, except where separately marked,
+remains under CC BY-NC-ND 4.0. Third-party rights are not relicensed.
+Noto Sans SC retains its own license in keleserverlink/fonts/OFL.txt.
+
+3. 组合分发 / Combined distribution
+
+各部分分别授权，不能为整个项目任选一种许可。投票和表情代码目前与其他
+模组代码编译在同一 JAR 中。若组合构成 GPL 覆盖的单一作品，分发时必须
+能按 GPLv3 授权整体并提供对应源码。CC BY-NC-ND 的限制与此不兼容。
+在解决兼容性或取得额外授权前，请勿分发此组合构建。
+This notice grants no exception to the GPL. Do not distribute a combined
+build until the licensing requirements for the whole work are satisfied.

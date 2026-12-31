@@ -9,7 +9,7 @@
     "homepage": "https://github.com/szkele1145/kele-serverlink",
     "sources": "https://github.com/szkele1145/kele-serverlink"
   },
-  "license": "CC-BY-NC-ND-4.0",
+  "license": "LicenseRef-ServerLink-Mixed",
   "environment": "server",
   "entrypoints": {
     "main": ["com.kele.serverlink.fabric.KeleServerLinkFabric"]

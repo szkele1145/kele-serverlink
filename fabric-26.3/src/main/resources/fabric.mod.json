@@ -5,7 +5,7 @@
   "name": "Kele ServerLink",
   "description": "Server-side two-way chat between Minecraft, QQ, Telegram and Discord.",
   "authors": ["szkele1145"],
-  "license": "CC-BY-NC-ND-4.0",
+  "license": "LicenseRef-ServerLink-Mixed",
   "environment": "server",
   "entrypoints": {
     "main": ["com.kele.serverlink.fabric.KeleServerLinkFabric"]

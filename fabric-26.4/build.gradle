@@ -67,3 +67,9 @@ processResources {
         expand buildTime: buildStamp
     }
 }
+
+// Include the component notice and unmodified GPL text in binary and source jars.
+tasks.withType(Jar).configureEach {
+    from('../LICENSE')
+    from('../LICENSES/GPL-3.0-only.txt') { into 'LICENSES' }
+}

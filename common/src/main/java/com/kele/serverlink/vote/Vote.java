@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Adapted from PF-GUGUBot v2.2.4 by ServerLink contributors, 2026-12-05.
+// See LICENSE for authors, upstream files and changes.
 package com.kele.serverlink.vote;
 
 import java.util.Collections;
