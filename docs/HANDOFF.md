@@ -1,145 +1,152 @@
 # kele's ServerLink 交接文档
 
-> **项目**：单个 NeoForge mod「kele's ServerLink」—— QQ ⇄ Minecraft 双向聊天互通。
-> 本文档面向零上下文接手者；仓库门面说明见 [README.md](../README.md)。
+> **项目**：Minecraft 服务端模组「kele's ServerLink」—— QQ / Telegram / Discord ⇄ Minecraft
+> 双向聊天互通与群服管理。只装服务端，不用 MCDR、不用 RCON、模组自身不监听端口。
+> 本文档面向零上下文接手者（人或 AI）；用户向说明见 [README.md](../README.md)。
+> 最后更新：2027-01-02（1.1.0-beta3 + 箱子菜单半成品提交后）。
 
 ---
 
-## 一、当前状态（2026-12-05）
+## 一、当前状态
 
-- 仓库名：`szkele1145/kele-serverlink`（原 `gugubot-qq-ws`，已改名）
-- 工程目录：`mod/`（原 `guguchat-mod/`），Java 包 `com.kele.serverlink`
-- modId：`keleserverlink`；配置/数据目录 `config/keleserverlink/`
-- 命令前缀：`#`（配置段 `Kele: command_prefix`）
-- 交付物：`keleserverlink-1.21.1-neoforge-1.0.0.jar`
-- **旧的 MCDR 插件版本已从仓库移除**（`plugin/` 与其 90+ 测试已删，git 历史可追溯）；
-  插件时代文档归档在 [`docs/legacy/`](legacy/)
-- 已通过真机端到端验证：真实 NeoForge 服务器 + OneBot v11 模拟器，覆盖连接、
-  双向转发、全部命令、热重载、模式切换、投票、广播、排行榜
+- 仓库：`szkele1145/kele-serverlink`；Java 包 `com.kele.serverlink`；modId `keleserverlink`
+- 正式版 **v1.0.5**；测试版 **1.1.0-beta3**（Fabric 1.20.1 / 26.1–26.4、NeoForge 1.21.1）；
+  Forge 1.20.1 停留在 beta1 且已停更
+- 配置/数据目录：`config/keleserverlink/`（config.yml、players.json、日志等）
+- 群命令前缀默认 `#`，游戏内命令 `/kele ...`（含 OP 箱子菜单 `/kele menu`）
+- **审核状态（2027-01-02）**：Modrinth 项目 `keleserverlink` 已两次被退回
+  （理由含「纯 AI 模组不能上架」、图标为 AI 生成、许可证问题），已重新提交待审；
+  MC 百科条目提交约 8 天仍在审核中。页面信息栏已标注「包含 AI 生成的代码、资产和文本」
+- **箱子菜单**：已提交为半成品（MenuSystem/MenuConfig/MenuItems/MenuInput），
+  测试 jar 中 7 个版本均含菜单类；防护总体到位（见第五节），未做真人进服点击验证
 
-### 原版功能移植进度（16 项）
+## 二、仓库结构与模块地图
 
-已完成 11 项：绑定、白名单、违禁词、关键词、待办、玩家列表、TPS、执行、帮助、
-状态、重载配置；另加投票、系统开关命令、绑定提醒、活跃白名单、启动指令、
-配置检验、未绑定检查、echo（控制台回显）、延迟离开通知、QQ 表情映射、更新检查。
+「共享业务源码 + 各加载器薄壳」：每个加载器目录是独立 Gradle 工程，
+通过 `sourceSets.main.java.srcDirs += [...]` 把共享源码编进自己的 jar。
 
-**已决定暂不实现（用户确认「当前版本已够用」）**：
-1. 风格系统 —— 把全部回复文案抽成可覆盖的 style 文件（约 1300 行 Python，
-   涉及所有系统文案重构）
-2. 多语言（中/英）—— 同风格系统，文案重构
-3. 不活跃检查 —— 依赖统计 + 活跃白名单，自动清理长期不登录玩家
-4. 跨服广播 bridge —— 多服互联，需自定义网络协议
-5. 插件命令 —— MCDR 插件管理命令，mod 无此概念（不适用）
+| 目录 | 作用 | 共享源码 |
+|---|---|---|
+| `common/` | 1.20.1 系业务源码（约 60 个 Java 文件） | — |
+| `common26/` | 26.x / NeoForge 系业务源码 | 与 common 仅 5 个 Java 文件不同（McBridge、ChatInjector、LocalizedNames、ServerQuery、VoteSystem）+ 语言文件 |
+| `menu/` | 箱子菜单：`src/` 为 MenuSystem/MenuConfig，`classic/components/current/legacy` 为不同映射/组件 API 变体 | 各工程按需拼 |
+| `mod/` | NeoForge 1.21.1 工程（JDK 21，NeoForge 21.1.248） | common26 + menu/legacy + menu/components |
+| `fabric-1.20.1/` | Fabric 1.20.1（JDK 17，Mojang 映射） | common + menu/legacy + menu/classic |
+| `fabric-26.1/` ~ `fabric-26.4/` | Fabric 26.x（JDK 25，去混淆官方名） | common26 + menu/current + menu/components |
+| `forge-1.20.1/` | Forge 1.20.1（停更） | common + menu/legacy + menu/classic |
+| `tests/` | 大量自测/迁移/i18n 辅助脚本（Python + 独立 Java 自测），非正式测试套件 | |
+| `tools/` | 构建脚本、MCDR 桥接/更新器 | |
+| `docs/` | 版本说明、宣传物料；`docs/legacy/` 为 MCDR 插件时代归档 | |
+| `localrepo/` | 本地 Maven 仓库，`mod/build.gradle` 依赖它离线解析 moddev-gradle，**勿删** | |
+| 根目录 jar、`release/` | 已发布交付物，故意保留追踪 | |
 
-### 新功能（原版没有，用户已选定并完成）
-A 定时广播 / B 卡顿告警 / C 玩家排行榜 / G 消息撤回联动
+⚠️ **改共享逻辑必须同步 `common` 与 `common26` 两份**，这是最容易漏的坑。
+两份的差异只应出现在上表 5 个文件与语言资源里；若 diff 扩大，先怀疑漏同步。
 
----
+### 关键类（common / common26 同构）
 
-## 二、构建（本机环境）
+| 区域 | 关键类 | 职责 |
+|---|---|---|
+| 核心 | `core/ServerLinkCore` | 生命周期、连接器装配、热重载、事件路由 |
+| 核心 | `core/McBridge` | 加载器抽象接口，各工程有自己的实现（NeoForgeMcBridge / FabricMcBridge / ForgeMcBridge） |
+| 命令 | `command/CommandSystem` | 群命令分发（#绑定/#执行/#帮助…），文件很大，权限校验在此 |
+| 配置 | `config/YamlConfig`、`config/MiniYaml`、`config/ConfigDiff` | 自实现 YAML（MC 运行时无 YAML 库）、点路径取值、迁移、原子写盘 |
+| 网关 | `gateway/ChatGateway`、`gateway/ChatGatewayManager` | 三平台统一门面 |
+| QQ | `qq/QQGateway`、`qq/OneBotGateway`、`qq/WsGateway`、`qq/EmbeddedGensokyo` | OneBot v11 / 官方 WS / 内置转接器三种接入 |
+| QQ 官方 | `ws/QQOfficialWSClient`、`ws/IdMapper`、`ws/QQTokenManager` | 官方协议、openid→9 位虚拟号映射 |
+| TG/DC | `telegram/TelegramGateway`、`discord/DiscordGateway` | 长轮询 / Gateway WS |
+| 系统 | `system/BoundSystem`、`system/Community`、`system/OnlineReport`、`system/PlayerStats`、`system/BanWordSystem`、`system/KeyWordSystem`、`system/TodoSystem`、`system/Announcer`、`system/UpdateChecker` | 绑定、工单/白名单申请/多服互联、统计图、违禁词、关键词、待办、公告、更新检查 |
+| 投票 | `vote/*` | 关服投票等（GPLv3 部分，见第六节） |
+| MC 侧 | `mc/ChatInjector`、`mc/CommandExecutor`、`mc/ServerQuery` | 系统聊天包注入（免签名验证）、借 RconConsoleSource 捕获命令输出（不涉网络）、直读内存查 TPS/玩家 |
+| 菜单 | `menu/.../MenuSystem`、`MenuConfig`、`MenuInput`、`MenuItems` | OP 箱子菜单：改配置、工单、白名单 |
 
-`GRADLE_USER_HOME=C:\gradle-home`（**不是** `%USERPROFILE%\.gradle`），
-Gradle 8.11 + NeoForge 21.1.248 + JDK 21 均在本地缓存，可离线构建：
+### 线程模型（改动请保持）
 
+- OneBot 事件、官方 WS dispatch 各自独立单线程保序；MC 注入走主线程 `execute`；
+  命令执行/白名单走主线程阻塞执行。网关回调里不要直接碰世界状态。
+
+## 三、构建与多版本测试
+
+每个加载器目录独立构建（无根工程聚合）：
+
+```bash
+# 例：Fabric 26.3（JDK 25）
+cd fabric-26.3 && gradle build
+# NeoForge 1.21.1（JDK 21）；Fabric/Forge 1.20.1（JDK 17）
+cd mod && gradle build
 ```
-$env:GRADLE_USER_HOME='C:\gradle-home'
-C:\gradle-home\wrapper\dists\gradle-8.11-bin\c4te04g51qsyw1bxcb929u7br\gradle-8.11\bin\gradle.bat --offline --no-daemon -p mod build
-```
 
-三个环境陷阱（详见 commit `b79cb97`）：① plugin marker 解析失败 → buildscript 用 files()
-直接引缓存里的 moddev-gradle jar；② foojay resolver 联网失败 → `gradle.properties` 显式指定
-`org.gradle.java.installations.paths=C:/gradle-home/jdk21`；③ 上面这个 GRADLE_USER_HOME。
+- 版本号写在各工程 `build.gradle` 的 `version`，发版需逐个改齐（当前均为 1.1.0-beta3）
+- 作者本机环境：`GRADLE_USER_HOME=C:\gradle-home`，Gradle 8.11 与 JDK 21 在本地缓存，
+  `mod` 工程靠 `localrepo/` + files() 绕开 maven.neoforged.net 直连失败；
+  JVM 直连该域名会被 TLS 中间盒拦，需本地代理（细节见 git 历史 commit `b79cb97`）
+- 冒烟测试方法：起无头服务端装 jar 看加载与 `Done`、正常关服。
+  2027-01-02 已验证 Fabric 1.20.1 与 26.3 可加载 beta3+菜单测试包；
+  Forge/NeoForge/26.1/26.2/26.4 仅做过静态检查。菜单点击交互需真人进服验证
+- OneBot 自测：`python tests/mock_onebot.py`（正向 WS + token 校验 + 动作应答）
 
-**真机验证**（测试服目录 `mod/run/` 需含 eula.txt + server.properties）：
+## 四、配置要点
 
-```
-$env:GRADLE_USER_HOME='C:\gradle-home'
-$env:GRADLE_OPTS='-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=65532 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=65532 "-Dhttp.nonProxyHosts=localhost|127.0.0.1"'
-...\gradle.bat --no-daemon -p mod runServer
-```
+- 主配置 `config/keleserverlink/config.yml`，每项有中文注释；升级自动迁移并生成 `.bak`
+- QQ 三种接入：OneBot 外部（真实 QQ 号，需 NapCat/Lagrange 等）、
+  内置官方转接器（embedded，无外部程序、虚拟号）、官方 WS 直连（虚拟号）。
+  虚拟号用户 `300xxxxxx`、群 `400xxxxxx`，持久化在 `qq_official_ids.json`
+- Telegram/Discord 配置结构与 QQ 同名（`connector.Telegram.*` / `connector.Discord.*`）
+- 默认关闭需显式开启：白名单申请、多服互联（`shared_dir`）、Discord 身份组、日报/周报
+- 群里 `#配置检验` 查配置错误，`#重载配置` / `/kele reload` 热重载，`#测试` 一键自检
 
-> JVM 直连 `maven.neoforged.net` 会被 TLS 中间盒拦（PowerShell 正常），
-> 走本地代理 `127.0.0.1:65532` 才能让 `prepareServerRun` 成功。
+## 五、已知问题（2027-01-02 代码审查摘要，未修复）
 
-OneBot 端自测：`python tests/mock_onebot.py`（正向 WS + token 校验 + 动作应答；
-`tests/mock_cmds.txt` 逐行写命令驱动）。
+完整清单见审查报告（不在仓库内）；按优先级摘录：
 
----
+**权限放大（最优先）**
+1. `#违禁词/#关键词/#待办` 增删无管理员校验，任意群成员可拦截全群、植入自动回复
+2. 普通用户 `#解绑 <他人>` 可把他人移出白名单；绑定无所有权证明，可抢绑 OP 名
+3. 自动绑槽包含管理员群，任意群首条消息可抢占管理槽、全群变管理员；
+   admin 群全员管理员，`friend_is_admin` 时任意私聊者全权
+4. `#执行` 黑名单可被 `execute run stop` 等绕过；监听群为空时接受所有群；
+   TG/DC 私聊可注入全服
 
-## 三、架构要点
+**网关必现 bug**
+5. Discord 心跳首次睡眠公式错误，约 76% 概率连接后 41–82 秒误杀健康连接，线程累积
+6. QQ 官方 WS `reconnectRequested` 残留，重连后约 15 秒误断新连接
+7. OneBot/QQ WS 忽略分片标志，大消息丢事件；Discord token 失效每 5 秒无限重连；
+   OneBot access_token 明文进日志
 
-- **双连接方式**（`connector.QQ.connection.type`）：
-  - `onebot`（默认）：mod 作为 OneBot v11 **客户端主动连出去**（NapCat / Lagrange 等），
-    **不监听端口** → 单端口面板服可用；OneBot 侧提供真实 QQ 号时绑定/加白直接可用。
-  - `ws`：直连 QQ 官方开放平台 WS。官方只给 openid，用 `ws/IdMapper` 虚拟号映射
-    （用户 `100000xxx` / 群 `200000xxx`）+ 配置群号槽位自动绑定。
-  - 取值归一化在 `normalizeMode()`：接受 `official` / `ob11` / `onebot11` 别名。
-- **统一网关门面 `qq/QQGateway`**：上层逻辑只依赖接口，两个实现
-  （`OneBotGateway` / `WsGateway`）保证两种模式对外行为一致；能力差异
-  （成员列表、改名片）由门面方法明确表达，不抛异常、不静默失败。
-- **免 RCON**：`mc/ServerQuery` 直读内存（在线玩家、`getTickTimesNanos()` 算 TPS）；
-  `mc/CommandExecutor` 借 `RconConsoleSource` 的 StringBuffer 捕获命令输出（自建实例，不涉网络）。
-- **QQ→MC 注入**：`mc/ChatInjector` 直接构造 `ClientboundSystemChatPacket`
-  （不走 tellraw 命令，无 brigadier 转义、无命令长度上限）；系统消息**无法撤回**
-  （撤回协议只支持带签名的玩家聊天）→ 违禁词是「注入前拦截」；头部着色走 `Style`。
-- **线程模型**（注释已固化，改动请保持）：
-  | 入口 | 线程 | 语义 |
-  |---|---|---|
-  | OneBot 事件 | 独立 Events 单线程 | 保序、可阻塞（同步等响应会死锁，不能跑在 WS 接收线程） |
-  | 官方 ws dispatch | 独立 Dispatch 单线程 | 保完成序（`ackedSeq` 位点前提） |
-  | MC 注入 | 主线程 `execute`（非阻塞） | 遍历玩家列表安全 |
-  | 命令执行 / 白名单 | 主线程 `executeBlocking` | brigadier 与世界状态 |
-- **配置**：`config/YamlConfig`（点路径 + 类型安全取值 + 原子写盘 + 热重载）；
-  YAML 由 `config/MiniYaml` 自实现（MC 运行时不带 YAML 库，也不为读配置打第三方 jar）。
+**配置/数据**
+8. ConfigEditor 路径尾点可毁整段配置；MiniYaml 静默丢行；配置迁移被校验否决；
+   UpdateChecker 读错配置路径（`update.github_token` vs `system.update.*`）永不生效
+9. BoundSystem 双绑删一、解绑不校验归属；ColorCodes 漏 l/m/n 格式码
 
----
+**菜单（测试 jar 审查）**
+10. 工单回复/结单异步执行前不复查 OP 权限；菜单改任意配置全量 reload 重启 QQ 连接器；
+    白名单添加假成功；基岩版名字（`.Steve`）无法在菜单移除
 
-## 四、历史背景（插件时代，已归档）
+另有热重载丢状态、MCDR 桥接串话、无消息去重、无界队列、投票跨群等问题，详见审查报告。
 
-本项目前身是一个 MCDReforged 插件（依赖 MCDR + 多个前置插件）。重构为单 mod 的原因：
+## 六、许可证现状（如实记录，勿擅自更改）
 
-1. **RCON 依赖**：插件查玩家列表/TPS/执行命令都要 RCON —— 那是对外暴露的管理端口，
-   单端口面板服无法开启。mod 内部直接读内存/调命令系统，彻底不需要 RCON。
-2. **多组件部署**：插件 + 前置插件 + 中间件，运维成本高。单 mod 只需一个 jar。
-3. **注入方式**：插件必须靠额外 mod 注入 PlayerChat 包（有聊天签名验证问题）；
-   mod 直接用系统聊天包，离线服不再报「聊天验证错误」。
+- **投票模块 + QQ 表情映射**（`vote/*.java`、`util/QQEmoji.java` 及相关资源/脚本）：
+  改编自 MCDR 插件 [PF-GUGUBot v2.2.4](https://github.com/PFingan-Code/PF-GUGUBot/tree/v2.2.4)
+  的投票逻辑与表情映射，按上游要求以 **GPL-3.0-only** 授权，署名与分项说明见根目录 `LICENSE`
+- **其余 kele 原创内容**：**CC BY-NC-ND 4.0**（作者意愿：禁止商用、二创、二次分发）
+- **争议点**：两部分编译进同一 JAR，若组合构成 GPL 覆盖的单一作品，
+  整包分发须能按 GPLv3 授权，CC BY-NC-ND 的限制与此不兼容；
+  Modrinth 管理员亦以此为由不接受 All Rights Reserved。
+  解决路径二选一（作者未定）：① 整包认 GPLv3 开源；② 彻底重写 gugubot 衍生逻辑后用 ARR。
+  在解决前，`LICENSE` 已声明请勿分发组合构建
 
-插件时代的详细缺陷记录与设计权衡保留在 [`docs/legacy/`](legacy/)，仅作追溯。
+## 七、待办
 
+- [ ] Modrinth / MC 百科审核结果跟进；被退则按管理员原话逐条改
+- [ ] 许可证路线决策（GPLv3 整包 vs 重写衍生逻辑）
+- [ ] 修复第五节权限链问题（优先级最高）
+- [ ] 菜单真人进服验证（打开/点击/铁砧输入）与 10 号问题修复
+- [ ] Forge/NeoForge/26.1/26.2/26.4 实际启动测试补齐
+- [ ] 历史误提交的日志/数据库仍在 git 历史中（如需彻底清除要做 history rewrite 并强推，慎重）
 
-## 五、附录：功能清单与修复记录
+## 八、历史背景
 
-> 以下是按时间累积的功能清单与缺陷修复记录（含插件时代条目）。
-> 当前 mod 的实际能力以 README 为准，本附录用于追溯设计取舍。
-
-
-- mod 已实现：双向转发（按 group_ids/admin_group_ids 过滤）、绑定系统（players.json 与旧插件格式兼容、
-  原子写盘）、白名单（**原版 /whitelist 命令**，不再依赖 whitelist_api 插件）、违禁词/关键词/待办
-  （JsonStore 基类：原子写盘+并发保护+加载容错）、#玩家列表/#TPS/#执行/#帮助/#重载配置（附热校验）、
-  管理群管理员语义、假人进出过滤、MC→QQ 剥颜色码、**成就/死亡播报**（AdvancementEvent.Earn + 
-  LivingDeathEvent，开关 mc_achievement/mc_death）、**服务器开关机通知**（先通知后断连）、
-  **#执行 高危黑名单**（stop/ban/ban-ip/whitelist off 拒绝从 QQ 执行）。
-- **ws 虚拟号映射已实现**（`ws/IdMapper`，commit `01b0e6c`）：openid → 12 位虚拟号
-  （用户 100000xxx / 群 200000xxx）+ 配置号槽位自动绑定（旧配置无感迁移）+ 计数器兜底
-  （缺 next_user/next_group 时按最大虚拟号+1 重建）+ 虚拟号永不复用；
-  收方向把 ID 归一化为配置形态（槽位号→虚拟号），发方向 WsGateway.IdResolver 翻回 openid。
-- **mod 自查修复的六个缺陷**（12-05）：① 群消息无过滤全进 MC（a757dec）② 私聊回复走 sendToGroup("")
-  必失败（e679616）③ OneBot async 响应被误判失败（e679616）④ admin_group_ids 管理群语义缺失
-  （e679616，管理员判定提前到命令入口一次性算好随 Context 传，防并发竞态）⑤ ws 模式监听过滤
-  把号槽位用户全锁死（087bad0，映射落地前的兜底+一次性警告）⑥ MC→QQ 未剥颜色码 + 假人刷播报
-  （eaddf95）。
-- **mod 待办**：图片/附件收发、投票/风格/跨服 bridge。
-  （真机验证已于 12-05 完成：Gradle 走本地代理 `GRADLE_OPTS` JVM 参数 →
-  `prepareServerRun` + `runServer` 全通，服务器 `Done (5.787s)` 启动、mod 完整加载、
-  OneBot 客户端指数退避重连正常。真机抓到 3 个编译期无法发现的缺陷并已修复
-  （commit `1265575`）：① 抽象事件类 AdvancementEvent 不能注册监听器 → mod 加载即崩；
-  ② MiniYaml stripComment 返回值被丢弃 → 行内注释残留进值；③ 配置空占位「- 」解析成
-  空 Map → String.valueOf 变 "{}" 凭空造出目标群。验证方法与环境陷阱见 git log。）
-- 用户约束：**mod 不占端口**（面板服）；Linux 必须支持；gensokyo exe 是 Windows 专用 → 不内嵌。
-- gensokyo 坑（12-05 实测）：它自动补全 config.yml 后**回写会把 `visual_prefixs` 的列表项排到文件
-  末尾**，YAML 结构断裂 → 下次启动报 `yaml: line 2: did not find expected key`。解法：用户用完整
-  模板配置，不要让它触发回写。正向 WS 服务端需 QQ 凭证有效才注册路由。
-
-**以下旧内容描述 MCDR 插件侧（仍有效，插件代码未删）；mod 侧以本节为准。**
-
----
+前身是 MCDReforged 插件（依赖 MCDR + 前置插件 + RCON），因 RCON 暴露管理端口、
+多组件部署、聊天签名验证等问题重构为单 mod。插件时代文档归档在 `docs/legacy/`，
+仅作追溯；旧插件代码已从仓库移除，git 历史可查。

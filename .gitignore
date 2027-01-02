@@ -1,34 +1,34 @@
-# Python（tests/ 下的辅助脚本）
+# ===== 构建产物（所有模块通用）=====
+build/
+.gradle/
+run/
+out/
+*.class
+
+# ===== 日志 =====
+logs/
+*.log
+*.log.gz
+mock_cmds.txt
+
+# ===== 本地解包/测试残留（勿提交）=====
+_mcjar/
+_srcjar/
+gs-test/
+work/
+attachments/
+
+# ===== Python（tests/ 下的辅助脚本）=====
 __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Gradle 构建产物（jar 交付物保留在根目录，不忽略）
-mod/build/
-mod/run/
-mod/.gradle/
-.gradle/
-
-# 本地测试日志
-*.log
-mock_cmds.txt
-
-# IDE
+# ===== IDE / 系统 =====
 .idea/
 .vscode/
 *.iml
-
-# 系统
 Thumbs.db
 .DS_Store
 
-# 运行期生成的附件目录
-attachments/
-
-# 根目录临时构建输出（投票自测编译产物）
-/build/
-
-# 26.x Fabric 模块的 Gradle 构建产物
-fabric-26.*/build/
-fabric-26.*/.gradle/
-fabric-26.*/run/
+# 注意：根目录与 release/ 下的已发布 jar 是交付物，故意保留追踪，不忽略。
+# localrepo/ 是 mod 构建依赖的本地 Maven 仓库（见 mod/build.gradle），同样保留。

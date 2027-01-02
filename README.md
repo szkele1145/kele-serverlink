@@ -10,6 +10,19 @@
 - Windows / Linux 都行，单端口面板服也能用
 - [正式版 v1.0.5](https://github.com/szkele1145/kele-serverlink/releases/latest) · [测试版 v1.1.0-beta3](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta3) · [更新说明](docs/ServerLink-1.1.0-beta3.md)
 
+
+## 🧩 支持版本矩阵
+
+| Minecraft | 加载器 | 模组版本 | 状态 |
+|---|---|---|---|
+| 26.1 / 26.2 / 26.3 / 26.4 | Fabric（需 Fabric API） | 1.1.0-beta3 | 测试版 |
+| 1.21.1 | NeoForge | 1.1.0-beta3 | 测试版 |
+| 1.20.1 | Fabric（需 Fabric API） | 1.1.0-beta3 | 测试版 |
+| 1.20.1 | Forge | 1.1.0-beta1 | 已停更，不再更新 |
+
+正式版为 v1.0.5。1.1.0 仍在 beta，新增箱子菜单（`/kele menu`）等功能，
+升级前请备份 `config/keleserverlink/`。
+
 ---
 
 ## 🚀 懒人版三步安装
@@ -258,6 +271,25 @@ system:
 ### MCDR 服务器多开用户
 
 装 `kele_mod_updater-v1.1.mcdr`（先将旧包移出 plugins，勿同时加载）后可在群里发一条命令给所有服自动更新 mod —— 插件自动识别游戏版本和加载器、下载对应 jar、备份旧版。
+
+
+## 🛠️ 从源码构建（开发者）
+
+仓库按「共享业务源码 + 各加载器薄壳」组织，完整说明见[交接文档](docs/HANDOFF.md)：
+
+| 目录 | 内容 |
+|---|---|
+| `common/` | 1.20.1 系共享源码（Fabric/Forge 1.20.1 用） |
+| `common26/` | 26.x / NeoForge 1.21.1 系共享源码（与 common 仅少数文件不同） |
+| `menu/` | 箱子菜单（MenuSystem/MenuConfig + 各映射变体） |
+| `mod/` | NeoForge 1.21.1 工程 |
+| `fabric-1.20.1/`、`fabric-26.1/` ~ `fabric-26.4/` | 各 Fabric 工程 |
+| `forge-1.20.1/` | Forge 工程（停更） |
+| `tests/`、`tools/`、`docs/` | 自测脚本、构建辅助、文档 |
+
+每个加载器目录是独立 Gradle 工程，进去执行 `gradle build` 即可
+（26.x 需 JDK 25，1.21.1 需 JDK 21，1.20.1 需 JDK 17）。
+改共享逻辑时注意 `common` 与 `common26` 两份源码要同步。
 
 ## 🙏 致谢
 
