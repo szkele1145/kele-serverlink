@@ -2690,10 +2690,16 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                     });return 1;
                 })));
         }
+        // 根节点不设权限：/kelemenu（及别名 /kele menu）对所有玩家开放（普通玩家只有反馈/工单菜单，
+        // OP 是完整管理菜单）；其余子命令逐个 requires OP，不能靠根节点兜底。
         var root = com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("kele")
-                .requires(com.kele.serverlink.core.McBridge.get().commandPermission())
                 .executes(ctx -> {
+                    if (!com.kele.serverlink.core.McBridge.get().commandPermission().test(ctx.getSource())) {
+                        ctx.getSource().sendSuccess(() -> Component.literal(
+                                "/kelemenu · 打开反馈与工单菜单"), false);
+                        return 1;
+                    }
                     ctx.getSource().sendSuccess(() -> Component.literal(
                             com.kele.serverlink.util.Lang.tl(
                                     com.kele.serverlink.util.Lang.current(), "kele.version",
@@ -2701,12 +2707,23 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                     return 1;
                 });
 
-        // /kele menu —— OP 管理菜单。文字输入在铁砧名称栏完成。
+        // /kelemenu —— 主入口：OP 打开管理菜单，普通玩家打开反馈/工单菜单。
+        // /kele menu 保留为别名。文字输入在铁砧名称栏完成。
+        dispatcher.register(net.minecraft.commands.Commands.literal("kelemenu")
+                .executes(ctx -> {
+                    var player = ctx.getSource().getPlayerOrException();
+                    if (menuSystem == null) {
+                        player.sendSystemMessage(Component.literal("菜单尚未初始化"));
+                        return 0;
+                    }
+                    menuSystem.openMain(player);
+                    return 1;
+                }));
         root.then(net.minecraft.commands.Commands.literal("menu")
                 .executes(ctx -> {
                     var player = ctx.getSource().getPlayerOrException();
                     if (menuSystem == null) {
-                        player.sendSystemMessage(Component.literal("管理菜单尚未初始化"));
+                        player.sendSystemMessage(Component.literal("菜单尚未初始化"));
                         return 0;
                     }
                     menuSystem.openMain(player);
@@ -2714,7 +2731,8 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                 }));
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
-                .<net.minecraft.commands.CommandSourceStack>literal("help").executes(ctx -> {
+                .<net.minecraft.commands.CommandSourceStack>literal("help")
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission()).executes(ctx -> {
                     String v = com.kele.serverlink.command.CommandSystem.VERSION;
                     String L = com.kele.serverlink.util.Lang.current();
                     ctx.getSource().sendSuccess(() -> Component.literal(String.join("\n",
@@ -2722,7 +2740,7 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                             "",
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.ver"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.help"),
-                            "en_us".equals(L) ? "/kele menu · Server management" : "/kele menu · 配置、工单与白名单",
+                            "en_us".equals(L) ? "/kelemenu · Server management" : "/kelemenu · 配置、工单与白名单（普通玩家为反馈与工单）",
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.reload"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.status"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.lang"),
@@ -2736,6 +2754,7 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
         // /kele language <code> —— 切换全局默认语言（群内用 #语言）
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("language")
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission())
                 .executes(ctx -> {
                     ctx.getSource().sendSuccess(() -> Component.literal(
                             com.kele.serverlink.util.Lang.setLanguage("")), false);
@@ -2753,7 +2772,8 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                         })));
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
-                .<net.minecraft.commands.CommandSourceStack>literal("reload").executes(ctx -> {
+                .<net.minecraft.commands.CommandSourceStack>literal("reload")
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission()).executes(ctx -> {
                     try {
                         reloadAll();
                         ctx.getSource().sendSuccess(
@@ -2766,7 +2786,8 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                 }));
 
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
-                .<net.minecraft.commands.CommandSourceStack>literal("status").executes(ctx -> {
+                .<net.minecraft.commands.CommandSourceStack>literal("status")
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission()).executes(ctx -> {
                     String msg = Lang.t("k.87d4fe49d9") + mode
                             + (embeddedOneBot ? Lang.t("k.b69ef8d5f5") : "")
                             + Lang.t("k.1374af5db9") + (gateway != null && gateway.isConnected()
@@ -2791,7 +2812,8 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
 
         // /kele test —— 一键自检（群里 #测试 的游戏内等价命令，v1.0.4）
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
-                .<net.minecraft.commands.CommandSourceStack>literal("test").executes(ctx -> {
+                .<net.minecraft.commands.CommandSourceStack>literal("test")
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission()).executes(ctx -> {
                     String out2 = commandSystem != null
                             ? commandSystem.selfTestText() : "配置系统未初始化";
                     final String msg2 = out2;
@@ -2803,6 +2825,7 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
         // 1.20.1 命令树不序列化给客户端校验，直接用 Brigadier 原生贪婪参数。
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("setconfig")
+                .requires(com.kele.serverlink.core.McBridge.get().commandPermission())
                 .then(com.mojang.brigadier.builder.RequiredArgumentBuilder
                         .<net.minecraft.commands.CommandSourceStack, String>argument(
                                 "args",

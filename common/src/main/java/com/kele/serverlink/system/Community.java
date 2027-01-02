@@ -47,12 +47,19 @@ public final class Community {
     private Properties load(Path f) throws IOException {
         Properties p=new Properties();try(var in=Files.newInputStream(f)){p.load(in);}return p;
     }
-    record Entry(String id,String kind,String state,long created,String sender,String body,String answer,String closing) {}
+    record Entry(String id,String kind,String state,long created,String sender,String body,String answer,String closing,String owner) {}
     private record Inbox(List<Entry> rows,int skipped) {}
 
     // 原有群聊列表包含入服申请。游戏内工单页只列反馈与举报。
     synchronized List<Entry> tickets(String filter) throws IOException {
         return scan(filter,true).rows();
+    }
+
+    /** 玩家菜单：只列本人提交的反馈/举报/工单，owner 形如 Game:<uuid>。 */
+    synchronized List<Entry> mine(String owner) throws IOException {
+        List<Entry> rows=new ArrayList<>();
+        for(Entry e:scan("全部",true).rows()) if(owner.equals(e.owner())) rows.add(e);
+        return rows;
     }
 
     private Inbox scan(String filter,boolean ticketsOnly) throws IOException {
@@ -63,10 +70,10 @@ public final class Community {
                 String id=q.getProperty("id",""),state=q.getProperty("state",""),kind=q.getProperty("kind","");
                 if(!id.matches("[a-f0-9]{11}") || !file.getFileName().toString().equals(id+".properties") || state.isBlank() || kind.isBlank()){skipped++;continue;}
                 if(!filter.equals("全部") && !filter.equals(state)) continue;
-                if(ticketsOnly && !kind.equals("反馈") && !kind.equals("举报")) continue;
+                if(ticketsOnly && !kind.equals("反馈") && !kind.equals("举报") && !kind.equals("工单")) continue;
                 long created=q.containsKey("created")?Long.parseLong(q.getProperty("created")):Files.getLastModifiedTime(file).toMillis();
                 rows.add(new Entry(id,kind,state,created,q.getProperty("sender",""),q.getProperty("body",""),
-                        q.getProperty("answer",""),q.getProperty("closing","")));
+                        q.getProperty("answer",""),q.getProperty("closing",""),q.getProperty("owner","")));
             } catch(IOException|IllegalArgumentException badRecord){skipped++;}
         }
         rows.sort(Comparator.comparingLong(Entry::created).reversed().thenComparing(Entry::id));
@@ -119,7 +126,8 @@ public final class Community {
                 if(admin) return inbox(args,prefix);
                 return "请使用 "+query+"编号 查询本人提交的记录。列表仅限管理员查看。";
             }
-            if(sub.equals("申请") || sub.equals("反馈") || sub.equals("举报")) {
+            if(sub.equals("申请") || sub.equals("反馈") || sub.equals("举报") || sub.equals("新建工单")) {
+                String kind=sub.equals("新建工单")?"工单":sub;
                 boolean apply=sub.equals("申请");
                 if(apply && !cfg.getBoolean("system.community.approval",false)) return "未启用审批，请使用 "+prefix+"绑定 Steve";
                 if(apply && !localMode && !staff.startsWith(ctx.platform+":")) return "请在与审核群相同的平台申请。";
@@ -144,12 +152,12 @@ public final class Community {
                 String id;
                 do { id=UUID.randomUUID().toString().substring(0,12).replace("-","");
                 } while(Files.exists(dir.resolve(id+".properties")));
-                Properties q=new Properties();q.setProperty("id",id);q.setProperty("kind",sub);q.setProperty("owner",owner);
+                Properties q=new Properties();q.setProperty("id",id);q.setProperty("kind",kind);q.setProperty("owner",owner);
                 q.setProperty("created",Long.toString(System.currentTimeMillis()));
                 q.setProperty("sender",clean(ctx.displayName==null?"":ctx.displayName));
                 q.setProperty("source",sid);q.setProperty("body",clean(args));q.setProperty("name",name);q.setProperty("state","待处理");
                 save(dir.resolve(id+".properties"),q);
-                if(!localMode) notifyQuietly(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"工单回复 "+id+" 内容 或 "+prefix+"工单结单 "+id)+"\n待处理："+prefix+"工单 列表");
+                if(!localMode) notifyQuietly(staff,kind+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"工单回复 "+id+" 内容 或 "+prefix+"工单结单 "+id)+"\n待处理："+prefix+"工单 列表");
                 return "已登记 "+id+"，查询："+query+id;
             }
             String[] parts=args.split("\\s+",2);String id=parts[0];

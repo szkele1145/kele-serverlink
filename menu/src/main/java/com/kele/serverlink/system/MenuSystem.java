@@ -20,7 +20,10 @@ import net.minecraft.world.item.Items;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -48,6 +51,10 @@ public final class MenuSystem {
     });
     private ScheduledFuture<?> pendingReload;
     private ServerPlayer reloadNotice;
+    // 玩家菜单提交冷却（防刷）：每人 20 秒最多提交一条；另有 Community 的
+    // 「5 条待处理上限」和 300 字上限兜底。仅菜单路径，命令路径不受影响。
+    private static final long SUBMIT_COOLDOWN_MS = 20_000;
+    private final Map<UUID, Long> lastSubmit = new HashMap<>();
 
     public MenuSystem(YamlConfig config, Runnable reload, Community community,
                       WhitelistManager whitelist, MinecraftServer server, Executor reportIO) {
@@ -59,13 +66,19 @@ public final class MenuSystem {
         this.reportIO = reportIO;
     }
 
-    /** Permission only (no screen identity); server thread only. */
-    private boolean permitted(ServerPlayer p) {
+    /** 在线且可操作（普通玩家菜单的门槛）；server thread only. */
+    private boolean present(ServerPlayer p) {
         return server.isRunning() && server.getPlayerList().getPlayer(p.getUUID()) == p
-                && p.isAlive() && !p.isSpectator()
+                && p.isAlive() && !p.isSpectator();
+    }
+
+    /** OP 权限（管理菜单的门槛）；server thread only. */
+    private boolean permitted(ServerPlayer p) {
+        return present(p)
                 && McBridge.get().commandPermission().test(p.createCommandSourceStack());
     }
 
+    /** 管理页校验：屏幕对得上且仍是 OP，否则关掉（防开着菜单被 de-op 后继续操作）。 */
     private boolean active(ServerPlayer p, AbstractContainerMenu screen) {
         if (!server.isRunning() || p.containerMenu != screen || server.getPlayerList().getPlayer(p.getUUID()) != p) return false;
         if (permitted(p)) return true;
@@ -73,10 +86,29 @@ public final class MenuSystem {
         return false;
     }
 
+    /** 玩家页校验：屏幕对得上且玩家还在即可，不要求 OP。 */
+    private boolean activePlayer(ServerPlayer p, AbstractContainerMenu screen) {
+        if (!server.isRunning() || p.containerMenu != screen || server.getPlayerList().getPlayer(p.getUUID()) != p) return false;
+        if (present(p)) return true;
+        p.closeContainer();
+        return false;
+    }
+
+    private boolean active(ServerPlayer p, AbstractContainerMenu screen, boolean adminOnly) {
+        return adminOnly ? active(p, screen) : activePlayer(p, screen);
+    }
+
     private void actionFailed(ServerPlayer p, AbstractContainerMenu screen) {
+        actionFailed(p, screen, true);
+    }
+
+    private void actionFailed(ServerPlayer p, AbstractContainerMenu screen, boolean adminOnly) {
         try {
             message(p, "操作失败，请重试或查看服务端日志", false);
-            if (p.containerMenu == screen && permitted(p)) openMain(p);
+            if (p.containerMenu == screen && present(p)) {
+                if (adminOnly && permitted(p)) openMain(p);
+                else if (!adminOnly) openPlayer(p);
+            }
         } catch (RuntimeException ignored) { }
     }
 
@@ -104,11 +136,16 @@ public final class MenuSystem {
     private final class Panel extends MenuInput.Chest {
         private final Runnable[] actions = new Runnable[54];
         private final ServerPlayer owner;
+        /** true=管理页，每次点击复查 OP；false=玩家页（反馈/工单），只查在线。 */
+        private final boolean adminOnly;
         private boolean pending;
 
-        Panel(int id, Inventory inventory, ServerPlayer owner) {
+        Panel(int id, Inventory inventory, ServerPlayer owner) { this(id, inventory, owner, true); }
+
+        Panel(int id, Inventory inventory, ServerPlayer owner, boolean adminOnly) {
             super(id, inventory);
             this.owner = owner;
+            this.adminOnly = adminOnly;
             ItemStack border = MenuItems.make(material("gray_stained_glass_pane"), Component.literal(" "), List.of());
             for (int i = 0; i < 54; i++) {
                 if (i < 9 || i >= 45 || i % 9 == 0 || i % 9 == 8) getSlot(i).set(border.copy());
@@ -129,16 +166,20 @@ public final class MenuSystem {
             pending = true;
             MenuInput.later(server, () -> {
                 try {
-                    if (active(owner, this)) action.run();
-                } catch (RuntimeException e) { actionFailed(owner, this); }
+                    if (active(owner, this, adminOnly)) action.run();
+                } catch (RuntimeException e) { actionFailed(owner, this, adminOnly); }
                 finally { pending = false; }
             });
         }
     }
 
     private void panel(ServerPlayer p, String title, Consumer<Panel> build) {
+        panel(p, title, true, build);
+    }
+
+    private void panel(ServerPlayer p, String title, boolean adminOnly, Consumer<Panel> build) {
         p.openMenu(new SimpleMenuProvider((id, inv, owner) -> {
-            Panel view = new Panel(id, inv, p);
+            Panel view = new Panel(id, inv, p, adminOnly);
             build.accept(view);
             return view;
         }, Component.literal(title)));
@@ -203,13 +244,18 @@ public final class MenuSystem {
     }
 
     private void input(ServerPlayer p, String title, String initial, int limit, Consumer<String> callback) {
+        input(p, title, initial, limit, true, callback);
+    }
+
+    private void input(ServerPlayer p, String title, String initial, int limit, boolean adminOnly,
+                       Consumer<String> callback) {
         p.openMenu(new SimpleMenuProvider((id, inv, owner) -> new Form(id, inv,
                 () -> p.connection.send(new ClientboundContainerSetDataPacket(id, 0, 0)), initial, limit, text -> {
                     var screen = p.containerMenu;
                     MenuInput.later(server, () -> {
                         try {
-                            if (active(p, screen)) callback.accept(text);
-                        } catch (RuntimeException e) { actionFailed(p, screen); }
+                            if (active(p, screen, adminOnly)) callback.accept(text);
+                        } catch (RuntimeException e) { actionFailed(p, screen, adminOnly); }
                     });
                 }), Component.literal(shorten(title, 20))));
     }
@@ -218,10 +264,15 @@ public final class MenuSystem {
 
     private void page(ServerPlayer p, String title, int count, int requested, IntConsumer jump,
                       Runnable back, Consumer<Panel> fill) {
+        page(p, title, count, requested, jump, back, true, fill);
+    }
+
+    private void page(ServerPlayer p, String title, int count, int requested, IntConsumer jump,
+                      Runnable back, boolean adminOnly, Consumer<Panel> fill) {
         int pages = Math.max(1, (count + 27) / 28);
         int current = Math.max(0, Math.min(requested, pages - 1));
         if (current != requested) { jump.accept(current); return; }
-        panel(p, shorten(title, 18) + "  " + (current + 1) + "/" + pages, view -> {
+        panel(p, shorten(title, 18) + "  " + (current + 1) + "/" + pages, adminOnly, view -> {
             if (count == 0) view.button(22, Items.PAPER, "暂无条目", null);
             if (current > 0) view.button(47, Items.ARROW, "上一页", () -> jump.accept(current - 1));
             if (current + 1 < pages) view.button(51, Items.ARROW, "下一页", () -> jump.accept(current + 1));
@@ -230,8 +281,10 @@ public final class MenuSystem {
         });
     }
 
+    /** /kelemenu 入口（/kele menu 别名同此）：OP 进管理菜单，普通玩家进反馈/工单菜单。 */
     public void openMain(ServerPlayer p) {
-        if (!active(p, p.containerMenu)) return;
+        if (!present(p)) return;
+        if (!permitted(p)) { openPlayer(p); return; }
         panel(p, "可乐的 ServerLink · 管理", v -> {
             v.button(20, Items.COMPARATOR, "配置文件", () -> config(p, "", 0, () -> openMain(p)),
                     "浏览和修改服务器设置", "混凝土切换选项，铁砧输入新值");
@@ -319,6 +372,122 @@ public final class MenuSystem {
                     message(notice, result == null ? "配置已重载生效" : result, result == null);
             });
         }, 3, TimeUnit.SECONDS);
+    }
+
+    /** 普通玩家菜单：只有新建工单/反馈和查看自己的记录，进不了配置/白名单/管理页。 */
+    public void openPlayer(ServerPlayer p) {
+        if (!present(p)) return;
+        panel(p, "反馈与工单", false, v -> {
+            v.button(20, Items.WRITABLE_BOOK, "新建工单", () -> createTicket(p, "工单"),
+                    "遇到问题找管理员帮忙", "左键填写内容");
+            v.button(22, Items.BOOK, "新建反馈", () -> createTicket(p, "反馈"),
+                    "提建议或反馈体验", "左键填写内容");
+            v.button(24, Items.PAPER, "我的工单与反馈", () -> myTickets(p, 0),
+                    "查看自己提交的记录和回复");
+            v.button(49, Items.BARRIER, "关闭", p::closeContainer);
+        });
+    }
+
+    private void createTicket(ServerPlayer p, String kind) {
+        createSegment(p, kind, new StringBuilder());
+    }
+
+    // 与管理员回复一样分段输入（铁砧每段约 50 字，拼到 Community 的 300 字上限）。
+    private void createSegment(ServerPlayer p, String kind, StringBuilder draft) {
+        input(p, "新建" + kind, "", 300, false, text -> {
+            String part = text.trim();
+            if (draft.length() + part.length() > 300) {
+                message(p, "内容超过 300 字上限，本段未加入", false);
+            } else {
+                draft.append(part);
+            }
+            panel(p, kind + " · 已输入 " + draft.length() + "/300 字", false, v -> {
+                v.button(13, Items.PAPER, "当前内容", null,
+                        draft.length() == 0 ? "（空）" : draft.toString());
+                v.button(29, material("lime_concrete"), "完成并提交", () -> {
+                    if (draft.length() == 0) {
+                        message(p, "内容不能为空", false);
+                        openPlayer(p);
+                        return;
+                    }
+                    submitPlayerTicket(p, kind, draft.toString());
+                });
+                if (draft.length() < 300)
+                    v.button(31, Items.WRITABLE_BOOK, "继续输入下一段",
+                            () -> createSegment(p, kind, draft),
+                            "铁砧每段最多约 50 字", "可分多段拼到 300 字");
+                v.button(33, Items.BARRIER, "取消", () -> openPlayer(p));
+            });
+        });
+    }
+
+    private void submitPlayerTicket(ServerPlayer p, String kind, String text) {
+        long now = System.currentTimeMillis();
+        Long last = lastSubmit.get(p.getUUID());
+        if (last != null && now - last < SUBMIT_COOLDOWN_MS) {
+            message(p, "提交太频繁了，请等 " + ((SUBMIT_COOLDOWN_MS - (now - last) + 999) / 1000) + " 秒再试", false);
+            openPlayer(p);
+            return;
+        }
+        lastSubmit.put(p.getUUID(), now);
+        String uuid = p.getUUID().toString();
+        Context ctx = new Context("Game", true, uuid, uuid, p.getName().getString(), false);
+        var screen = p.containerMenu;
+        reportIO.execute(() -> {
+            String result;
+            try {
+                result = community.command(ctx, kind.equals("工单") ? "新建工单" : "反馈", text, (a, n) -> false);
+            } catch (RuntimeException e) { result = null; }
+            String outcome = result;
+            server.execute(() -> {
+                if (outcome == null || !outcome.startsWith("已登记")) lastSubmit.remove(p.getUUID(), now);
+                if (!activePlayer(p, screen)) {
+                    if (present(p) && outcome != null) message(p, outcome, outcome.startsWith("已登记"));
+                    return;
+                }
+                if (outcome == null) message(p, "提交失败，请查看服务端日志", false);
+                else message(p, outcome, outcome.startsWith("已登记"));
+                openPlayer(p);
+            });
+        });
+    }
+
+    private void myTickets(ServerPlayer p, int page) {
+        var screen = p.containerMenu;
+        String owner = "Game:" + p.getUUID();
+        reportIO.execute(() -> {
+            List<Community.Entry> rows;
+            try { rows = community.mine(owner); }
+            catch (IOException | RuntimeException e) {
+                server.execute(() -> {
+                    if (activePlayer(p, screen)) { message(p, "记录读取失败", false); openPlayer(p); }
+                });
+                return;
+            }
+            server.execute(() -> {
+                if (!activePlayer(p, screen)) return;
+                Runnable refresh = () -> myTickets(p, page);
+                page(p, "我的工单与反馈", rows.size(), page, n -> myTickets(p, n),
+                        () -> openPlayer(p), false, v -> {
+                    for (int i = 0; i < 28 && page*28+i < rows.size(); i++) {
+                        var t = rows.get(page*28+i);
+                        v.button(cell(i), Items.BOOK, t.kind() + " · " + t.state(),
+                                () -> playerDetail(p, t, refresh), t.id(),
+                                shorten(t.body(), 78), "左键查看详情");
+                    }
+                });
+            });
+        });
+    }
+
+    /** 玩家看自己的记录：只读，没有回复/结单按钮。 */
+    private void playerDetail(ServerPlayer p, Community.Entry t, Runnable back) {
+        panel(p, "记录 " + t.id(), false, v -> {
+            v.button(11, Items.PAPER, t.kind() + " · " + t.state(), null, t.body());
+            if (!t.answer().isEmpty()) v.button(13, Items.BOOK, "管理员回复", null, t.answer());
+            if (!t.closing().isEmpty()) v.button(15, Items.BOOK, "结单说明", null, t.closing());
+            v.back(back);
+        });
     }
 
     private void tickets(ServerPlayer p) {
