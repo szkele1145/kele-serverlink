@@ -2835,7 +2835,7 @@ public final class CommandSystem {
     private static final String MODRINTH_URL = "modrinth.com/mod/keleserverlink";
     private static final String ISSUES_URL = "github.com/szkele1145/kele-serverlink/issues";
     /** 当前版本（与 mods.toml / build.gradle 保持一致，发版时一起改）。 */
-    public static final String VERSION = "1.1.0-beta3";
+    public static final String VERSION = "1.1.0-beta4";
 
     /**
      * 一键自检（{@code #测试} / 游戏内 {@code /kele test}，v1.0.4）。

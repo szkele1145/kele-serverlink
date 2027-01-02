@@ -4,20 +4,20 @@
 
 不用装 MCDR，不用开 RCON，不用占端口。放到 `mods/` 里、改一行配置就能用。
 
-- **1.1.0-beta3** 支持 Fabric 1.20.1、26.1、26.2、26.3、26.4 和 NeoForge 1.21.1。Forge 1.20.1 停留在 beta1。
+- **1.1.0-beta4** 支持 Fabric 1.20.1、26.1、26.2、26.3、26.4 和 NeoForge 1.21.1。Forge 1.20.1 停留在 beta1。
 - 支持 **QQ / Telegram / Discord 三平台**，可同时接入、互不干扰
 - 只装**服务端**，客户端什么都不用装
 - Windows / Linux 都行，单端口面板服也能用
-- [正式版 v1.0.5](https://github.com/szkele1145/kele-serverlink/releases/latest) · [测试版 v1.1.0-beta3](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta3) · [更新说明](docs/ServerLink-1.1.0-beta3.md)
+- [正式版 v1.0.5](https://github.com/szkele1145/kele-serverlink/releases/latest) · [测试版 v1.1.0-beta4](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta4) · [更新说明](docs/ServerLink-1.1.0-beta3.md)
 
 
 ## 🧩 支持版本矩阵
 
 | Minecraft | 加载器 | 模组版本 | 状态 |
 |---|---|---|---|
-| 26.1 / 26.2 / 26.3 / 26.4 | Fabric（需 Fabric API） | 1.1.0-beta3 | 测试版 |
-| 1.21.1 | NeoForge | 1.1.0-beta3 | 测试版 |
-| 1.20.1 | Fabric（需 Fabric API） | 1.1.0-beta3 | 测试版 |
+| 26.1 / 26.2 / 26.3 / 26.4 | Fabric（需 Fabric API） | 1.1.0-beta4 | 测试版 |
+| 1.21.1 | NeoForge | 1.1.0-beta4 | 测试版 |
+| 1.20.1 | Fabric（需 Fabric API） | 1.1.0-beta4 | 测试版 |
 | 1.20.1 | Forge | 1.1.0-beta1 | 已停更，不再更新 |
 
 正式版为 v1.0.5。1.1.0 仍在 beta，新增箱子菜单（`/kelemenu`）等功能，
@@ -30,7 +30,7 @@
 ### 第 1 步：把 jar 放进服务端
 
 ```
-服务器目录/mods/keleserverlink-1.21.1-neoforge-1.1.0-beta3.jar
+服务器目录/mods/keleserverlink-1.21.1-neoforge-1.1.0-beta4.jar
 ```
 
 Fabric 服务端还需安装对应游戏版本的 Fabric API。升级前先停服，备份配置和旧 jar，确保 mods 目录中只保留一个 ServerLink 版本。
@@ -216,12 +216,12 @@ connector:
 
 | 游戏版本 | 加载器 | 文件 |
 |---|---|---|
-| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.1.0-beta3.jar` |
-| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.1.0-beta3.jar` |
+| 26.1 / 26.2 / 26.3 / 26.4 | Fabric | `keleserverlink-<版本>-fabric-1.1.0-beta4.jar` |
+| 1.20.1 | Fabric | `keleserverlink-1.20.1-fabric-1.1.0-beta4.jar` |
 | 1.20.1 | Forge（已停更） | `keleserverlink-1.20.1-forge-1.1.0-beta1.jar` |
-| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.1.0-beta3.jar` |
+| 1.21.1 | NeoForge | `keleserverlink-1.21.1-neoforge-1.1.0-beta4.jar` |
 
-[下载 v1.1.0-beta3](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta3) 提供 6 个模组 jar、可选的 MCDR 更新器 `kele_mod_updater-v1.2.1.mcdr` 和 SHA256SUMS。Forge 用户可下载 [beta1](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta1)。
+[下载 v1.1.0-beta4](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta4) 提供 6 个模组 jar、可选的 MCDR 更新器 `kele_mod_updater-v1.2.1.mcdr` 和 SHA256SUMS。Forge 用户可下载 [beta1](https://github.com/szkele1145/kele-serverlink/releases/tag/v1.1.0-beta1)。
 
 ### v1.1.0 测试版功能
 
