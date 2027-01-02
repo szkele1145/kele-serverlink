@@ -75,12 +75,30 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
     private final EventListener eventListener;
     private final StateListener stateListener;
 
-    private final ScheduledExecutorService scheduler =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "KeleServerLink-OneBot-Sched");
-                t.setDaemon(true);
-                return t;
-            });
+    /** 连接循环执行器（stop 时 shutdown，start 时重建 —— 否则 stop 后不可重启）。 */
+    private volatile ScheduledExecutorService scheduler = newScheduler();
+    /** 半死检测看门狗执行器（独立线程：scheduler 被 runForever 长期占用）。 */
+    private volatile ScheduledExecutorService watchdog;
+
+    private static ScheduledExecutorService newScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "KeleServerLink-OneBot-Sched");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    private static java.util.concurrent.ExecutorService newEventExecutor() {
+        return new java.util.concurrent.ThreadPoolExecutor(
+                1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(4096),
+                r -> {
+                    Thread t = new Thread(r, "KeleServerLink-OneBot-Events");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    }
     /**
      * 事件处理执行器（单线程，保事件顺序）。
      *
@@ -96,16 +114,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
      * （例如每条命令都要等 15s 的 callAction 超时），任务会无限堆积把堆吃满。
      * 队列满时直接拒绝并记告警 —— 丢新消息总比 OOM 强。
      */
-    private volatile java.util.concurrent.ExecutorService eventExecutor =
-            new java.util.concurrent.ThreadPoolExecutor(
-                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
-                    new java.util.concurrent.ArrayBlockingQueue<>(4096),
-                    r -> {
-                        Thread t = new Thread(r, "KeleServerLink-OneBot-Events");
-                        t.setDaemon(true);
-                        return t;
-                    },
-                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private volatile java.util.concurrent.ExecutorService eventExecutor = newEventExecutor();
     private final HttpClient http;
     private final AtomicBoolean stopping = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
@@ -113,6 +122,18 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
     private final Map<String, CompletableFuture<JsonObject>> pendingActions = new ConcurrentHashMap<>();
 
     private volatile WebSocket socket;
+    /** start 幂等守卫（重复 start 不再起第二条重连循环）。 */
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    /** 连接代数：旧 socket 迟到回调不得污染新连接状态。 */
+    private final java.util.concurrent.atomic.AtomicInteger connectionGeneration =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    /** 重连循环代数：stop 后立即 start 时旧循环自退，防双循环抢连接。 */
+    private final java.util.concurrent.atomic.AtomicInteger loopGeneration =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    /** 最近收到任意帧的时间（半死检测）。 */
+    private volatile long lastFrameAt = 0;
+    /** 服务端心跳间隔毫秒（0 = 从未见过 heartbeat meta_event，不做半死判定）。 */
+    private volatile long heartbeatIntervalMs = 0;
 
     public OneBotClient(String url, String accessToken, int reconnectSeconds,
                         EventListener eventListener, StateListener stateListener) {
@@ -130,10 +151,59 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
     // 连接
     // ------------------------------------------------------------------ //
 
-    /** 启动连接（异步，自动重连）。 */
+    /** 启动连接（异步，自动重连；幂等，stop 后可再次 start）。 */
     public void start() {
+        if (!running.compareAndSet(false, true)) {
+            return; // 已在运行，重复 start 直接忽略
+        }
         stopping.set(false);
-        scheduler.execute(this::runForever);
+        // stop() shutdown 过的执行器必须重建，否则 execute 抛
+        // RejectedExecutionException，表现为「stop 后再也连不上」
+        if (scheduler == null || scheduler.isShutdown()) {
+            scheduler = newScheduler();
+        }
+        if (eventExecutor == null || eventExecutor.isShutdown()) {
+            eventExecutor = newEventExecutor();
+        }
+        startWatchdog();
+        final int gen = loopGeneration.incrementAndGet();
+        scheduler.execute(() -> runForever(gen));
+    }
+
+    /**
+     * 半死检测：OneBot 实现会周期发 meta_event/heartbeat。见过心跳后，
+     * 若超过 2 个心跳周期 + 15s 没收到**任何**帧，判定 TCP 半死
+     * （对端进程假死/网络黑洞，onClose 永不触发），主动 abort 重连。
+     * 从未见过心跳的实现不判定，避免误杀安静但健康的连接。
+     */
+    private void startWatchdog() {
+        if (watchdog != null && !watchdog.isShutdown()) {
+            return;
+        }
+        watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "KeleServerLink-OneBot-Watchdog");
+            t.setDaemon(true);
+            return t;
+        });
+        watchdog.scheduleAtFixedRate(() -> {
+            try {
+                if (stopping.get() || !connected.get() || heartbeatIntervalMs <= 0) {
+                    return;
+                }
+                long silentMs = System.currentTimeMillis() - lastFrameAt;
+                if (lastFrameAt > 0 && silentMs > heartbeatIntervalMs * 2 + 15_000) {
+                    LOGGER.warn("[OneBot] {}ms 未收到任何帧（含心跳），判定半死连接，主动重连",
+                            silentMs);
+                    WebSocket ws = socket;
+                    connected.set(false);
+                    if (ws != null) {
+                        try { ws.abort(); } catch (Exception ignored) { }
+                    }
+                }
+            } catch (Exception ignored) {
+                // 看门狗自身异常不能杀死调度
+            }
+        }, 15, 15, TimeUnit.SECONDS);
     }
 
     /** 停止连接。 */
@@ -143,8 +213,12 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
         // QQ 消息全部丢失（审查 A2）。队列有界（4096）不会堆积爆内存；守护
         // 线程随进程退出。
         stopping.set(true);
+        running.set(false);
+        loopGeneration.incrementAndGet();
         connected.set(false);
+        connectionGeneration.incrementAndGet();
         WebSocket ws = socket;
+        socket = null;
         if (ws != null) {
             try {
                 ws.abort();
@@ -152,14 +226,29 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                 // 忽略
             }
         }
-        scheduler.shutdownNow();
+        failPendingActions("连接已停止");
+        if (watchdog != null) {
+            watchdog.shutdownNow();
+        }
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
         if (eventExecutor != null) {
             eventExecutor.shutdownNow();
         }
     }
 
+    /** 断开时让所有等待中的 callAction 立即失败，而不是干等 15s 超时。 */
+    private void failPendingActions(String reason) {
+        for (Map.Entry<String, CompletableFuture<JsonObject>> e : pendingActions.entrySet()) {
+            if (pendingActions.remove(e.getKey(), e.getValue())) {
+                e.getValue().completeExceptionally(new IllegalStateException(reason));
+            }
+        }
+    }
+
     public boolean isConnected() {
-        return connected.get();
+        return connected.get() && socket != null && !stopping.get();
     }
 
     public String getUrl() {
@@ -176,16 +265,26 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
      *
      * <p>退避策略与 OneBot 实现无关：固定 5s 起、逐步涨到 60s。
      */
-    private void runForever() {
-        int backoff = 5;
-        while (!stopping.get()) {
+    private void runForever(int gen) {
+        // 退避基数用配置的 reconnectSeconds（旧实现写死 5，配置从未生效）
+        int baseBackoff = reconnectSeconds;
+        int maxBackoff = Math.max(60, baseBackoff);
+        int backoff = baseBackoff;
+        while (!stopping.get() && gen == loopGeneration.get()) {
+            long connectStart = System.currentTimeMillis();
             try {
                 connectOnce();
-                backoff = 5;
             } catch (Exception e) {
-                LOGGER.warn("[OneBot] 连接失败: {}", e.toString());
+                if (!stopping.get()) {
+                    LOGGER.warn("[OneBot] 连接失败: {}", e.toString());
+                }
             }
-            if (stopping.get()) {
+            // 只有稳定连接过（>=60s）才重置退避：秒关连接（鉴权被踢/
+            // 对端反复重启）若每次都重置，会以基数间隔无限快速重连
+            if (System.currentTimeMillis() - connectStart >= 60_000) {
+                backoff = baseBackoff;
+            }
+            if (stopping.get() || gen != loopGeneration.get()) {
                 return;
             }
             // 鉴权/白名单类失败：重连必然再被拒 —— 固定 30s 慢速重试，
@@ -199,7 +298,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                     return;
                 }
                 authFailed.set(false);
-                backoff = 5;
+                backoff = baseBackoff;
                 continue;
             }
             LOGGER.info("[OneBot] {}s 后重连", backoff);
@@ -209,12 +308,22 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                 Thread.currentThread().interrupt();
                 return;
             }
-            backoff = Math.min(backoff * 2, 60);
+            backoff = Math.min(backoff * 2, maxBackoff);
         }
     }
 
+    /** URL 脱敏：access_token 等查询参数绝不进日志（明文落盘）。 */
+    static String redactUrl(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replaceAll("(?i)([?&](?:access_token|token|secret|password)=)[^&#]*",
+                "$1***");
+    }
+
     private void connectOnce() throws Exception {
-        LOGGER.info("[OneBot] 正在连接 {}", url);
+        LOGGER.info("[OneBot] 正在连接 {}", redactUrl(url));
+        final int gen = connectionGeneration.incrementAndGet();
         // JDK 的 WebSocket 没有 awaitClose()，用闩锁等 onClose 回调。
         java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
         WebSocket.Builder builder = http.newWebSocketBuilder()
@@ -231,21 +340,36 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
 
                     @Override
                     public void onOpen(WebSocket webSocket) {
+                        if (gen != connectionGeneration.get() || stopping.get()) {
+                            try { webSocket.abort(); } catch (Exception ignored) { }
+                            return;
+                        }
                         socket = webSocket;
                         connected.set(true);
-                        LOGGER.info("[OneBot] 已连接 {}", url);
+                        lastFrameAt = System.currentTimeMillis();
+                        LOGGER.info("[OneBot] 已连接 {}", redactUrl(url));
                         if (stateListener != null) {
                             stateListener.onConnected();
                         }
                         webSocket.request(1);
                     }
 
+                    /** 分片累积：大消息会被 WS 分片，忽略 last 标志会 JSON 解析失败丢事件。 */
+                    private final StringBuilder fragmentBuffer = new StringBuilder();
+
                     @Override
                     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-                        try {
-                            handleMessage(data.toString());
-                        } catch (Exception e) {
-                            LOGGER.error("[OneBot] 消息处理异常: {}", e.toString());
+                        fragmentBuffer.append(data);
+                        if (last) {
+                            String payload = fragmentBuffer.toString();
+                            fragmentBuffer.setLength(0);
+                            if (gen == connectionGeneration.get()) {
+                                try {
+                                    handleMessage(payload);
+                                } catch (Exception e) {
+                                    LOGGER.error("[OneBot] 消息处理异常: {}", e.toString());
+                                }
+                            }
                         }
                         webSocket.request(1);
                         return null;
@@ -253,7 +377,13 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
 
                     @Override
                     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                        if (gen != connectionGeneration.get()) {
+                            closed.countDown();
+                            return null; // 旧连接的迟到关闭，不污染新连接状态
+                        }
                         connected.set(false);
+                        if (socket == webSocket) { socket = null; }
+                        failPendingActions("连接已关闭 code=" + statusCode);
                         // 常见关闭码给出**可操作**的提示：这些几乎都是配置问题，
                         // 只打一行 "connection closed" 用户完全不知道要去改哪里
                         // （真机验证抓到：token 没填/填错时只反复 warn+重连）。
@@ -275,7 +405,13 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
 
                     @Override
                     public void onError(WebSocket webSocket, Throwable error) {
+                        if (gen != connectionGeneration.get()) {
+                            closed.countDown();
+                            return;
+                        }
                         connected.set(false);
+                        if (socket == webSocket) { socket = null; }
+                        failPendingActions("连接错误: " + error);
                         LOGGER.warn("[OneBot] 连接错误: {}", error.toString());
                         if (stateListener != null) {
                             stateListener.onDisconnected(error.toString());
@@ -284,8 +420,23 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
                     }
                 })
                 .get();
+        if (stopping.get() || gen != connectionGeneration.get()) {
+            try { ws.abort(); } catch (Exception ignored) { }
+            return;
+        }
         socket = ws;
-        closed.await();
+        // 不能无超时死等：abort() 不保证触发 onClose/onError（半死检测/
+        // stop 都靠 abort），轮询 stopping 兜底退出
+        while (!closed.await(5, TimeUnit.SECONDS)) {
+            if (stopping.get() || gen != connectionGeneration.get()) {
+                try { ws.abort(); } catch (Exception ignored) { }
+                return;
+            }
+            if (!connected.get()) {
+                // onClose/onError 已置位但闩锁未释放的异常路径
+                return;
+            }
+        }
     }
 
     /**
@@ -323,6 +474,7 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
     // ------------------------------------------------------------------ //
 
     private void handleMessage(String raw) {
+        lastFrameAt = System.currentTimeMillis();
         JsonObject data;
         try {
             JsonElement parsed = com.google.gson.JsonParser.parseString(raw);
@@ -339,6 +491,20 @@ public final class OneBotClient implements com.kele.serverlink.qq.OneBotTranspor
         // 事件则没有 status 字段，靠 post_type 区分。
         if (data.has("post_type")) {
             final String postType = data.get("post_type").getAsString();
+            // 心跳 meta_event：记录间隔供半死检测（仍照常转发给上层）
+            if ("meta_event".equals(postType)
+                    && data.has("meta_event_type")
+                    && "heartbeat".equals(data.get("meta_event_type").getAsString())
+                    && data.has("interval") && data.get("interval").isJsonPrimitive()) {
+                try {
+                    long interval = data.get("interval").getAsLong();
+                    if (interval > 0) {
+                        heartbeatIntervalMs = interval;
+                    }
+                } catch (Exception ignored) {
+                    // interval 形态异常则不启用半死判定
+                }
+            }
             String typeTmp = "";
             if (data.has("message_type")) {
                 typeTmp = data.get("message_type").getAsString();

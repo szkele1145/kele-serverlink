@@ -141,6 +141,12 @@ public final class QQOfficialWSClient {
     private final Object sendLock = new Object();
     private final AtomicInteger lastCloseCode = new AtomicInteger(0);
 
+    /** 连接代数：旧 socket 迟到回调不得污染新连接（状态/关闭码/帧处理）。 */
+    private final AtomicInteger connectionGeneration = new AtomicInteger(0);
+    /** 重连循环代数：disconnect/connect 后旧循环自退，防双循环。 */
+    private final AtomicInteger loopGeneration = new AtomicInteger(0);
+    /** 本次连接是否到过 READY/RESUMED（退避重置条件之一）。 */
+    private volatile boolean reachedReady;
     private volatile String sessionId;
     /** 最新<b>收到</b>的 seq —— 心跳包 d 用。 */
     private volatile Integer lastSeq;
@@ -191,10 +197,14 @@ public final class QQOfficialWSClient {
     // 连接管理
     // ------------------------------------------------------------------ //
 
-    /** 启动连接（异步）。 */
+    /** 启动连接（异步；幂等，disconnect 后可再次 connect）。 */
     public void connect() {
+        if (!stopping.get() && loopRunning.get()) {
+            return; // 已有重连循环在跑，重复 connect 不再起第二条
+        }
         stopping.set(false);
         connected.set(false);
+        reconnectRequested.set(false);
         // 保险：若事件执行器曾被关闭（历史 disconnect 路径或异常），重建它。
         // 否则 onMessage 里的 execute 会一直抛 RejectedExecutionException，
         // 表现为「连上了但所有消息都不处理」。
@@ -205,13 +215,32 @@ public final class QQOfficialWSClient {
                 return t;
             });
         }
-        scheduler.execute(this::runForever);
+        final int gen = loopGeneration.incrementAndGet();
+        loopRunning.set(true);
+        scheduler.execute(() -> {
+            try {
+                runForever(gen);
+            } finally {
+                // 只有当前代的循环退出才清标志，旧循环不得清掉新循环的
+                if (gen == loopGeneration.get()) {
+                    loopRunning.set(false);
+                }
+            }
+        });
     }
+
+    /** 重连循环是否在跑（connect 幂等守卫）。 */
+    private final AtomicBoolean loopRunning = new AtomicBoolean(false);
 
     /** 断开并停止重连。 */
     public void disconnect() {
         stopping.set(true);
         connected.set(false);
+        // 代数递增使旧重连循环/connectOnce 轮询尽快自退；
+        // reconnectRequested 唤醒 connectOnce 的 15s 轮询等待
+        connectionGeneration.incrementAndGet();
+        loopGeneration.incrementAndGet();
+        reconnectRequested.set(true);
         // 代数递增：彻底退役所有心跳任务
         heartbeatGeneration.incrementAndGet();
         ScheduledFuture<?> hb = heartbeatTask;
@@ -234,7 +263,10 @@ public final class QQOfficialWSClient {
     }
 
     public boolean isConnected() {
-        return connected.get();
+        // 真实状态：READY 过 + socket 还在 + 未请求停止。
+        // 旧实现只看 connected 标志，op:7/op:9 触发重连后若 onClose
+        // 不回调，标志永远为 true，状态显示与实际脱节。
+        return connected.get() && socketHolder.get() != null && !stopping.get();
     }
 
     public String getSessionId() {
@@ -259,9 +291,9 @@ public final class QQOfficialWSClient {
      * <p>每次重连前重新获取 wss 网关地址 —— 官方 op:7 Reconnect 要求客户端
      * 换新地址（负载均衡调度）；固定旧地址可能反复命中故障节点。
      */
-    private void runForever() {
+    private void runForever(int gen) {
         int backoff = 3;
-        while (!stopping.get()) {
+        while (!stopping.get() && gen == loopGeneration.get()) {
             // **取出上次的关闭码并清零**：它只对「上一次尝试」有意义。
             // 不重置的后果：某次因 4014 断开后，即使后续已恢复，也会永远停在
             // 退避分支里不再真正连接（真机反馈「断连后重连还连不上」）。
@@ -269,28 +301,42 @@ public final class QQOfficialWSClient {
             if (prevClose == 4014) {
                 // 能力未开通/频率受限：退避递增，避免被服务端持续拒绝
                 LOGGER.info("[QQ官方] {}s 后重试（等待开通能力/降低重连频率）", backoff);
-                sleep(backoff * 1000L);
+                sleepChecking(gen, backoff * 1000L);
                 backoff = Math.min(backoff * 2, 300);
                 continue;
             }
+            long connectStart = System.currentTimeMillis();
             try {
                 String url = fetchWssUrl();
                 gotHello = false;
-                connectOnce(url);
-                // 只有「真正连上过」才重置退避。连接失败时**不能**无条件
-                // 重置 backoff —— 否则网络中断期间会以初始退避 3s 无限快速
-                // 重试（重连风暴，且 /gateway 请求也会跟着打频率限制）。
-                if (gotHello) {
+                reachedReady = false;
+                connectOnce(url, gen);
+                // 退避重置条件：到过 READY/RESUMED **且**稳定连接 >=60s。
+                // 旧实现收到 Hello 就重置 —— 服务端 Hello 后秒关时每 3s
+                // 无限重连（连 /gateway 请求一起刷频率限制）。
+                if (reachedReady
+                        && System.currentTimeMillis() - connectStart >= 60_000) {
                     backoff = 3;
                 }
             } catch (Exception e) {
-                LOGGER.error("[QQ官方] WS 运行异常: {}", e.toString());
+                if (!stopping.get()) {
+                    LOGGER.error("[QQ官方] WS 运行异常: {}", e.toString());
+                }
             }
-            if (stopping.get()) {
+            connected.set(false);
+            if (stopping.get() || gen != loopGeneration.get()) {
+                return;
+            }
+            if (QQProtocol.isFatalCloseCode(lastCloseCode.get())
+                    && lastCloseCode.get() != 4014) {
+                // 致命码（4001/4002/4010-4013/4914/4915）：handleClose 已
+                // 置 stopping，这里兜底确保不再重试（4014 走长退避等开通）
+                LOGGER.error("[QQ官方] 致命关闭码 {}，停止重连", lastCloseCode.get());
+                stopping.set(true);
                 return;
             }
             LOGGER.info("[QQ官方] {}s 后重新连接", backoff);
-            sleep(backoff * 1000L);
+            sleepChecking(gen, backoff * 1000L);
             backoff = Math.min(backoff * 2, 60);
         }
     }
@@ -309,7 +355,11 @@ public final class QQOfficialWSClient {
     }
 
     /** 建立一次 WS 连接（阻塞到断开）。 */
-    private void connectOnce(String url) throws Exception {
+    private void connectOnce(String url, int loopGen) throws Exception {
+        // **开始即清重连标志**：上一次连接的 op:7/半死 abort 置的标志若
+        // 残留到本次连接，15s 轮询会把刚建好的新连接误断一次
+        reconnectRequested.set(false);
+        final int gen = connectionGeneration.incrementAndGet();
         LOGGER.info("[QQ官方] 正在连接 {}", url);
         // JDK 的 WebSocket 没有 awaitClose()，用闩锁等 onClose 回调。
         java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
@@ -318,20 +368,36 @@ public final class QQOfficialWSClient {
                 .buildAsync(URI.create(url), new WebSocket.Listener() {
                     @Override
                     public void onOpen(WebSocket webSocket) {
+                        if (gen != connectionGeneration.get() || stopping.get()) {
+                            try { webSocket.abort(); } catch (Exception ignored) { }
+                            return;
+                        }
                         LOGGER.info("[QQ官方] WebSocket 已连接，等待 Hello…");
-                        // 连接成功 → 清除上一次的失败标记：否则若曾遇 4014，
-                        // 后续每次循环都会白白等 60s 长退避。
+                        // **onOpen 即装 holder**：Hello 可能在 buildAsync
+                        // 返回、connectOnce 装 holder 之前到达，Identify
+                        // 发送找不到 socket 会静默失败、挂死约 90s 才重连
+                        socketHolder.set(webSocket);
                         lastCloseCode.set(0);
                         gotHello = false;
                         webSocket.request(1);
                     }
 
+                    /** 分片累积：大事件帧分片时忽略 last 会 JSON 解析失败丢事件。 */
+                    private final StringBuilder fragmentBuffer = new StringBuilder();
+
                     @Override
                     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-                        try {
-                            onMessage(data.toString());
-                        } catch (Exception e) {
-                            LOGGER.error("[QQ官方] 消息处理异常: {}", e.toString());
+                        fragmentBuffer.append(data);
+                        if (last) {
+                            String payload = fragmentBuffer.toString();
+                            fragmentBuffer.setLength(0);
+                            if (gen == connectionGeneration.get()) {
+                                try {
+                                    onMessage(payload);
+                                } catch (Exception e) {
+                                    LOGGER.error("[QQ官方] 消息处理异常: {}", e.toString());
+                                }
+                            }
                         }
                         webSocket.request(1);
                         return null;
@@ -339,7 +405,9 @@ public final class QQOfficialWSClient {
 
                     @Override
                     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                        handleClose(statusCode, reason);
+                        if (gen == connectionGeneration.get()) {
+                            handleClose(statusCode, reason);
+                        }
                         closed.countDown();
                         return null;
                     }
@@ -347,7 +415,9 @@ public final class QQOfficialWSClient {
                     @Override
                     public void onError(WebSocket webSocket, Throwable error) {
                         LOGGER.warn("[QQ官方] WebSocket 错误: {}", error.toString());
-                        handleClose(0, error.toString());
+                        if (gen == connectionGeneration.get()) {
+                            handleClose(0, error.toString());
+                        }
                         closed.countDown();
                     }
                 })
@@ -356,7 +426,10 @@ public final class QQOfficialWSClient {
         // holder 里已有的 socket。若这里不检查 stopping，握手成功后旧连接会
         // 装进 holder 继续收事件 → 与重连后的新连接并存 → 官方踢旧连接 →
         // 「掉线→重连→再掉线」循环（真机现象）。
-        if (stopping.get()) {
+        if (stopping.get() || gen != connectionGeneration.get()) {
+            if (socketHolder.get() == ws) {
+                socketHolder.set(null);
+            }
             LOGGER.info("[QQ官方] 握手完成但已请求停止，关闭连接");
             try {
                 ws.abort();
@@ -379,8 +452,9 @@ public final class QQOfficialWSClient {
                 ws.abort();
                 return;
             }
-            if (stopping.get()) {
-                LOGGER.info("[QQ官方] 等待期间收到停止请求，关闭连接");
+            if (stopping.get() || loopGen != loopGeneration.get()
+                    || gen != connectionGeneration.get()) {
+                LOGGER.info("[QQ官方] 等待期间收到停止/代数过期，关闭连接");
                 try {
                     ws.abort();
                 } catch (Exception ignored) {
@@ -562,6 +636,7 @@ public final class QQOfficialWSClient {
             JsonObject user = payload.has("user") && payload.get("user").isJsonObject()
                     ? payload.getAsJsonObject("user") : new JsonObject();
             connected.set(true);
+            reachedReady = true;
             // 注意：这里**不要**清位点 —— READY 事件本身带 s（=1），外层会
             // 统一记录 lastSeq/ackedSeq；旧会话的位点作废已由「关闭码
             // 4006/4007/4900-4913」与「op:9 d=false」负责清理。
@@ -577,6 +652,7 @@ public final class QQOfficialWSClient {
 
         if ("RESUMED".equals(eventType)) {
             connected.set(true);
+            reachedReady = true;
             LOGGER.info("[QQ官方] 会话恢复成功（RESUMED），开始接收补发事件");
             return;
         }
@@ -600,6 +676,7 @@ public final class QQOfficialWSClient {
 
     private void handleClose(int statusCode, String reason) {
         connected.set(false);
+        socketHolder.set(null);
         lastCloseCode.set(statusCode);
 
         // ① 会话失效类：必须清空 sessionId/lastSeq，否则下次重连仍带旧
@@ -629,6 +706,12 @@ public final class QQOfficialWSClient {
                     + Lang.t("k.a10f9950b3")
                     + Lang.t("k.9b7b3a08ea")
                     + Lang.t("k.efb4d94aed"));
+        } else if (QQProtocol.isFatalCloseCode(statusCode) && statusCode != 4014) {
+            // 4001/4002（无效 opcode/payload）与 4010-4013 同属致命码：
+            // isFatalCloseCode 以前定义了却无人调用，靠 3s 退避无限重连
+            LOGGER.error("[QQ官方] 致命关闭码(code={} reason={})，已停止重连，"
+                    + "请检查配置/权限后重启", statusCode, reason);
+            stopping.set(true);
         } else if (QQProtocol.isAuthCloseCode(statusCode)) {
             // 鉴权/参数类错误：token 无效或 shard/version/intent 不合法
             LOGGER.error("[QQ官方] 鉴权/参数失败(code={} reason={})："
@@ -692,8 +775,18 @@ public final class QQOfficialWSClient {
     }
 
     private void sendIdentify() {
+        String token;
+        try {
+            token = tokenManager.getToken();
+        } catch (Exception e) {
+            // token 取不到（负缓存期内/凭证错误）：主动重连走退避，
+            // 而不是把异常抛给心跳调度线程后挂着无鉴权连接等服务端踢
+            LOGGER.error("[QQ官方] Identify 前取 token 失败，重连退避: {}", e.toString());
+            scheduleReconnect();
+            return;
+        }
         JsonObject d = new JsonObject();
-        d.addProperty("token", "QQBot " + tokenManager.getToken());
+        d.addProperty("token", "QQBot " + token);
         d.addProperty("intents", intents);
         JsonArray shard = new JsonArray();
         shard.add(0);
@@ -714,8 +807,16 @@ public final class QQOfficialWSClient {
     }
 
     private void sendResume() {
+        String token;
+        try {
+            token = tokenManager.getToken();
+        } catch (Exception e) {
+            LOGGER.error("[QQ官方] Resume 前取 token 失败，重连退避: {}", e.toString());
+            scheduleReconnect();
+            return;
+        }
         JsonObject d = new JsonObject();
-        d.addProperty("token", "QQBot " + tokenManager.getToken());
+        d.addProperty("token", "QQBot " + token);
         d.addProperty("session_id", sessionId);
         // Resume 的 seq 用**处理完成**的位点（ackedSeq），不是收到的
         // （lastSeq）—— 否则处理失败的事件会被跳过，永久丢失。
@@ -815,6 +916,7 @@ public final class QQOfficialWSClient {
     private void scheduleReconnect() {
         // 先置标志：即使 abort 后回调不触发，connectOnce 的轮询也会退出
         reconnectRequested.set(true);
+        connected.set(false);
         WebSocket ws = socketHolder.getAndSet(null);
         if (ws != null) {
             try {
@@ -822,6 +924,18 @@ public final class QQOfficialWSClient {
             } catch (Exception ignored) {
                 // 忽略
             }
+        }
+    }
+
+    /** 分片睡眠：disconnect/connect 后旧循环尽快让出单线程 scheduler。 */
+    private void sleepChecking(int gen, long millis) {
+        long deadline = System.currentTimeMillis() + millis;
+        while (!stopping.get() && gen == loopGeneration.get()) {
+            long remain = deadline - System.currentTimeMillis();
+            if (remain <= 0) {
+                return;
+            }
+            sleep(Math.min(remain, 1000L));
         }
     }
 

@@ -184,62 +184,88 @@ public final class VoteSystem {
 
     private String handleKeywordInner(boolean isGroup, String groupId, String userId,
                                       String displayName, boolean isAdmin, String text) {
-        // 弃票
-        for (String kw : withdrawKeywords) {
-            if (!kw.isEmpty() && text.startsWith(kw)) {
-                return doWithdraw(userId, displayName, extractIndex(text, kw));
-            }
+        if (groupId == null || groupId.isBlank()) {
+            // 没有群 id 就无法隔离作用域，宁可不处理也不能跨群串票。
+            return null;
+        }
+        String platform = currentPlatform.get() == null
+                ? PLATFORM_QQ : currentPlatform.get();
+        String scope = platform + ":" + groupId;
+        String msg = text.strip();
+
+        // 弃票（精确匹配，可带序号：「弃票」/「弃票 1」）
+        Integer idx = matchKeyword(msg, withdrawKeywords);
+        if (idx != NO_MATCH) {
+            return doWithdraw(scope, userId, displayName, idx);
         }
 
-        // 删除投票（管理员）
-        for (String kw : deleteKeywords) {
-            if (kw.equals(text)) {
-                if (!isAdmin) {
-                    return Lang.t("k.b8e19942d1");
-                }
-                return doDeleteAll();
+        // 删除投票（管理员，只删本群的）
+        if (matchKeyword(msg, deleteKeywords) != NO_MATCH) {
+            if (!isAdmin) {
+                return Lang.t("k.b8e19942d1");
             }
+            return doDeleteAll(scope);
         }
 
         // 发起投票：精确匹配
         for (VoteTypeConfig type : types) {
-            if (type.matchesStart(text)) {
-                return doStart(type, false, userId, displayName, isAdmin);
+            if (type.matchesStart(msg)) {
+                return doStart(type, false, userId, displayName, isAdmin,
+                        platform, groupId, scope);
             }
         }
 
-        // 征求模式：模糊匹配
+        // 征求模式：模糊匹配（设计如此：「要不要关服」出现在句子里即触发）
         for (VoteTypeConfig type : types) {
-            if (type.matchesConsult(text)) {
-                return doStart(type, true, userId, displayName, isAdmin);
+            if (type.matchesConsult(msg)) {
+                return doStart(type, true, userId, displayName, isAdmin,
+                        platform, groupId, scope);
             }
         }
 
-        // 赞成 / 反对
-        for (String kw : yesKeywords) {
-            if (!kw.isEmpty() && text.startsWith(kw)) {
-                return doVote(userId, displayName, true, extractIndex(text, kw));
-            }
+        // 赞成 / 反对（精确匹配：「111abc」「yesplease」不算票）
+        idx = matchKeyword(msg, yesKeywords);
+        if (idx != NO_MATCH) {
+            return doVote(scope, userId, displayName, true, idx);
         }
-        for (String kw : noKeywords) {
-            if (!kw.isEmpty() && text.startsWith(kw)) {
-                return doVote(userId, displayName, false, extractIndex(text, kw));
-            }
+        idx = matchKeyword(msg, noKeywords);
+        if (idx != NO_MATCH) {
+            return doVote(scope, userId, displayName, false, idx);
         }
         return null;
     }
 
-    /** 从「同意 1」里取出序号 1。 */
-    private static Integer extractIndex(String text, String keyword) {
-        String rest = text.substring(keyword.length()).trim();
-        if (rest.isEmpty()) {
-            return null;
+    /** 关键词未命中哨兵（与「命中但没带序号」的 null 区分）。 */
+    private static final Integer NO_MATCH = Integer.valueOf(-1);
+
+    /**
+     * 精确匹配关键词：整条消息等于关键词，或「关键词 + 空白 + 序号」。
+     * 长关键词优先，避免短词前缀抢先命中。
+     *
+     * @return 序号（没带序号返回 null）；未命中返回 {@link #NO_MATCH}
+     */
+    private static Integer matchKeyword(String msg, List<String> keywords) {
+        List<String> sorted = new ArrayList<>(keywords);
+        sorted.sort((a, b) -> Integer.compare(
+                b == null ? 0 : b.length(), a == null ? 0 : a.length()));
+        for (String kw : sorted) {
+            if (kw == null || kw.isBlank()) {
+                continue;
+            }
+            String k = kw.strip();
+            if (msg.equalsIgnoreCase(k)) {
+                return null;
+            }
+            if (msg.length() > k.length()
+                    && msg.regionMatches(true, 0, k, 0, k.length())
+                    && Character.isWhitespace(msg.charAt(k.length()))) {
+                String rest = msg.substring(k.length()).strip();
+                if (rest.matches("[0-9]{1,9}")) {
+                    return Integer.valueOf(rest);
+                }
+            }
         }
-        try {
-            return Integer.parseInt(rest);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        return NO_MATCH;
     }
 
     // ------------------------------------------------------------------ //
@@ -248,7 +274,8 @@ public final class VoteSystem {
 
     /** 发起投票。 */
     private String doStart(VoteTypeConfig type, boolean consult, String userId,
-                           String displayName, boolean isAdmin) {
+                           String displayName, boolean isAdmin,
+                           String platform, String groupId, String scope) {
         Set<String> eligible = eligibleVoters(currentPlatform.get());
 
         if (!isAdmin) {
@@ -256,7 +283,7 @@ public final class VoteSystem {
                 return Lang.t("k.b530cf8ef5");
             }
         }
-        if (manager.getPendingByType(type.voteType) != null) {
+        if (manager.getPendingByType(type.voteType, scope) != null) {
             return Lang.t("k.9399d66115") + type.displayName + Lang.t("k.c10eb55d65");
         }
         if (eligible.isEmpty() && (consult || !isAdmin)) {
@@ -272,7 +299,7 @@ public final class VoteSystem {
 
         Vote vote = manager.create(type.voteType, type.displayName, type.description,
                 displayName, userId, eligible, type.requiredPercentage,
-                type.timeoutSeconds, onPassed);
+                type.timeoutSeconds, onPassed, platform, groupId);
         if (vote == null) {
             return Lang.t("k.9399d66115") + type.displayName + Lang.t("k.c10eb55d65");
         }
@@ -306,16 +333,20 @@ public final class VoteSystem {
     }
 
     /** 投票（赞成/反对）。 */
-    private String doVote(String userId, String displayName, boolean yes, Integer index) {
-        Vote vote = resolveVote(index);
+    private String doVote(String scope, String userId, String displayName,
+                          boolean yes, Integer index) {
+        Vote vote = resolveVote(scope, index);
         if (vote == null) {
-            return manager.pendingVotes().isEmpty()
+            return manager.pendingVotes(scope).isEmpty()
                     ? Lang.t("k.d253a85b53")
                     : Lang.t("k.a80751c4cf")
                     + yesKeywords.get(0) + " 1」）。";
         }
         Vote.CastResult result = vote.castVote(userId, yes);
         if (!result.success()) {
+            if (vote.status() == VoteStatus.TIMEOUT) {
+                return "投票 #" + vote.index + " 已超时，这一票不计。";
+            }
             if (vote.eligibleVoters().contains(userId)) {
                 return Lang.t("k.df99e1e675");
             }
@@ -334,7 +365,7 @@ public final class VoteSystem {
         // tick 的 settle() 会跳过它，若只等 tick 执行动作，关服投票会
         // 显示「通过」却永远不关服（真机验证前先自查修掉）。
         VoteStatus now = vote.checkResult();
-        if (now != null && now.isFinal()) {
+        if (now != null && now.isFinal() && vote.claimSettlementReport()) {
             if (now == VoteStatus.PASSED) {
                 runPassedAction(vote);
             }
@@ -353,8 +384,9 @@ public final class VoteSystem {
     }
 
     /** 弃票。 */
-    private String doWithdraw(String userId, String displayName, Integer index) {
-        Vote vote = resolveVote(index);
+    private String doWithdraw(String scope, String userId, String displayName,
+                              Integer index) {
+        Vote vote = resolveVote(scope, index);
         if (vote == null) {
             return Lang.t("k.d253a85b53");
         }
@@ -366,9 +398,9 @@ public final class VoteSystem {
                 + Lang.t("k.fbc7c910ff") + p.notVoted();
     }
 
-    /** 管理员删除所有投票。 */
-    private String doDeleteAll() {
-        List<Vote> pending = manager.pendingVotes();
+    /** 管理员删除投票（scope 为 null 时全部，旧命令路径兼容）。 */
+    private String doDeleteAll(String scope) {
+        List<Vote> pending = manager.pendingVotes(scope);
         if (pending.isEmpty()) {
             return Lang.t("k.d253a85b53");
         }
@@ -387,11 +419,11 @@ public final class VoteSystem {
      * <p>规则：给了序号按序号；只有一个进行中就直接用；有多个但没法确定
      * 返回 {@code null}（由调用方提示带序号）。
      */
-    private Vote resolveVote(Integer index) {
+    private Vote resolveVote(String scope, Integer index) {
         if (index != null) {
-            return manager.getPendingByIndex(index);
+            return manager.getPendingByIndex(index, scope);
         }
-        List<Vote> pending = manager.pendingVotes();
+        List<Vote> pending = manager.pendingVotes(scope);
         if (pending.size() == 1) {
             return pending.get(0);
         }
@@ -435,8 +467,20 @@ public final class VoteSystem {
                 + "\n" + detail;
     }
 
-    /** 命令：{@code #投票 ...}。 */
+    /** 命令：{@code #投票 ...}（无群上下文的旧入口，列表/删除为全局）。 */
     public String handleCommand(String args, boolean isAdmin) {
+        return handleCommand(args, isAdmin, null, null);
+    }
+
+    /**
+     * 命令：{@code #投票 ...}（带群上下文时列表/删除只作用于本群）。
+     * 调用方应优先用这个重载，避免 B 群管理员删掉 A 群的投票。
+     */
+    public String handleCommand(String args, boolean isAdmin,
+                                String groupId, String platform) {
+        String scope = groupId == null || groupId.isBlank() ? null
+                : (platform == null || platform.isBlank() ? PLATFORM_QQ : platform)
+                        + ":" + groupId;
         String arg = args == null ? "" : args.trim();
         if (!enabled()) {
             return Lang.t("k.61af8ccb46");
@@ -447,7 +491,7 @@ public final class VoteSystem {
         switch (arg) {
             case "列表":
             case "list":
-                return listText();
+                return listText(scope);
             case "类型":
             case "types":
                 return typesText();
@@ -456,16 +500,19 @@ public final class VoteSystem {
                 if (!isAdmin) {
                     return Lang.t("k.b8e19942d1");
                 }
-                return doDeleteAll();
+                return doDeleteAll(scope);
             }
             default:
                 return Lang.t("k.dd7b780afe") + helpText();
         }
     }
 
-    /** 列表：进行中 + 最近结束。 */
-    private String listText() {
+    /** 列表：进行中 + 最近结束（scope 非 null 时只列本群）。 */
+    private String listText(String scope) {
         List<Vote> all = manager.allVotes();
+        if (scope != null) {
+            all.removeIf(v -> !v.scopeKey.equals(scope));
+        }
         if (all.isEmpty()) {
             return Lang.t("k.6594240622");
         }

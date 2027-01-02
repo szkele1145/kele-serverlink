@@ -66,6 +66,9 @@ public final class TelegramGateway implements ChatGateway {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
+    /** start/stop 串行化：stop join 旧轮询线程后才允许 start（防双轮询）。 */
+    private final Object lifecycleLock = new Object();
+    private volatile Thread pollThread;
     /** 已消费到的 update_id（下次 offset = 此值 + 1）。 */
     private final AtomicLong offset = new AtomicLong(0);
     /** bot 用户名（用于剥命令里的 @bot）。 */
@@ -181,76 +184,145 @@ public final class TelegramGateway implements ChatGateway {
         return botId;
     }
 
-    /** 启动长轮询线程。 */
+    /** 启动长轮询线程（幂等；旧线程未退出时先 join，防双轮询抢 offset）。 */
     public void start() {
-        if (!running.compareAndSet(false, true)) {
+        synchronized (lifecycleLock) {
+            if (running.get()) {
+                return;
+            }
+            joinPollThread(10_000);
+            if (pollThread != null && pollThread.isAlive()) {
+                LOGGER.warn("[TG] 旧轮询线程尚未退出，拒绝重复 start（防双轮询）");
+                return;
+            }
+            running.set(true);
+            Thread t = new Thread(this::pollLoop, "KeleServerLink-Telegram");
+            t.setDaemon(true);
+            pollThread = t;
+            t.start();
+        }
+    }
+
+    /** 停止长轮询并 join（interrupt 可打断长轮询请求，返回后可立即 start）。 */
+    public void stop() {
+        synchronized (lifecycleLock) {
+            running.set(false);
+            connected.set(false);
+            Thread t = pollThread;
+            if (t != null && t != Thread.currentThread()) {
+                t.interrupt();
+                joinPollThread(10_000);
+                if (t.isAlive()) {
+                    LOGGER.warn("[TG] 轮询线程 10s 内未退出，下次 start 会再 join 并拒绝双开");
+                }
+            }
+        }
+    }
+
+    private void joinPollThread(long millis) {
+        Thread t = pollThread;
+        if (t == null || t == Thread.currentThread()) {
             return;
         }
-        Thread t = new Thread(this::pollLoop, "KeleServerLink-Telegram");
-        t.setDaemon(true);
-        t.start();
+        try {
+            t.join(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
-    /** 停止长轮询线程。 */
-    public void stop() {
-        running.set(false);
-        connected.set(false);
-    }
-
-    /** 长轮询主循环。 */
+    /** 长轮询主循环（失败指数退避；offset 只在处理成功后推进）。 */
     private void pollLoop() {
         // 先取一次 bot 信息（拿 id / username）
         fetchMe();
+        long backoffMs = 5_000;
+        long poisonUid = -1;
+        int poisonFails = 0;
         while (running.get()) {
             try {
                 JsonArray updates = api.getUpdates(offset.get(), pollTimeout);
                 if (updates == null) {
                     // **调用失败**（网络不通 / token 无效）—— 不能当成「已连接」。
-                    // 早期实现返回空数组，被误判为连接成功，状态显示全错。
                     if (connected.get()) {
                         connected.set(false);
                         listener.onState(false, "轮询失败");
                     }
-                    try {
-                        Thread.sleep(5000);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
+                    if (!sleepInterruptibly(backoffMs)) {
                         return;
                     }
+                    backoffMs = Math.min(backoffMs * 2, 60_000);
                     continue;
                 }
+                backoffMs = 5_000;
                 if (!connected.get()) {
                     connected.set(true);
                     listener.onState(true, "");
                     LOGGER.info("[TG] 已连接（bot=@{} id={}）", botUsername, botId);
                 }
                 for (JsonElement e : updates) {
+                    if (!running.get()) {
+                        break;
+                    }
                     if (!e.isJsonObject()) {
                         continue;
                     }
                     JsonObject upd = e.getAsJsonObject();
-                    long uid = upd.has("update_id") ? upd.get("update_id").getAsLong() : 0L;
+                    long uid = upd.has("update_id") && upd.get("update_id").isJsonPrimitive()
+                            ? upd.get("update_id").getAsLong() : -1L;
+                    if (uid >= 0 && uid < offset.get()) {
+                        continue; // 已处理过的重投，跳过防重复执行
+                    }
+                    try {
+                        handleUpdate(upd);
+                    } catch (Exception ex) {
+                        // 处理失败**不推进 offset**，下轮重投；但同一条毒消息
+                        // 不能无限堵队：连续失败 3 次后跳过并告警
+                        if (uid == poisonUid) {
+                            poisonFails++;
+                        } else {
+                            poisonUid = uid;
+                            poisonFails = 1;
+                        }
+                        LOGGER.warn("[TG] update 处理失败 uid={}（第 {} 次）: {}",
+                                uid, poisonFails, ex.toString());
+                        if (poisonFails < 3) {
+                            break; // 本批剩余留待重投，保持顺序
+                        }
+                        LOGGER.error("[TG] update uid={} 连续失败 {} 次，跳过防堵队",
+                                uid, poisonFails);
+                        poisonUid = -1;
+                        poisonFails = 0;
+                    }
+                    // 处理成功（或毒消息跳过）后才推进 offset
                     if (uid >= offset.get()) {
                         offset.set(uid + 1);
                     }
-                    handleUpdate(upd);
                 }
             } catch (Exception e) {
                 if (running.get()) {
                     connected.set(false);
                     listener.onState(false, e.toString());
                     LOGGER.warn("[TG] 轮询异常: {}", e.toString());
-                    try {
-                        Thread.sleep(5000);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
+                    if (!sleepInterruptibly(backoffMs)) {
                         return;
                     }
+                    backoffMs = Math.min(backoffMs * 2, 60_000);
                 }
             }
         }
         connected.set(false);
         listener.onState(false, "已停止");
+    }
+
+    /** 可中断睡眠；被 interrupt（stop）返回 false。 */
+    private boolean sleepInterruptibly(long millis) {
+        try {
+            Thread.sleep(millis);
+            return running.get();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** 取 bot 自身信息。 */

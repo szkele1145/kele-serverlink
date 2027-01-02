@@ -30,41 +30,133 @@ public final class CommandExecutor {
     private static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink/Exec");
 
     /**
-     * 危险命令黑名单（QQ 侧 #执行 拒绝这些）。
+     * #执行 / 启动指令的命令**白名单**（旧黑名单可被 minecraft:stop、
+     * execute run stop 等绕过，且 op/give/kill @a 全部放行）。
      *
-     * <p>为什么拦 {@code stop}：服务器一旦被 QQ 侧停掉，**没有任何途径
-     * 远程再启动它**（面板服尤其如此）—— 管理员手滑的代价是服务器直接
-     * 下线。要关服请到面板/控制台操作。
-     *
-     * <p>为什么拦 {@code ban} / {@code ban-ip} / {@code whitelist off}：
-     * 这几个是「不可逆且影响他人」的操作；QQ 侧没有二次确认机制，
-     * 误触（发错群、发错词）的代价是真玩家被踢。
+     * <p>规则：
+     * <ul>
+     *   <li>首词归一化：剥前导 {@code /}、命名空间前缀
+     *       （{@code minecraft:stop} → {@code stop}，任意 {@code xxx:} 同理）；</li>
+     *   <li>不在白名单一律拒绝（op/deop/ban/kick/kill/stop/function/
+     *       datapack/summon/fill/data modify 等危险命令天然被挡）；</li>
+     *   <li>{@code execute} 只允许带 {@code run} 且子命令递归过白名单
+     *       （{@code execute ... run minecraft:stop} 同样被挡）；</li>
+     *   <li>子命令级限制：{@code whitelist off}、{@code worldborder} 非 get、
+     *       {@code save-off} 等拒绝；</li>
+     *   <li>定向命令（give/clear/effect/enchant/tp/advancement/item/xp 等）
+     *       拒绝 {@code @a}/{@code @e} 全体选择器，防一键影响全服玩家。</li>
+     * </ul>
+     * 管理员确需白名单外命令请到服务器控制台执行。
      */
-    private static final String[] BLOCKED_COMMANDS = {
-            "stop", "ban", "ban-ip", "banlist", "whitelist off",
-    };
+    private static final java.util.Set<String> ALLOWED_COMMANDS = java.util.Set.of(
+            "help", "list", "say", "tell", "msg", "w", "me", "teammsg", "tm",
+            "tellraw", "title", "seed", "time", "weather", "gamerule",
+            "difficulty", "gamemode", "defaultgamemode", "tp", "teleport",
+            "spawnpoint", "setworldspawn", "worldborder", "whitelist",
+            "save-all", "save-on", "xp", "experience", "effect", "enchant",
+            "give", "clear", "item", "scoreboard", "team", "bossbar",
+            "advancement", "attribute", "loot", "particle", "playsound",
+            "stopsound", "locate", "tag", "trigger", "spectate", "rotate",
+            "execute", "tps", "mspt", "spark", "kele", "klsl");
+
+    /** 拒绝全体选择器的定向命令。 */
+    private static final java.util.Set<String> NO_MASS_SELECTOR = java.util.Set.of(
+            "give", "clear", "effect", "enchant", "tp", "teleport", "gamemode",
+            "advancement", "item", "xp", "experience", "spawnpoint", "attribute",
+            "loot", "damage");
+
+    /** 归一化首词：剥 / 与命名空间前缀、转小写。 */
+    private static String normalizeHead(String token) {
+        String head = token.trim().toLowerCase(java.util.Locale.ROOT);
+        while (head.startsWith("/")) {
+            head = head.substring(1);
+        }
+        int colon = head.indexOf(':');
+        if (colon >= 0) {
+            head = head.substring(colon + 1);
+        }
+        return head;
+    }
+
+    /**
+     * 命令是否被拦截。
+     *
+     * @return 拦截原因（归一化首词）；放行返回 {@code null}
+     */
+    private static String blockedReason(String command) {
+        if (command == null) {
+            return "";
+        }
+        // 换行/控制字符：一条聊天消息只许一条命令，防拼接注入
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (c == '\n' || c == '\r' || (c < 0x20 && c != '\t')) {
+                return "control-char";
+            }
+        }
+        String trimmed = command.trim();
+        while (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String[] tokens = trimmed.split("\\s+");
+        String head = normalizeHead(tokens[0]);
+        if (!ALLOWED_COMMANDS.contains(head)) {
+            return head;
+        }
+        // execute：必须有 run 且子命令递归过白名单（嵌套 execute 同理）
+        if (head.equals("execute")) {
+            for (int i = 1; i < tokens.length; i++) {
+                if (tokens[i].equalsIgnoreCase("run") && i + 1 < tokens.length) {
+                    String sub = String.join(" ",
+                            java.util.Arrays.copyOfRange(tokens, i + 1, tokens.length));
+                    String subBlocked = blockedReason(sub);
+                    if (subBlocked != null) {
+                        return subBlocked;
+                    }
+                    // execute as @a run give @s ... 同样是全体定向操作
+                    if (NO_MASS_SELECTOR.contains(normalizeHead(tokens[i + 1]))) {
+                        for (int j = 1; j < i; j++) {
+                            String t = tokens[j].toLowerCase(java.util.Locale.ROOT);
+                            if (t.equals("@a") || t.startsWith("@a[")
+                                    || t.equals("@e") || t.startsWith("@e[")) {
+                                return "execute @a/@e";
+                            }
+                        }
+                    }
+                    return null;
+                }
+            }
+            return head; // 无 run 的 execute（store 等）不放行
+        }
+        // 子命令级危险拦截
+        if (head.equals("whitelist") && tokens.length > 1
+                && tokens[1].equalsIgnoreCase("off")) {
+            return "whitelist off";
+        }
+        if (head.equals("worldborder") && tokens.length > 1
+                && !tokens[1].equalsIgnoreCase("get")) {
+            return "worldborder " + tokens[1].toLowerCase(java.util.Locale.ROOT);
+        }
+        // 定向命令拒绝 @a/@e 全体选择器（含 @a[...] 形态）
+        if (NO_MASS_SELECTOR.contains(head)) {
+            for (int i = 1; i < tokens.length; i++) {
+                String t = tokens[i].toLowerCase(java.util.Locale.ROOT);
+                if (t.equals("@a") || t.startsWith("@a[")
+                        || t.equals("@e") || t.startsWith("@e[")) {
+                    return head + " @a/@e";
+                }
+            }
+        }
+        return null;
+    }
 
     private final MinecraftServer server;
 
     public CommandExecutor(MinecraftServer server) {
         this.server = server;
-    }
-
-    /** 命令首词是否命中黑名单。 */
-    private static String blockedReason(String command) {
-        // **必须剥离前导 "/" 并归一化空白**：MC 的 performPrefixedCommand 会自动
-        // 去掉前导 /，若不在这里同步处理，#执行 /stop 就会绕过黑名单真的停服。
-        String head = command.trim().toLowerCase();
-        while (head.startsWith("/")) {
-            head = head.substring(1).trim();
-        }
-        head = head.replaceAll("\\s+", " ");
-        for (String blocked : BLOCKED_COMMANDS) {
-            if (head.equals(blocked) || head.startsWith(blocked + " ")) {
-                return blocked;
-            }
-        }
-        return null;
     }
 
     /**

@@ -22,6 +22,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
@@ -35,6 +39,15 @@ public final class MenuSystem {
     private final WhitelistManager whitelist;
     private final MinecraftServer server;
     private final Executor reportIO;
+    // Menu saves are debounced: rapid edits coalesce into one reload, run off the server thread
+    // (reloadAll already runs off-thread when triggered from chat commands).
+    private static final ScheduledExecutorService RELOAD_TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "kele-menu-reload");
+        t.setDaemon(true);
+        return t;
+    });
+    private ScheduledFuture<?> pendingReload;
+    private ServerPlayer reloadNotice;
 
     public MenuSystem(YamlConfig config, Runnable reload, Community community,
                       WhitelistManager whitelist, MinecraftServer server, Executor reportIO) {
@@ -46,11 +59,25 @@ public final class MenuSystem {
         this.reportIO = reportIO;
     }
 
+    /** Permission only (no screen identity); server thread only. */
+    private boolean permitted(ServerPlayer p) {
+        return server.isRunning() && server.getPlayerList().getPlayer(p.getUUID()) == p
+                && p.isAlive() && !p.isSpectator()
+                && McBridge.get().commandPermission().test(p.createCommandSourceStack());
+    }
+
     private boolean active(ServerPlayer p, AbstractContainerMenu screen) {
         if (!server.isRunning() || p.containerMenu != screen || server.getPlayerList().getPlayer(p.getUUID()) != p) return false;
-        if (p.isAlive() && !p.isSpectator() && McBridge.get().commandPermission().test(p.createCommandSourceStack())) return true;
+        if (permitted(p)) return true;
         p.closeContainer();
         return false;
+    }
+
+    private void actionFailed(ServerPlayer p, AbstractContainerMenu screen) {
+        try {
+            message(p, "操作失败，请重试或查看服务端日志", false);
+            if (p.containerMenu == screen && permitted(p)) openMain(p);
+        } catch (RuntimeException ignored) { }
     }
 
     private static void message(ServerPlayer p, String text, boolean ok) {
@@ -101,8 +128,9 @@ public final class MenuSystem {
             if (pending || action == null || !getCarried().isEmpty()) return;
             pending = true;
             MenuInput.later(server, () -> {
-                if (!active(owner, this)) return;
-                try { action.run(); }
+                try {
+                    if (active(owner, this)) action.run();
+                } catch (RuntimeException e) { actionFailed(owner, this); }
                 finally { pending = false; }
             });
         }
@@ -119,12 +147,14 @@ public final class MenuSystem {
     static final class Form extends MenuInput.Anvil {
         private final Runnable resetCost;
         private final Consumer<String> callback;
+        private final int limit;
         private String text;
         private boolean submitted;
 
-        Form(int id, Inventory inventory, Runnable resetCost, String initial, Consumer<String> callback) {
+        Form(int id, Inventory inventory, Runnable resetCost, String initial, int limit, Consumer<String> callback) {
             super(id, inventory);
             this.resetCost = resetCost;
+            this.limit = limit;
             this.callback = callback;
             text = initial;
             getSlot(0).set(MenuItems.make(Items.PAPER, Component.literal(initial), List.of()));
@@ -139,7 +169,7 @@ public final class MenuSystem {
         }
 
         @Override public boolean setItemName(String name) {
-            if (submitted || text == null || !MenuConfig.validText(name)) return false;
+            if (submitted || text == null || !MenuConfig.validText(name, limit)) return false;
             text = name;
             createResult();
             broadcastChanges();
@@ -169,11 +199,17 @@ public final class MenuSystem {
     }
 
     private void input(ServerPlayer p, String title, String initial, Consumer<String> callback) {
+        input(p, title, initial, MenuConfig.LIMIT, callback);
+    }
+
+    private void input(ServerPlayer p, String title, String initial, int limit, Consumer<String> callback) {
         p.openMenu(new SimpleMenuProvider((id, inv, owner) -> new Form(id, inv,
-                () -> p.connection.send(new ClientboundContainerSetDataPacket(id, 0, 0)), initial, text -> {
+                () -> p.connection.send(new ClientboundContainerSetDataPacket(id, 0, 0)), initial, limit, text -> {
                     var screen = p.containerMenu;
                     MenuInput.later(server, () -> {
-                        if (active(p, screen)) callback.accept(text);
+                        try {
+                            if (active(p, screen)) callback.accept(text);
+                        } catch (RuntimeException e) { actionFailed(p, screen); }
                     });
                 }), Component.literal(shorten(title, 20))));
     }
@@ -198,7 +234,7 @@ public final class MenuSystem {
         if (!active(p, p.containerMenu)) return;
         panel(p, "可乐的 ServerLink · 管理", v -> {
             v.button(20, Items.COMPARATOR, "配置文件", () -> config(p, "", 0, () -> openMain(p)),
-                    "按 config.yml 层级浏览", "混凝土切换选项，铁砧输入新值");
+                    "浏览和修改服务器设置", "混凝土切换选项，铁砧输入新值");
             v.button(22, Items.WRITABLE_BOOK, "反馈与举报", () -> tickets(p), "查看、回复和结单");
             v.button(24, Items.PLAYER_HEAD, "白名单", () -> members(p, 0), "查看、添加和移除玩家");
             v.button(49, Items.BARRIER, "关闭", p::closeContainer);
@@ -207,29 +243,29 @@ public final class MenuSystem {
 
     private void config(ServerPlayer p, String prefix, int page, Runnable back) {
         var nodes = settings.children(prefix);
-        String title = prefix.isEmpty() ? "config.yml" : prefix.substring(prefix.lastIndexOf('.') + 1);
+        String title = prefix.isEmpty() ? "服务器设置" : settings.node(prefix).label();
         Runnable refresh = () -> config(p, prefix, page, back);
         page(p, title, nodes.size(), page, n -> config(p, prefix, n, back), back, v -> {
             for (int i = 0; i < 28 && page*28+i < nodes.size(); i++) {
                 MenuConfig.Node node = nodes.get(page*28+i);
-                String key = node.key(), path = node.path();
+                String key = node.label(), path = node.path();
                 int slot = cell(i);
                 switch (node.kind()) {
-                    case FOLDER -> v.button(slot, Items.CHEST, key + "  ›", () -> config(p, path, 0, refresh), path, node.help(), "左键进入子菜单");
-                    case LOCKED -> v.button(slot, Items.BARRIER, key, null, path, "请在配置文件中编辑");
+                    case FOLDER -> v.button(slot, Items.CHEST, key + "  ›", () -> config(p, path, 0, refresh), node.help(), "左键进入子菜单");
+                    case LOCKED -> v.button(slot, Items.BARRIER, key, null, node.help(), "这一项请在配置文件里改");
                     case SWITCH, CHOICE -> {
                         String value = node.kind() == MenuConfig.Kind.SWITCH ? String.valueOf(!((Boolean) node.next())) : node.value().toString();
                         v.button(slot, material(node.color()), key + " · " + value,
-                                () -> save(p, node, "", -1, refresh), path, node.help(), "左键切换为 " + node.next() + " 并保存");
+                                () -> save(p, node, "", -1, refresh), node.help(), "左键切换为 " + node.next() + " 并保存");
                     }
                     case INPUT -> {
                         String value = node.value().toString();
                         v.button(slot, node.value() instanceof Number ? Items.PAPER : Items.NAME_TAG, key,
                                 () -> input(p, key, value, s -> save(p, node, s, -1, refresh)),
-                                path, node.help(), "当前值  " + (value.isEmpty() ? "（空）" : value), "左键打开铁砧，点击右侧绿宝石保存");
+                                node.help(), "当前值  " + (value.isEmpty() ? "（空）" : value), "左键打开铁砧，点击右侧绿宝石保存");
                     }
                     case LIST -> v.button(slot, Items.WRITABLE_BOOK, key + " · " + ((List<?>) node.value()).size() + " 项",
-                            () -> entries(p, path, 0, refresh), path, node.help(), "左键逐条编辑");
+                            () -> entries(p, path, 0, refresh), node.help(), "左键逐条编辑");
                 }
             }
         });
@@ -240,7 +276,7 @@ public final class MenuSystem {
         if (node.kind() != MenuConfig.Kind.LIST) { back.run(); return; }
         var list = (List<?>) node.value();
         Runnable refresh = () -> entries(p, path, page, back);
-        page(p, node.key(), list.size(), page, n -> entries(p, path, n, back), back, v -> {
+        page(p, node.label(), list.size(), page, n -> entries(p, path, n, back), back, v -> {
             v.button(4, Items.EMERALD, "添加一项", () -> input(p, "添加一项", "", s -> save(p, node, s, -1, refresh)));
             for (int i = 0; i < 28 && page*28+i < list.size(); i++) {
                 int index = page*28+i;
@@ -258,14 +294,31 @@ public final class MenuSystem {
             if (!settings.save(node, text, index)) {
                 message(p, "配置已变化，请检查文件并重载后重试", false);
             } else {
-                try {
-                    reload.run();
-                    message(p, "已保存并重载 " + node.path(), true);
-                } catch (RuntimeException e) { message(p, "已保存，但重载失败，请检查日志", false); }
+                scheduleReload(p);
+                message(p, "已保存「" + node.label() + "」，稍后自动生效（连续修改会合并）", true);
             }
         } catch (IllegalArgumentException e) { message(p, e.getMessage(), false); }
         catch (IOException e) { message(p, "无法保存，请检查配置格式和写入权限", false); }
         refresh.run();
+    }
+
+    /** Coalesce bursts of menu edits into a single reload 3s after the last save, off-thread. */
+    private synchronized void scheduleReload(ServerPlayer p) {
+        reloadNotice = p;
+        if (pendingReload != null) pendingReload.cancel(false);
+        pendingReload = RELOAD_TIMER.schedule(() -> {
+            ServerPlayer notice;
+            synchronized (MenuSystem.this) { notice = reloadNotice; pendingReload = null; }
+            if (!server.isRunning()) return; // saved to file; next start reads it
+            String error = null;
+            try { reload.run(); }
+            catch (RuntimeException e) { error = "已保存，但重载失败，请检查日志"; }
+            String result = error;
+            server.execute(() -> {
+                if (notice != null && server.getPlayerList().getPlayer(notice.getUUID()) == notice)
+                    message(notice, result == null ? "配置已重载生效" : result, result == null);
+            });
+        }, 3, TimeUnit.SECONDS);
     }
 
     private void tickets(ServerPlayer p) {
@@ -315,28 +368,75 @@ public final class MenuSystem {
         });
     }
 
+    // Community allows 300 chars; the vanilla anvil field caps at 50, so long replies are
+    // entered in segments (clients that allow longer input can still do it in one go).
     private void ticketAction(ServerPlayer p, Community.Entry ticket, String action, Runnable back) {
-        input(p, action + " · " + ticket.id(), action.equals("结单") ? "已解决" : "", text -> {
-            if (text.isBlank() && action.equals("回复")) {
-                message(p, "回复不能为空", false);
-                detail(p, ticket, back);
-                return;
+        ticketSegment(p, ticket, action, back, new StringBuilder());
+    }
+
+    private void ticketSegment(ServerPlayer p, Community.Entry ticket, String action, Runnable back,
+                               StringBuilder draft) {
+        String initial = draft.length() == 0 && action.equals("结单") ? "已解决" : "";
+        input(p, action + " · " + ticket.id(), initial, 300, text -> {
+            String part = text.trim();
+            if (draft.length() + part.length() > 300) {
+                message(p, "内容超过 300 字上限，本段未加入", false);
+            } else {
+                draft.append(part);
             }
-            Context ctx = new Context("Game", false, "", p.getUUID().toString(), p.getName().getString(), true);
-            var screen = p.containerMenu;
-            reportIO.execute(() -> {
-                String result = community.command(ctx, action, ticket.id() + " " + text.trim(), (a,n) -> false);
-                server.execute(() -> {
-                    if (!active(p, screen)) return;
-                    message(p, result, result.startsWith("已处理："));
-                    back.run();
+            panel(p, action + " · 已输入 " + draft.length() + "/300 字", v -> {
+                v.button(13, Items.PAPER, "当前内容", null,
+                        draft.length() == 0 ? "（空）" : draft.toString());
+                v.button(29, material("lime_concrete"), "完成并提交", () -> {
+                    if (draft.length() == 0 && action.equals("回复")) {
+                        message(p, "回复不能为空", false);
+                        detail(p, ticket, back);
+                        return;
+                    }
+                    submitTicket(p, ticket, action, back, draft.toString());
                 });
+                if (draft.length() < 300)
+                    v.button(31, Items.WRITABLE_BOOK, "继续输入下一段",
+                            () -> ticketSegment(p, ticket, action, back, draft),
+                            "铁砧每段最多约 50 字", "可分多段拼到 300 字");
+                v.button(33, Items.BARRIER, "取消", () -> detail(p, ticket, back));
+            });
+        });
+    }
+
+    private void submitTicket(ServerPlayer p, Community.Entry ticket, String action, Runnable back, String text) {
+        Context ctx = new Context("Game", false, "", p.getUUID().toString(), p.getName().getString(), true);
+        var screen = p.containerMenu;
+        reportIO.execute(() -> {
+            // The queue may be long; re-verify permission on the server thread right before
+            // executing, so a de-opped/offline player cannot still reply or close.
+            server.execute(() -> {
+                if (!permitted(p)) {
+                    if (server.getPlayerList().getPlayer(p.getUUID()) == p)
+                        message(p, "权限已变化，工单未处理", false);
+                    return;
+                }
+                try {
+                    reportIO.execute(() -> {
+                        String result;
+                        try { result = community.command(ctx, action, ticket.id() + " " + text, (a, n) -> false); }
+                        catch (RuntimeException e) { result = null; }
+                        String outcome = result;
+                        server.execute(() -> {
+                            if (!active(p, screen)) return;
+                            if (outcome == null) { message(p, "工单处理失败，请查看服务端日志", false); }
+                            else message(p, outcome, outcome.startsWith("已处理："));
+                            back.run();
+                        });
+                    });
+                } catch (RuntimeException e) { actionFailed(p, screen); }
             });
         });
     }
 
     private void members(ServerPlayer p, int page) {
-        String[] names = whitelist.getWhitelist();
+        String[] names = Arrays.stream(whitelist.getWhitelist())
+                .filter(n -> n != null && !n.isBlank()).toArray(String[]::new);
         Arrays.sort(names, String.CASE_INSENSITIVE_ORDER);
         Runnable refresh = () -> members(p, page);
         page(p, "白名单 · " + names.length + " 人", names.length, page, n -> members(p, n), () -> openMain(p), v -> {
@@ -358,12 +458,23 @@ public final class MenuSystem {
     }
 
     private void updateMember(ServerPlayer p, String name, boolean add) {
-        if (!name.matches("[A-Za-z0-9_]{3,16}")) { message(p, "请输入有效 Java 玩家名", false); return; }
+        if (add) {
+            if (!name.matches("[A-Za-z0-9_]{3,16}")) { message(p, "请输入有效 Java 玩家名", false); return; }
+        } else if (name.isBlank() || name.length() > 64
+                || name.chars().anyMatch(c -> c == '§' || Character.isISOControl(c))) {
+            // Existing entries may be Bedrock/Geyser names (.Steve, names with spaces);
+            // removal must not apply the Java-name regex, only command-safety checks.
+            message(p, "该白名单条目名称异常，请在控制台移除", false);
+            return;
+        }
         if (whitelist.isWhitelisted(name) == add) {
             message(p, add ? "该玩家已在白名单中" : "该玩家已不在白名单中", false);
             return;
         }
         boolean ok = add ? whitelist.addPlayer(name) : whitelist.removePlayer(name);
-        message(p, ok ? (add ? "已添加 " : "已移除 ") + name : "白名单操作失败，请检查玩家名及服务端日志", ok);
+        // Never report success on the command alone; confirm the real whitelist state.
+        ok = ok && whitelist.isWhitelisted(name) == add;
+        message(p, ok ? (add ? "已添加 " : "已移除 ") + name
+                : "白名单操作未生效，请检查玩家名（在线模式需玩家先联过一次）及服务端日志", ok);
     }
 }

@@ -43,7 +43,8 @@ public final class ConfigDiff {
      */
     public static Set<String> missingPaths(Map<String, Object> defaults, Map<String, Object> user) {
         Set<String> out = new LinkedHashSet<>();
-        collect(defaults, user, "", out);
+        // 旧路径别名先归一化，否则已配置的旧键会被误判为缺失新键。
+        collect(defaults, user == null ? null : normalizeAliases(user), "", out);
         return out;
     }
 
@@ -98,11 +99,16 @@ public final class ConfigDiff {
                 // 列表项：路径 = 父路径
                 continue;
             }
-            int colon = s.indexOf(':');
+            int colon = MiniYaml.indexOfKeyColon(s);
             if (colon < 0) {
                 continue;
             }
-            String key = s.substring(0, colon).strip();
+            String key;
+            try {
+                key = MiniYaml.unquote(s.substring(0, colon).strip(), 0);
+            } catch (RuntimeException e) {
+                continue;
+            }
             if (key.isEmpty()) {
                 continue;
             }
@@ -110,7 +116,7 @@ public final class ConfigDiff {
                 stackIndent.remove(stackIndent.size() - 1);
                 stack.remove(stack.size() - 1);
             }
-            String value = s.substring(colon + 1).strip();
+            String value = splitComment(s.substring(colon + 1))[0];
             if (value.isEmpty()) {
                 // 可能是映射，往下钻
                 stack.add(key);
@@ -183,13 +189,27 @@ public final class ConfigDiff {
                 indents.remove(indents.size() - 1);
                 stack.remove(stack.size() - 1);
             }
-            int colon = s.indexOf(':');
+            if (isListItem(raw)) {
+                // 模板顶层/游离列表行（正常模板不会有）：原样保留，
+                // 不能把 "- \"key\": 1" 误当成键行拆开。
+                out.add(raw);
+                i++;
+                continue;
+            }
+            int colon = MiniYaml.indexOfKeyColon(s);
             if (colon < 0) {
                 out.add(raw);
                 i++;
                 continue;
             }
-            String key = s.substring(0, colon).strip();
+            String key;
+            try {
+                key = MiniYaml.unquote(s.substring(0, colon).strip(), 0);
+            } catch (RuntimeException e) {
+                out.add(raw);
+                i++;
+                continue;
+            }
             String value = s.substring(colon + 1).strip();
             // **先剥行内注释再判断空值**：模板里大量「key:  # 说明」写法，
             // 不剥的话 value 是注释文本（非空），键会被当成标量处理 →
@@ -212,7 +232,8 @@ public final class ConfigDiff {
                 // （没有尾随空格）。只认 startsWith("- ") 会把它们当映射 →
                 // 用户配置里的列表值迁不过去（真机踩过：admin_group_ids /
                 // group_ids / forward_group_ids 全丢）。
-                boolean isList = j < lines.length && isListItem(lines[j]);
+                boolean isList = j < lines.length && isListItem(lines[j])
+                        && indentOf(lines[j]) >= indent;
                 if (!isList) {
                     // 是映射：push 进去，后续子键的路径才正确
                     stack.add(key);
@@ -221,17 +242,25 @@ public final class ConfigDiff {
                     continue;
                 }
                 List<String> comments = new ArrayList<>();
+                // 键行与第一项之间的注释也要保留。
+                for (int c = i + 1; c < j; c++) {
+                    if (lines[c].strip().startsWith("#")) {
+                        comments.add(lines[c]);
+                    }
+                }
                 List<String> items = new ArrayList<>();
                 int k = j;
                 // 模板里列表项通常比键深 2（admin_ids: 下面的 "- "），
-                // 注释缩进可能更深（对齐说明）。按「比键深」收集，而不是
-                // 「与键同缩进」—— 否则列表项永远收不到（真机踩过）。
-                int listIndent = -1;
+                // 也允许与键同缩进。注释缩进可能更深（对齐说明）。
+                int listIndent = indentOf(lines[j]);
                 while (k < lines.length) {
                     String l2 = lines[k];
                     String t2 = l2.strip();
                     int ind2 = indentOf(l2);
                     if (t2.isEmpty()) {
+                        // 空行可能是列表内分隔，也可能是段落结束；先跳过，
+                        // 后续若不是列表内容会在下一轮 break，空行本身不输出
+                        // （合并文本少一个空行无碍，丢数据才有害）。
                         k++;
                         continue;
                     }
@@ -246,10 +275,16 @@ public final class ConfigDiff {
                         }
                         break;
                     }
-                    if (ind2 > indent && isListItem(l2)) {
-                        if (listIndent < 0) {
-                            listIndent = ind2;
-                        }
+                    if (ind2 == listIndent && isListItem(l2)) {
+                        items.add(l2);
+                        k++;
+                        continue;
+                    }
+                    if (ind2 > listIndent) {
+                        // 列表项的续行：映射项的后续键（- interval: 600 下面的
+                        // message: ...）、嵌套列表等。旧实现在这里 break，
+                        // 续行被当成游离键行输出，轻则路径错位、重则整段
+                        // 解析失败或被旧值替换后残留成孤儿行。
                         items.add(l2);
                         k++;
                         continue;
@@ -259,29 +294,27 @@ public final class ConfigDiff {
                 // 列表值的路径 = 父栈 + 本键（stack 此时不含本键）
                 java.util.List<String> listPath = new java.util.ArrayList<>(stack);
                 listPath.add(key);
-                Object oldVal = lookupWithAlias(oldRoot, String.join(".", listPath));
-                // stack 此时不含本键，路径正确
-                // 输出缩进沿用模板第一项的实际缩进（items 空则退回键缩进+2）
-                int outIndent = items.isEmpty() ? indent + 2 : indentOf(items.get(0));
+                Object oldVal = lookupWithAliasOrMissing(oldRoot, String.join(".", listPath));
+                // 输出缩进沿用模板第一项的实际缩进
+                int outIndent = listIndent;
                 List<String> merged = null;
-                if (oldVal instanceof List && !((List<?>) oldVal).isEmpty()) {
-                    merged = new ArrayList<>();
-                    boolean simple = true;
-                    for (Object o : (List<?>) oldVal) {
-                        if (o instanceof Map) {
-                            // 列表-of-映射（如 announce.items）：转成内联 JSON，
-                            // MiniYaml 能解析回 Map，值不丢
-                            merged.add(" ".repeat(Math.max(0, outIndent))
-                                    + "- " + inlineJson((Map<?, ?>) o));
-                        } else if (o instanceof List) {
-                            simple = false;
-                            break;
-                        } else {
-                            merged.add(" ".repeat(Math.max(0, outIndent)) + "- " + formatScalar(o));
+                if (oldVal instanceof List) {
+                    if (((List<?>) oldVal).isEmpty()) {
+                        // 显式空列表不能被模板占位项顶回去：改写键行本身。
+                        String tail = splitComment(s.substring(colon + 1))[1];
+                        out.set(out.size() - 1, " ".repeat(Math.max(0, indent))
+                                + s.substring(0, colon + 1) + " []"
+                                + (tail == null ? "" : "  " + tail));
+                        merged = new ArrayList<>();
+                    } else {
+                        merged = new ArrayList<>();
+                        for (Object o : (List<?>) oldVal) {
+                            // 映射/嵌套列表转行内形式，键与字符串一律带引号，
+                            // chat_templates 那种带冒号的键才能原样读回。
+                            merged.add(" ".repeat(Math.max(0, outIndent)) + "- "
+                                    + (o instanceof Map || o instanceof List
+                                            ? MiniYaml.formatFlow(o) : formatScalar(o)));
                         }
-                    }
-                    if (!simple) {
-                        merged = null;
                     }
                 }
                 out.addAll(comments);
@@ -291,17 +324,22 @@ public final class ConfigDiff {
             }
 
             String path = stack.isEmpty() ? key : String.join(".", stack) + "." + key;
-            Object oldVal = lookupWithAlias(oldRoot, path);
-            if (oldVal != null && !(oldVal instanceof Map) && !(oldVal instanceof List)) {
+            Object oldVal = lookupWithAliasOrMissing(oldRoot, path);
+            if (oldVal != MISSING && !(oldVal instanceof Map) && !(oldVal instanceof List)) {
+                // 显式 null 也要保留，不能被模板默认值顶回去。
                 String[] parts = splitComment(value);
                 String tail = parts[1] == null ? "" : " " + parts[1];
-                out.add(" ".repeat(Math.max(0, indent)) + key + ": " + formatScalar(oldVal) + tail);
+                out.add(" ".repeat(Math.max(0, indent))
+                        + s.substring(0, colon + 1) + " " + formatScalar(oldVal) + tail);
             } else {
                 out.add(raw);
             }
             i++;
         }
-        return String.join("\n", out);
+        // 回填：模板里没有的旧键（动态群名、旧版选项）、类型与模板不一致的
+        // 旧值（标量 vs 段落等）在此补齐，保证合并结果不丢旧数据，
+        // 而不是让上层校验一票否决、每次启动重复写 .example。
+        return ensurePreserved(String.join("\n", out), oldRoot);
     }
 
 
@@ -332,18 +370,26 @@ public final class ConfigDiff {
         PATH_ALIASES.put("show_message_in_console", "Kele.show_message_in_console");
     }
 
+    /** 「路径不存在」哨兵（与显式 null 区分）。 */
+    private static final Object MISSING = new Object();
+
     /**
      * 带别名回退的取值：先按路径直接找，找不到再试别名表。
      */
     public static Object lookupWithAlias(Map<String, Object> oldRoot, String newPath) {
-        Object v = lookup(oldRoot, newPath);
-        if (v != null) {
+        Object v = lookupWithAliasOrMissing(oldRoot, newPath);
+        return v == MISSING ? null : v;
+    }
+
+    private static Object lookupWithAliasOrMissing(Map<String, Object> oldRoot, String newPath) {
+        Object v = lookupOrMissing(oldRoot, newPath);
+        if (v != MISSING) {
             return v;
         }
         for (Map.Entry<String, String> e : PATH_ALIASES.entrySet()) {
             if (e.getValue().equals(newPath)) {
-                v = lookup(oldRoot, e.getKey());
-                if (v != null) {
+                v = lookupOrMissing(oldRoot, e.getKey());
+                if (v != MISSING) {
                     return v;
                 }
             }
@@ -353,13 +399,165 @@ public final class ConfigDiff {
             String np = e.getValue();
             if (newPath.startsWith(np + ".")) {
                 String rest = newPath.substring(np.length() + 1);
-                v = lookup(oldRoot, e.getKey() + "." + rest);
-                if (v != null) {
+                v = lookupOrMissing(oldRoot, e.getKey() + "." + rest);
+                if (v != MISSING) {
                     return v;
                 }
             }
         }
-        return null;
+        return MISSING;
+    }
+
+    private static Object lookupOrMissing(Map<String, Object> root, String path) {
+        if (root == null || path == null || path.isEmpty()) {
+            return MISSING;
+        }
+        Object cur = root;
+        for (String part : path.split("\\.", -1)) {
+            if (!(cur instanceof Map) || !((Map<?, ?>) cur).containsKey(part)) {
+                return MISSING;
+            }
+            cur = ((Map<?, ?>) cur).get(part);
+        }
+        return cur;
+    }
+
+    /**
+     * 把旧配置按别名表归一化到新路径（深拷贝，不动原树）。
+     *
+     * <p>迁移校验必须先做这一步：旧键 {@code connector.QQ.token} 的值
+     * 合并后落在 {@code connector.QQ.connection.token}，若拿原树直接校验，
+     * 会误判「旧值丢失」而每次启动都拒绝迁移、重复写 .example。
+     * 新旧两处都有且值不同时保留两处（不静默丢弃任何一份）。
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> normalizeAliases(Map<String, Object> oldRoot) {
+        if (oldRoot == null) {
+            return new java.util.LinkedHashMap<>();
+        }
+        Map<String, Object> copy = (Map<String, Object>) deepCopy(oldRoot);
+        for (Map.Entry<String, String> e : PATH_ALIASES.entrySet()) {
+            Object source = lookupOrMissing(copy, e.getKey());
+            if (source == MISSING) {
+                continue;
+            }
+            Object target = lookupOrMissing(copy, e.getValue());
+            if (target == MISSING) {
+                setPath(copy, e.getValue(), deepCopy(source));
+                removePath(copy, e.getKey());
+            } else if (valuesEqual(source, target)) {
+                removePath(copy, e.getKey());
+            }
+            // 两处都有且不同：都保留，合并回填会把旧键也写回，不丢数据。
+        }
+        return copy;
+    }
+
+    private static Object deepCopy(Object v) {
+        if (v instanceof Map) {
+            Map<String, Object> out = new java.util.LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+                out.put(String.valueOf(e.getKey()), deepCopy(e.getValue()));
+            }
+            return out;
+        }
+        if (v instanceof List) {
+            List<Object> out = new ArrayList<>();
+            for (Object o : (List<?>) v) {
+                out.add(deepCopy(o));
+            }
+            return out;
+        }
+        return v;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setPath(Map<String, Object> root, String path, Object value) {
+        String[] parts = path.split("\\.", -1);
+        Map<String, Object> cur = root;
+        for (int i = 0; i < parts.length - 1; i++) {
+            Object next = cur.get(parts[i]);
+            if (!(next instanceof Map)) {
+                next = new java.util.LinkedHashMap<String, Object>();
+                cur.put(parts[i], next);
+            }
+            cur = (Map<String, Object>) next;
+        }
+        cur.put(parts[parts.length - 1], value);
+    }
+
+    /** 删除路径，并清掉因此变空的祖先段（仅限别名搬移留下的空壳）。 */
+    private static void removePath(Map<String, Object> root, String path) {
+        String[] parts = path.split("\\.", -1);
+        List<Map<String, Object>> chain = new ArrayList<>();
+        Map<String, Object> cur = root;
+        chain.add(cur);
+        for (int i = 0; i < parts.length - 1; i++) {
+            Object next = cur.get(parts[i]);
+            if (!(next instanceof Map)) {
+                return;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> nextMap = (Map<String, Object>) next;
+            cur = nextMap;
+            chain.add(cur);
+        }
+        cur.remove(parts[parts.length - 1]);
+        for (int i = chain.size() - 1; i > 0; i--) {
+            if (chain.get(i).isEmpty()) {
+                chain.get(i - 1).remove(parts[i - 1]);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /**
+     * 语义相等：Map/List 递归，数字按数值比较（Integer 1 与 Long 1 相等，
+     * 否则程序内 set 的 Integer 保存后回读成 Long 会被误判不一致）。
+     */
+    public static boolean valuesEqual(Object a, Object b) {
+        if (a instanceof Map && b instanceof Map) {
+            Map<?, ?> ma = (Map<?, ?>) a;
+            Map<?, ?> mb = (Map<?, ?>) b;
+            if (ma.size() != mb.size()) {
+                return false;
+            }
+            for (Map.Entry<?, ?> e : ma.entrySet()) {
+                if (!mb.containsKey(e.getKey())
+                        || !valuesEqual(e.getValue(), mb.get(e.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (a instanceof List && b instanceof List) {
+            List<?> la = (List<?>) a;
+            List<?> lb = (List<?>) b;
+            if (la.size() != lb.size()) {
+                return false;
+            }
+            for (int i = 0; i < la.size(); i++) {
+                if (!valuesEqual(la.get(i), lb.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (a instanceof Number && b instanceof Number) {
+            double da = ((Number) a).doubleValue();
+            double db = ((Number) b).doubleValue();
+            if (Double.isNaN(da) && Double.isNaN(db)) {
+                return true;
+            }
+            try {
+                return new java.math.BigDecimal(a.toString())
+                        .compareTo(new java.math.BigDecimal(b.toString())) == 0;
+            } catch (NumberFormatException e) {
+                return da == db;
+            }
+        }
+        return java.util.Objects.equals(a, b);
     }
 
     /**
@@ -391,133 +589,295 @@ public final class ConfigDiff {
 
     /** 拆出行内注释：{@code value # 注释} → {@code [value, "# 注释"]}。 */
     public static String[] splitComment(String value) {
-        boolean inSingle = false;
-        boolean inDouble = false;
-        for (int k = 0; k < value.length(); k++) {
-            char c = value.charAt(k);
-            if (c == '\'' && !inDouble) {
-                inSingle = !inSingle;
-            } else if (c == '"' && !inSingle) {
-                inDouble = !inDouble;
-            } else if (c == '#' && !inSingle && !inDouble) {
-                if (k == 0 || Character.isWhitespace(value.charAt(k - 1))) {
-                    return new String[]{value.substring(0, k).strip(), value.substring(k).strip()};
-                }
-            }
+        String stripped = MiniYaml.stripComment(value);
+        if (stripped.length() == value.length()) {
+            return new String[]{value.strip(), null};
         }
-        return new String[]{value.strip(), null};
-    }
-
-    /** 仅替换菜单选中的标量或简单列表，保留其余行、行内注释及换行风格。 */
-    static String editLeaf(String yaml, String path, Object next) {
-        String newline = yaml.contains("\r\n") ? "\r\n" : "\n";
-        List<String> lines = new ArrayList<>(List.of(yaml.split("\\r?\\n", -1)));
-        List<String> keys = new ArrayList<>();
-        List<Integer> levels = new ArrayList<>();
-        for (int i = 0; i < lines.size(); i++) {
-            String raw = lines.get(i), body = raw.strip();
-            int colon = raw.indexOf(':');
-            if (body.startsWith("#") || body.startsWith("-") || colon < 0) continue;
-            int indent = indentOf(raw);
-            while (!levels.isEmpty() && levels.get(levels.size()-1) >= indent) {
-                levels.remove(levels.size()-1);
-                keys.remove(keys.size()-1);
-            }
-            String key = raw.substring(0, colon).strip();
-            if (key.length() >= 2 && ((key.startsWith("\"") && key.endsWith("\""))
-                    || (key.startsWith("'") && key.endsWith("'")))) key = key.substring(1, key.length()-1);
-            keys.add(key);
-            levels.add(indent);
-            if (!path.equals(String.join(".", keys))) continue;
-            String comment = splitComment(raw.substring(colon+1))[1];
-            String value;
-            if (next instanceof List<?> list) {
-                value = list.stream().map(ConfigDiff::menuScalar)
-                        .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
-                for (int j=i+1; j<lines.size();) {
-                    String row = lines.get(j);
-                    if (row.isBlank() || row.strip().startsWith("#")) { j++; continue; }
-                    if (indentOf(row) <= indent || !isListItem(row)) break;
-                    String note = splitComment(row)[1];
-                    if (note == null) lines.remove(j);
-                    else lines.set(j++, " ".repeat(indentOf(row)) + note);
-                }
-            } else value = menuScalar(next);
-            lines.set(i, raw.substring(0, colon+1) + " " + value + (comment == null ? "" : "  " + comment));
-            return String.join(newline, lines);
-        }
-        throw new IllegalArgumentException("未找到可独立编辑的配置行");
-    }
-
-    private static String menuScalar(Object value) {
-        if (!(value instanceof String s)) return formatScalar(value);
-        if (!s.contains("'")) return "'" + s + "'";
-        if (!s.contains("\"") && !s.contains("\\")) return "\"" + s + "\"";
-        throw new IllegalArgumentException("请在配置文件中编辑复杂引号");
-    }
-
-    /** 标量转回 YAML 文本。 */
-    public static String formatScalar(Object o) {
-        if (o == null) {
-            return "";
-        }
-        if (o instanceof Boolean) {
-            return ((Boolean) o) ? "true" : "false";
-        }
-        if (o instanceof Number) {
-            return String.valueOf(o);
-        }
-        String s = String.valueOf(o);
-        if (s.isEmpty()) {
-            return "\"\"";
-        }
-        // 群号、投票关键词等字符串不能在保存再读取后变成数字或布尔值。
-        if (s.matches("(?i:true|false|yes|no|on|off|null|~|[-+]?\\d+|[-+]?\\d*\\.\\d+([eE][-+]?\\d+)?)")) {
-            return "\"" + s + "\"";
-        }
-        if (s.contains(":") || s.contains("#") || s.contains("\n")
-                || s.startsWith(" ") || s.endsWith(" ")
-                || s.equals("true") || s.equals("false") || s.equals("null")) {
-            return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-        }
-        return s;
+        return new String[]{stripped.strip(), value.substring(stripped.length()).strip()};
     }
 
     /**
-     * Map 转内联 JSON（YAML 兼容的 flow 映射）。
-     *
-     * <p>用于列表-of-映射（如 {@code announce.items}）：迁移时用户自定义的
-     * 条目转成 {@code - {interval: 600, message: "xx"}} 这种单行形式，
-     * 值不会丢，MiniYaml 也能解析回 Map。
+     * 合并后回填旧数据：凡旧树里有、合并文本里缺失或不一致的路径，
+     * 逐个就地替换（editLeaf）或插入到父段下（insertMissing），
+     * 其余行与注释原样保留。别名旧键若已等值落在新路径则不重复写回。
      */
-    public static String inlineJson(Map<?, ?> m) {
-        StringBuilder sb = new StringBuilder("{");
-        boolean first = true;
-        for (Map.Entry<?, ?> e : m.entrySet()) {
-            if (!first) {
-                sb.append(", ");
+    private static String ensurePreserved(String text, Map<String, Object> oldRoot) {
+        if (oldRoot == null || oldRoot.isEmpty()) {
+            return text;
+        }
+        String current = text;
+        for (int guard = 0; guard < 64; guard++) {
+            Map<String, Object> checked;
+            try {
+                checked = MiniYaml.parse(current);
+            } catch (RuntimeException e) {
+                return current; // 解析不了就原样返回，交给上层校验拦截
             }
-            first = false;
-            sb.append(e.getKey()).append(": ");
-            Object v = e.getValue();
-            if (v instanceof Map) {
-                sb.append(inlineJson((Map<?, ?>) v));
-            } else if (v instanceof List) {
-                sb.append("[");
-                boolean f2 = true;
-                for (Object o : (List<?>) v) {
-                    if (!f2) {
-                        sb.append(", ");
-                    }
-                    f2 = false;
-                    sb.append(o instanceof Map ? inlineJson((Map<?, ?>) o) : formatScalar(o));
+            List<String> diffs = new ArrayList<>();
+            collectDiffs(oldRoot, checked, "", checked, diffs);
+            if (diffs.isEmpty()) {
+                return current;
+            }
+            boolean progressed = false;
+            for (String path : diffs) {
+                Object want = lookupOrMissing(oldRoot, path);
+                if (want == MISSING) {
+                    continue;
                 }
-                sb.append("]");
-            } else {
-                sb.append(formatScalar(v));
+                Map<String, Object> now;
+                try {
+                    now = MiniYaml.parse(current);
+                } catch (RuntimeException e) {
+                    return current;
+                }
+                Object have = lookupOrMissing(now, path);
+                if (have != MISSING && valuesEqual(want, have)) {
+                    continue;
+                }
+                try {
+                    current = have == MISSING
+                            ? insertMissing(current, path, want, now)
+                            : editLeaf(current, path, want);
+                    progressed = true;
+                } catch (RuntimeException e) {
+                    return current;
+                }
+            }
+            if (!progressed) {
+                return current;
             }
         }
-        return sb.append("}").toString();
+        return current;
+    }
+
+    private static void collectDiffs(Object oldV, Object newV, String path,
+                                     Map<String, Object> checkedRoot, List<String> out) {
+        if (oldV instanceof Map && newV instanceof Map) {
+            Map<?, ?> oldMap = (Map<?, ?>) oldV;
+            Map<?, ?> newMap = (Map<?, ?>) newV;
+            if (oldMap.isEmpty()) {
+                if (!newMap.isEmpty()) {
+                    out.add(path);
+                }
+                return;
+            }
+            for (Map.Entry<?, ?> e : oldMap.entrySet()) {
+                String child = path.isEmpty() ? String.valueOf(e.getKey())
+                        : path + "." + e.getKey();
+                Object childNew = newMap.containsKey(e.getKey())
+                        ? newMap.get(e.getKey()) : MISSING;
+                if (childNew == MISSING) {
+                    if (!aliasCovered(child, e.getValue(), checkedRoot)) {
+                        out.add(child);
+                    }
+                } else {
+                    collectDiffs(e.getValue(), childNew, child, checkedRoot, out);
+                }
+            }
+            return;
+        }
+        if (!valuesEqual(oldV, newV)) {
+            out.add(path);
+        }
+    }
+
+    /** 旧路径的值是否已等值落在别名新路径（是则不必把旧键写回）。 */
+    private static boolean aliasCovered(String path, Object value,
+                                        Map<String, Object> checkedRoot) {
+        String target = PATH_ALIASES.get(path);
+        if (target != null) {
+            Object landed = lookupOrMissing(checkedRoot, target);
+            return landed != MISSING && valuesEqual(value, landed);
+        }
+        if (value instanceof Map) {
+            Map<?, ?> m = (Map<?, ?>) value;
+            if (m.isEmpty()) {
+                // 别名搬移留下的空壳段不必写回；其它空段要保留。
+                for (String source : PATH_ALIASES.keySet()) {
+                    if (source.startsWith(path + ".")) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (!aliasCovered(path + "." + e.getKey(), e.getValue(), checkedRoot)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** 一行对应的配置路径（null = 注释/空行/列表项）。 */
+    private record LineInfo(String path, int indent, int colon) {
+    }
+
+    private static List<LineInfo> lineInfos(List<String> lines) {
+        List<LineInfo> out = new ArrayList<>();
+        List<String> stack = new ArrayList<>();
+        List<Integer> indents = new ArrayList<>();
+        for (String raw : lines) {
+            String body = raw.strip();
+            if (body.isEmpty() || body.startsWith("#") || isListItem(raw)) {
+                out.add(null);
+                continue;
+            }
+            int colon = MiniYaml.indexOfKeyColon(body);
+            if (colon < 0) {
+                out.add(null);
+                continue;
+            }
+            String key;
+            try {
+                key = MiniYaml.unquote(body.substring(0, colon).strip(), 0);
+            } catch (RuntimeException e) {
+                out.add(null);
+                continue;
+            }
+            int indent = indentOf(raw);
+            while (!indents.isEmpty() && indents.get(indents.size() - 1) >= indent) {
+                indents.remove(indents.size() - 1);
+                stack.remove(stack.size() - 1);
+            }
+            String path = stack.isEmpty() ? key : String.join(".", stack) + "." + key;
+            // colon 换算成 raw 中的位置（body 是 strip 后的）
+            int rawColon = raw.indexOf(body) + colon;
+            out.add(new LineInfo(path, indent, rawColon));
+            String value = splitComment(body.substring(colon + 1))[0];
+            if (value.isEmpty()) {
+                stack.add(key);
+                indents.add(indent);
+            }
+        }
+        return out;
+    }
+
+    /** 把缺失路径插入到最近的已有父段下（父段不存在则逐级新建到顶层）。 */
+    private static String insertMissing(String text, String path, Object value,
+                                        Map<String, Object> checked) {
+        String newline = text.contains("\r\n") ? "\r\n" : "\n";
+        List<String> lines = new ArrayList<>(List.of(text.split("\\r?\\n", -1)));
+        String[] parts = path.split("\\.", -1);
+        // 找最长的、已存在且为 Map 的祖先
+        int ancestorLen = 0;
+        for (int len = parts.length - 1; len >= 1; len--) {
+            String ancestor = String.join(".", java.util.Arrays.copyOf(parts, len));
+            Object av = lookupOrMissing(checked, ancestor);
+            if (av instanceof Map) {
+                ancestorLen = len;
+                break;
+            }
+        }
+        // 渲染要插入的子树（祖先之下的部分）
+        Object subtree = value;
+        for (int i = parts.length - 1; i >= ancestorLen; i--) {
+            Map<String, Object> wrap = new java.util.LinkedHashMap<>();
+            wrap.put(parts[i], subtree);
+            subtree = wrap;
+        }
+        @SuppressWarnings("unchecked")
+        String rendered = MiniYaml.dump((Map<String, Object>) subtree);
+        List<String> block = new ArrayList<>();
+        for (String l : rendered.split("\n", -1)) {
+            if (!l.isEmpty()) {
+                block.add(l);
+            }
+        }
+        if (ancestorLen == 0) {
+            // 顶层追加（去掉尾部空行后追加，保留一个结尾换行）
+            while (!lines.isEmpty() && lines.get(lines.size() - 1).isBlank()) {
+                lines.remove(lines.size() - 1);
+            }
+            lines.addAll(block);
+            lines.add("");
+            return String.join(newline, lines);
+        }
+        String ancestorPath = String.join(".", java.util.Arrays.copyOf(parts, ancestorLen));
+        List<LineInfo> infos = lineInfos(lines);
+        for (int i = 0; i < lines.size(); i++) {
+            LineInfo info = infos.get(i);
+            if (info == null || !info.path().equals(ancestorPath)) {
+                continue;
+            }
+            String raw = lines.get(i);
+            String body = raw.strip();
+            int colon = MiniYaml.indexOfKeyColon(body);
+            String existingValue = colon < 0 ? ""
+                    : splitComment(body.substring(colon + 1))[0];
+            if (!existingValue.isEmpty()) {
+                // 父段写成行内形式（key: {}）：展开成块形式再插入子键。
+                String tail = splitComment(body.substring(colon + 1))[1];
+                lines.set(i, raw.substring(0, info.colon() + 1)
+                        + (tail == null ? "" : "  " + tail));
+            }
+            String pad = " ".repeat(info.indent() + 2);
+            List<String> indented = new ArrayList<>();
+            for (String l : block) {
+                indented.add(pad + l);
+            }
+            lines.addAll(i + 1, indented);
+            return String.join(newline, lines);
+        }
+        // 找不到父段行（理论上不该发生）：退回顶层追加，宁可重复段也不丢值，
+        // 上层回读校验会发现问题并保留原文件。
+        while (!lines.isEmpty() && lines.get(lines.size() - 1).isBlank()) {
+            lines.remove(lines.size() - 1);
+        }
+        lines.addAll(block);
+        lines.add("");
+        return String.join(newline, lines);
+    }
+
+    /** 仅替换指定路径的值，保留其余行、行内注释及换行风格。 */
+    static String editLeaf(String yaml, String path, Object next) {
+        String newline = yaml.contains("\r\n") ? "\r\n" : "\n";
+        List<String> lines = new ArrayList<>(List.of(yaml.split("\\r?\\n", -1)));
+        List<LineInfo> infos = lineInfos(lines);
+        for (int i = 0; i < lines.size(); i++) {
+            LineInfo info = infos.get(i);
+            if (info == null || !info.path().equals(path)) {
+                continue;
+            }
+            String raw = lines.get(i);
+            String comment = splitComment(raw.substring(info.colon() + 1))[1];
+            String value = next instanceof Map || next instanceof List
+                    ? MiniYaml.formatFlow(next) : formatScalar(next);
+            // 删除旧值的子行（列表项/子键/续行），保留其中的注释行；
+            // 旧实现只删列表项，映射子键会残留成孤儿行。
+            for (int j = i + 1; j < lines.size();) {
+                String row = lines.get(j);
+                if (row.isBlank() || row.strip().startsWith("#")) {
+                    j++;
+                    continue;
+                }
+                if (indentOf(row) <= info.indent()) {
+                    break;
+                }
+                lines.remove(j);
+            }
+            lines.set(i, raw.substring(0, info.colon() + 1) + " " + value
+                    + (comment == null ? "" : "  " + comment));
+            return String.join(newline, lines);
+        }
+        throw new IllegalArgumentException("未找到可独立编辑的配置行: " + path);
+    }
+
+    /** 标量转回 YAML 文本（字符串按需加引号，往返不改类型）。 */
+    public static String formatScalar(Object o) {
+        return MiniYaml.formatScalar(o);
+    }
+
+    /**
+     * Map 转内联形式（YAML flow 映射）。
+     *
+     * <p>键与字符串一律带引号：chat_templates 的键本身含冒号与花括号
+     * （如 {@code "({display_name}) {sender}: "}），不带引号写回后
+     * 解析结果完全变样，迁移校验因此一票否决。
+     */
+    public static String inlineJson(Map<?, ?> m) {
+        return MiniYaml.formatFlow(m);
     }
 
     /**
@@ -611,41 +971,49 @@ public final class ConfigDiff {
     private static void parsePaths(String[] lines, List<String> paths, List<int[]> pathOf) {
         List<String> stack = new ArrayList<>();      // 各层 key
         List<Integer> stackIndent = new ArrayList<>();// 各层缩进
-        List<Integer> lineIdx = new ArrayList<>();    // paths 的下标
-        for (int i = 0; i < lines.length; i++) {
-            String raw = lines[i];
+        for (String raw : lines) {
             String s = raw.trim();
+            int indent = indentOf(raw);
             if (s.isEmpty() || s.startsWith("#")) {
                 paths.add(null);
-                pathOf.add(new int[]{paths.size() - 1, indentOf(raw)});
+                pathOf.add(new int[]{paths.size() - 1, indent});
                 continue;
             }
-            int indent = indentOf(raw);
-            if (s.startsWith("- ")) {
+            if (isListItem(raw)) {
                 // 列表项：路径 = 父路径
                 paths.add(join(stack));
                 pathOf.add(new int[]{paths.size() - 1, indent});
                 continue;
             }
-            int colon = s.indexOf(':');
+            int colon = MiniYaml.indexOfKeyColon(s);
             if (colon < 0) {
                 paths.add(null);
                 pathOf.add(new int[]{paths.size() - 1, indent});
                 continue;
             }
-            String key = s.substring(0, colon).trim();
-            String value = s.substring(colon + 1).trim();
+            String key;
+            try {
+                key = MiniYaml.unquote(s.substring(0, colon).trim(), 0);
+            } catch (RuntimeException e) {
+                paths.add(null);
+                pathOf.add(new int[]{paths.size() - 1, indent});
+                continue;
+            }
+            String value = splitComment(s.substring(colon + 1))[0];
             // 弹出更深/同层的栈帧
             while (!stackIndent.isEmpty() && stackIndent.get(stackIndent.size() - 1) >= indent) {
                 stackIndent.remove(stackIndent.size() - 1);
                 stack.remove(stack.size() - 1);
             }
+            // 本行路径包含键本身（旧实现叶子行只记父路径，renderBlock
+            // 永远匹配不到缺失的叶子项）。
+            String full = stack.isEmpty() ? key : String.join(".", stack) + "." + key;
             if (value.isEmpty()) {
-                // 是映射，往下钻
+                // 是映射/列表段，往下钻
                 stack.add(key);
                 stackIndent.add(indent);
             }
-            paths.add(join(stack));
+            paths.add(full);
             pathOf.add(new int[]{paths.size() - 1, indent});
         }
     }

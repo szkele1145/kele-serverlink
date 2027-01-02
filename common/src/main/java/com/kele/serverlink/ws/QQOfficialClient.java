@@ -210,7 +210,9 @@ public final class QQOfficialClient {
 
         // 鉴权失效：token 过期/校验失败（HTTP 401/403 或 body err_code
         // 11241/11242/11243 —— 官方公共错误码里的 token 类错误）。
-        boolean isAuthErr = resp.statusCode() == 401 || resp.statusCode() == 403
+        // 403 多为权限/开通问题，刷 token 无用还会形成循环；仅 401 或
+        // token 类 err_code 才判定鉴权失效并刷新重试。
+        boolean isAuthErr = resp.statusCode() == 401
                 || (errCode != null && isAuthErrCode(errCode));
         if (isAuthErr && retryOnAuth) {
             tokenManager.invalidate(usedToken);

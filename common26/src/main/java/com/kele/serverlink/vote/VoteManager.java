@@ -38,15 +38,34 @@ public final class VoteManager {
                                      String initiator, String initiatorId,
                                      Set<String> eligibleVoters, double requiredPercentage,
                                      long timeoutSeconds, Runnable onPassed) {
+        return create(voteType, displayName, description, initiator, initiatorId,
+                eligibleVoters, requiredPercentage, timeoutSeconds, onPassed, "", "");
+    }
+
+    /**
+     * 创建投票（按平台+群隔离：同类型唯一只在同一作用域内成立，
+     * A 群的关服投票不挡 B 群发起、B 群也不能投 A 群的票）。
+     */
+    public synchronized Vote create(String voteType, String displayName, String description,
+                                     String initiator, String initiatorId,
+                                     Set<String> eligibleVoters, double requiredPercentage,
+                                     long timeoutSeconds, Runnable onPassed,
+                                     String platform, String groupId) {
+        String scope = (platform == null ? "" : platform) + ":"
+                + (groupId == null ? "" : groupId);
         for (Vote v : votes.values()) {
-            if (v.voteType.equals(voteType) && v.status() == VoteStatus.PENDING) {
-                return null;
+            if (v.voteType.equals(voteType) && v.scopeKey.equals(scope)) {
+                v.checkResult(); // 已超时的先终结，不挡新投票
+                if (v.status() == VoteStatus.PENDING) {
+                    return null;
+                }
             }
         }
         int index = indexCounter.incrementAndGet();
         String id = voteType + "_" + voteCounter.incrementAndGet() + "_" + System.currentTimeMillis();
         Vote vote = new Vote(voteType, displayName, description, initiator, initiatorId,
-                eligibleVoters, requiredPercentage, timeoutSeconds, index, onPassed);
+                eligibleVoters, requiredPercentage, timeoutSeconds, index, onPassed,
+                platform, groupId);
         votes.put(id, vote);
         // 创建时也淘汰：终结不只发生在 settle()（提前通过走 doVote、
         // 取消走 delete），只靠 settle 淘汰会让历史无界增长。
@@ -62,8 +81,20 @@ public final class VoteManager {
 
     /** 按显示序号查（只在进行中的里找 —— 序号是给用户投票时指认用的）。 */
     public Vote getPendingByIndex(int index) {
+        return getPendingByIndex(index, null);
+    }
+
+    /** 按序号 + 作用域查（scopeKey 为 null 时不限作用域，兼容旧调用）。 */
+    public Vote getPendingByIndex(int index, String scopeKey) {
         for (Vote v : votes.values()) {
-            if (v.index == index && v.status() == VoteStatus.PENDING) {
+            if (v.index != index) {
+                continue;
+            }
+            if (scopeKey != null && !v.scopeKey.equals(scopeKey)) {
+                continue;
+            }
+            v.checkResult();
+            if (v.status() == VoteStatus.PENDING) {
                 return v;
             }
         }
@@ -72,8 +103,20 @@ public final class VoteManager {
 
     /** 同类型的进行中投票。 */
     public Vote getPendingByType(String voteType) {
+        return getPendingByType(voteType, null);
+    }
+
+    /** 同类型 + 同作用域的进行中投票。 */
+    public Vote getPendingByType(String voteType, String scopeKey) {
         for (Vote v : votes.values()) {
-            if (v.voteType.equals(voteType) && v.status() == VoteStatus.PENDING) {
+            if (!v.voteType.equals(voteType)) {
+                continue;
+            }
+            if (scopeKey != null && !v.scopeKey.equals(scopeKey)) {
+                continue;
+            }
+            v.checkResult();
+            if (v.status() == VoteStatus.PENDING) {
                 return v;
             }
         }
@@ -82,8 +125,17 @@ public final class VoteManager {
 
     /** 进行中的投票（按序号升序）。 */
     public List<Vote> pendingVotes() {
+        return pendingVotes(null);
+    }
+
+    /** 指定作用域内进行中的投票（scopeKey 为 null 时全部）。 */
+    public List<Vote> pendingVotes(String scopeKey) {
         List<Vote> list = new ArrayList<>();
         for (Vote v : votes.values()) {
+            if (scopeKey != null && !v.scopeKey.equals(scopeKey)) {
+                continue;
+            }
+            v.checkResult();
             if (v.status() == VoteStatus.PENDING) {
                 list.add(v);
             }
@@ -142,11 +194,9 @@ public final class VoteManager {
     public List<Vote> settle() {
         List<Vote> finished = new ArrayList<>();
         for (Vote v : new ArrayList<>(votes.values())) {
-            if (v.status() != VoteStatus.PENDING) {
-                continue;
-            }
-            VoteStatus result = v.checkResult();
-            if (result != null && result.isFinal()) {
+            v.checkResult();
+            // 决定票即时终结的投票也在这里播报（认领制防与即时结算重复）。
+            if (v.status().isFinal() && v.claimSettlementReport()) {
                 finished.add(v);
             }
         }

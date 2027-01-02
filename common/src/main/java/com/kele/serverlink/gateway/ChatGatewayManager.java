@@ -38,13 +38,13 @@ public final class ChatGatewayManager {
     /** 平台 → 该平台的播报目标会话 id 列表。 */
     private final Map<String, List<String>> noticeTargets = new ConcurrentHashMap<>();
 
-    /** 平台 → 监听的会话 id 列表（留空 = 不过滤）。 */
+    /** 平台 → 监听的会话 id 列表（留空且无管理会话 = 全部拒绝）。 */
     private final Map<String, List<String>> listenTargets = new ConcurrentHashMap<>();
 
     /** 平台 → 管理员用户 id 列表。 */
     private final Map<String, List<String>> adminIds = new ConcurrentHashMap<>();
 
-    /** 平台 → 管理员会话 id 列表（这些会话里所有人都是管理员）。 */
+    /** 平台 → 管理会话 id 列表（仅作监听/识别用途，**不再**让全群变管理员）。 */
     private final Map<String, List<String>> adminGroups = new ConcurrentHashMap<>();
 
     /** 平台 → 「改配置后需私聊」的会话 id 列表（用于未绑群时的私聊配置入口）。 */
@@ -123,37 +123,37 @@ public final class ChatGatewayManager {
 
     /** 刷新某平台的转发目标。 */
     public void setForwardTargets(String platform, List<String> ids) {
-        forwardTargets.put(platform, ids == null ? List.of() : new ArrayList<>(ids));
+        forwardTargets.put(platform, ids == null ? List.of() : List.copyOf(ids));
     }
 
     /** 刷新某平台的播报目标。 */
     public void setNoticeTargets(String platform, List<String> ids) {
-        noticeTargets.put(platform, ids == null ? List.of() : new ArrayList<>(ids));
+        noticeTargets.put(platform, ids == null ? List.of() : List.copyOf(ids));
     }
 
     /** 刷新某平台的监听列表。 */
     public void setListenTargets(String platform, List<String> ids) {
-        listenTargets.put(platform, ids == null ? List.of() : new ArrayList<>(ids));
+        listenTargets.put(platform, ids == null ? List.of() : List.copyOf(ids));
     }
 
     /** 刷新某平台的管理员用户。 */
     public void setAdminIds(String platform, List<String> ids) {
-        adminIds.put(platform, ids == null ? List.of() : new ArrayList<>(ids));
+        adminIds.put(platform, ids == null ? List.of() : List.copyOf(ids));
     }
 
     /** 刷新某平台的管理员会话。 */
     public void setAdminGroups(String platform, List<String> ids) {
-        adminGroups.put(platform, ids == null ? List.of() : new ArrayList<>(ids));
+        adminGroups.put(platform, ids == null ? List.of() : List.copyOf(ids));
     }
 
     /** 刷新某平台的「允许改配置」会话列表。 */
     public void setConfigChatIds(String platform, List<String> ids) {
-        configChatIds.put(platform, ids == null ? List.of() : new ArrayList<>(ids));
+        configChatIds.put(platform, ids == null ? List.of() : List.copyOf(ids));
     }
 
     /** 刷新某平台的群显示名。 */
     public void setGroupNames(String platform, Map<String, String> names) {
-        groupNames.put(platform, names == null ? Map.of() : new LinkedHashMap<>(names));
+        groupNames.put(platform, names == null ? Map.of() : Map.copyOf(names));
     }
 
     /** 刷新某平台「私聊者是否管理员」。 */
@@ -163,27 +163,42 @@ public final class ChatGatewayManager {
         }
     }
 
-    /** 该会话是否允许发管理命令。 */
+    /**
+     * 是否管理员：**只认 admin_ids 个人名单**。
+     *
+     * <p>admin_group_ids 全员管理员、friend_is_admin 任意私聊者全权
+     * 都是权限放大链（新成员/其他机器人/任意私聊者可 #执行、改配置、
+     * 装插件），已收紧：管理群仅保留监听语义（见 {@link #shouldAccept}），
+     * friend_is_admin 不再授予任何管理权限。要管理请把个人 id 填进
+     * admin_ids。
+     */
     public boolean isAdmin(String platform, String rawGroupId, String rawUserId, boolean isGroup) {
-        if (adminIds.getOrDefault(platform, List.of()).contains(rawUserId)) {
+        return rawUserId != null
+                && adminIds.getOrDefault(platform, List.of()).contains(rawUserId);
+    }
+
+    /**
+     * 旧语义的「受信任会话」判定（管理群成员 / friend_is_admin 私聊者）。
+     * 仅供低风险兼容判断，**不得**用于管理命令授权。
+     */
+    public boolean isTrustedSession(String platform, String rawGroupId, String rawUserId,
+                                    boolean isGroup) {
+        if (isAdmin(platform, rawGroupId, rawUserId, isGroup)) {
             return true;
         }
         if (isGroup && adminGroups.getOrDefault(platform, List.of()).contains(rawGroupId)) {
             return true;
         }
-        if (!isGroup && Boolean.TRUE.equals(friendIsAdmin.get(platform))) {
-            return true;
-        }
-        return false;
+        return !isGroup && Boolean.TRUE.equals(friendIsAdmin.get(platform));
     }
 
-    /** 该会话是否在监听列表里（列表为空 = 不过滤）。 */
+    /** 该会话是否在监听列表里（监听与管理会话都为空 = 默认拒绝所有群）。 */
     public boolean shouldAccept(String platform, String rawGroupId) {
-        List<String> list = listenTargets.getOrDefault(platform, List.of());
-        if (list.isEmpty()) {
-            return true;
+        if (rawGroupId == null || rawGroupId.isEmpty()) {
+            return false;
         }
-        return list.contains(rawGroupId);
+        return listenTargets.getOrDefault(platform, List.of()).contains(rawGroupId)
+                || adminGroups.getOrDefault(platform, List.of()).contains(rawGroupId);
     }
 
     /** 该会话是否允许执行「改配置」这类敏感操作。 */

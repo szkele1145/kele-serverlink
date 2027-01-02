@@ -43,10 +43,28 @@ public final class WhitelistManager {
      * @return 是否成功
      */
     public boolean addPlayer(String playerName) {
-        if (playerName == null || playerName.isEmpty()) {
-            return false;
+        String name = validName(playerName);
+        return name != null && setMembership(name, true);
+    }
+
+    /**
+     * 命令安全校验（名字会拼进 {@code whitelist add/remove <name>}）。
+     * 不套 Java 玩家名正则：基岩/Geyser 名（.Steve、带空格）也要能加/删；
+     * 只挡空名、超长、控制字符、§ 和以 / 开头（防拼出另一条命令）。
+     *
+     * @return trim 后的名字，无效返回 null
+     */
+    private static String validName(String playerName) {
+        if (playerName == null) {
+            return null;
         }
-        return setMembership(playerName, true);
+        String name = playerName.trim();
+        if (name.isEmpty() || name.length() > 64 || name.startsWith("/")
+                || name.chars().anyMatch(c -> c == '§' || Character.isISOControl(c))) {
+            LOGGER.warn("[白名单] 拒绝无效玩家名: {}", playerName);
+            return null;
+        }
+        return name;
     }
 
     /**
@@ -56,10 +74,8 @@ public final class WhitelistManager {
      * @return 是否成功
      */
     public boolean removePlayer(String playerName) {
-        if (playerName == null || playerName.isEmpty()) {
-            return false;
-        }
-        return setMembership(playerName, false);
+        String name = validName(playerName);
+        return name != null && setMembership(name, false);
     }
 
     /**
@@ -123,11 +139,18 @@ public final class WhitelistManager {
                 LOGGER.warn("[白名单] 执行 '{}' 失败: {}", command, e.toString());
             }
         };
-        if (server.isSameThread()) {
-            task.run();
-        } else {
-            server.executeBlocking(task);
+        try {
+            if (server.isSameThread()) {
+                task.run();
+            } else {
+                server.executeBlocking(task);
+            }
+        } catch (Exception e) {
+            // 关服竞态等：executeBlocking 可能抛，统一按失败报，不假成功。
+            LOGGER.warn("[白名单] 执行 '{}' 失败: {}", command, e.toString());
+            return false;
         }
+        // ok 只在命令执行后核对原版名单与目标状态一致时才为 true（见 task 内）。
         return ok.get();
     }
 }

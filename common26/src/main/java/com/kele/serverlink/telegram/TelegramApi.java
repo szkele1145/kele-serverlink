@@ -65,29 +65,79 @@ public final class TelegramApi {
         this.http = b.build();
     }
 
-    /** 调一个 Bot API 方法，返回 {@code result} 字段（失败返回 null）。 */
+    /**
+     * 调一个 Bot API 方法，返回 {@code result} 字段（失败返回 null）。
+     *
+     * <p>429 时按响应 {@code parameters.retry_after} 等待后重试一次
+     * （无视 retry_after 继续打会被延长限流）；等待可被 interrupt 打断。
+     * 请求用 sendAsync + 可取消的 get，使 stop() 的 interrupt 能立即
+     * 终止长轮询，而不是等满 60s 超时。
+     */
     public JsonElement call(String method, JsonObject body) {
-        try {
-            String url = API_BASE + "/bot" + token + "/" + method;
-            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(60))
-                    .header("Content-Type", "application/json");
-            if (body != null && body.size() > 0) {
-                rb.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
-            } else {
-                rb.GET();
-            }
-            HttpResponse<String> resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            JsonObject root = JsonParser.parseString(resp.body()).getAsJsonObject();
-            if (!root.has("ok") || !root.get("ok").getAsBoolean()) {
-                LOGGER.warn("[TG] API {} 调用失败: {}", method, root.toString());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String url = API_BASE + "/bot" + token + "/" + method;
+                HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(60))
+                        .header("Content-Type", "application/json");
+                if (body != null && body.size() > 0) {
+                    rb.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+                } else {
+                    rb.GET();
+                }
+                java.util.concurrent.CompletableFuture<HttpResponse<String>> future =
+                        http.sendAsync(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                HttpResponse<String> resp;
+                try {
+                    resp = future.get();
+                } catch (InterruptedException ie) {
+                    future.cancel(true);
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                JsonObject root = JsonParser.parseString(resp.body()).getAsJsonObject();
+                if (!root.has("ok") || !root.get("ok").getAsBoolean()) {
+                    long retryAfter = retryAfterSeconds(root);
+                    if ((resp.statusCode() == 429 || retryAfter > 0) && attempt == 0) {
+                        long waitSec = retryAfter > 0 ? retryAfter : 5;
+                        LOGGER.warn("[TG] API {} 被限流(429)，{}s 后重试", method, waitSec);
+                        try {
+                            Thread.sleep(Math.min(waitSec, 120) * 1000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return null;
+                        }
+                        continue;
+                    }
+                    LOGGER.warn("[TG] API {} 调用失败: {}", method, root.toString());
+                    return null;
+                }
+                return root.get("result");
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                LOGGER.warn("[TG] API {} 调用异常: {}", method, e.toString());
                 return null;
             }
-            return root.get("result");
-        } catch (Exception e) {
-            LOGGER.warn("[TG] API {} 调用异常: {}", method, e.toString());
-            return null;
         }
+        return null;
+    }
+
+    /** 解析 429 响应的 parameters.retry_after（秒），没有返回 0。 */
+    private static long retryAfterSeconds(JsonObject root) {
+        try {
+            if (root.has("parameters") && root.get("parameters").isJsonObject()) {
+                JsonObject params = root.getAsJsonObject("parameters");
+                if (params.has("retry_after") && params.get("retry_after").isJsonPrimitive()) {
+                    return Math.max(0, params.get("retry_after").getAsLong());
+                }
+            }
+        } catch (Exception ignored) {
+            // 结构异常按无 retry_after 处理
+        }
+        return 0;
     }
 
     /**
@@ -102,7 +152,11 @@ public final class TelegramApi {
         JsonObject body = new JsonObject();
         body.addProperty("offset", offset);
         body.addProperty("timeout", timeout);
-        body.addProperty("allowed_updates", "[\"message\",\"edited_message\"]");
+        // allowed_updates 必须是 JSON 数组；发成字符串会被 Bot API 400 拒绝
+        JsonArray allowed = new JsonArray();
+        allowed.add("message");
+        allowed.add("edited_message");
+        body.add("allowed_updates", allowed);
         JsonElement res = call("getUpdates", body);
         if (res == null || !res.isJsonArray()) {
             return null;

@@ -261,12 +261,22 @@ public final class IdMapper {
     /**
      * 自动绑定：把 openid 绑到配置里第一个未占用的号槽位。
      *
-     * <p>槽位来自配置的 group_ids / admin_group_ids（真实群号）。
+     * <p>槽位只应来自配置的 group_ids（真实群号）。**管理槽
+     * （admin_group_ids）禁止自动绑**：任意群首条消息抢占管理槽的
+     * 后果是全群变管理员，管理槽只能由管理员手动 #绑群。
      * 已绑过的群直接返回其槽位号。
      *
      * @return 绑定的真实群号；没有空槽位返回 {@code null}
      */
     public String autoBindSlot(String openid, List<String> slots) {
+        return autoBindSlot(openid, slots, List.of());
+    }
+
+    /**
+     * 自动绑定（带禁绑名单）：{@code forbiddenSlots}（管理槽）即使出现在
+     * {@code slots} 里也绝不自动占用 —— 调用方传错列表时的纵深防御。
+     */
+    public String autoBindSlot(String openid, List<String> slots, List<String> forbiddenSlots) {
         if (openid == null || openid.isEmpty() || slots == null || slots.isEmpty()) {
             return null;
         }
@@ -280,7 +290,8 @@ public final class IdMapper {
             // 找第一个未被占用的槽位（只绑纯数字槽位 —— openid 原文直接填
             // 配置的场景不需要绑定）
             for (String slot : slots) {
-                if (slot == null || slot.isEmpty() || !isNumeric(slot)) {
+                if (slot == null || slot.isEmpty() || !isNumeric(slot)
+                        || (forbiddenSlots != null && forbiddenSlots.contains(slot))) {
                     continue;
                 }
                 if (!slotBinding.containsKey(slot)) {

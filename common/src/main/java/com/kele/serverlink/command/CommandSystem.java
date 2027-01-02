@@ -36,6 +36,18 @@ public final class CommandSystem {
      * <p>文件桥接负责执行命令；QB 等插件的输出走 server.say() →
      * MC stdout → ConsoleTee（JVM 内部 hook，不受面板前缀影响）。
      */
+    /** MCDR 回传发送的有界执行器（消息洪泛时丢弃而非 OOM）。 */
+    private static final java.util.concurrent.ExecutorService ASYNC_SEND =
+            new java.util.concurrent.ThreadPoolExecutor(2, 2, 0L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(128),
+                    r -> {
+                        Thread t = new Thread(r, "KeleServerLink-McdrSend");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
     private volatile String consoleCaptureGroup;
     private volatile long consoleCaptureUntil;
     private final StringBuilder consoleCaptureBuf = new StringBuilder();
@@ -84,8 +96,8 @@ public final class CommandSystem {
     private java.util.function.BiConsumer<Context,String> chart;
     public void setChart(java.util.function.BiConsumer<Context,String> callback) { chart = callback; }
 
-    private com.kele.serverlink.system.Community community;
-    private java.util.function.Consumer<String> syncRole;
+    private volatile com.kele.serverlink.system.Community community;
+    private volatile java.util.function.Consumer<String> syncRole;
     public void setCommunity(com.kele.serverlink.system.Community service,java.util.function.Consumer<String> sync) {
         community=service;syncRole=sync;
     }
@@ -93,7 +105,11 @@ public final class CommandSystem {
         if(!config.getBoolean("system.bound.enable",true) || !config.getBoolean("system.bound.whitelist_add_with_bound",false)
                 || whitelistManager==null || !name.matches("[A-Za-z0-9_]{3,16}")) return false;
         String pattern=config.getString("system.bound.player_name_pattern","");
-        if(!pattern.isEmpty() && !name.matches(pattern)) return false;
+        try {
+            if(!pattern.isEmpty() && !name.matches(pattern)) return false;
+        } catch (Exception e) {
+            LOGGER.warn("[绑定] player_name_pattern 正则无效，已按默认正则校验: {}", e.toString());
+        }
         synchronized(boundSystem) {
             if(boundSystem.findByName(name)!=null || boundSystem.findByAccount(ctx.bindPlatform(),account)!=null) return false;
             boolean existed=whitelistManager.isWhitelisted(name);
@@ -108,20 +124,30 @@ public final class CommandSystem {
     }
     private final YamlConfig config;
     private final BoundSystem boundSystem;
-    private final QQGateway gateway;
+    private volatile QQGateway gateway;
+
+    /** 是否仍绑定当前 config/boundSystem 实例（服务器重启换实例时须重建）。 */
+    public boolean uses(YamlConfig cfg, BoundSystem bound) {
+        return this.config == cfg && this.boundSystem == bound;
+    }
+
+    /** 热重载换连接器时更新网关（复用本实例保留群语言/MCDR 桥接等状态）。 */
+    public void setGateway(QQGateway gateway) {
+        this.gateway = gateway;
+    }
     /** 多通道网关管理器（v1.0.4）。 */
     private final com.kele.serverlink.gateway.ChatGatewayManager gatewayManager;
     /** 白名单管理（可为 null —— 服务器尚未就绪时）。 */
-    private com.kele.serverlink.whitelist.WhitelistManager whitelistManager;
+    private volatile com.kele.serverlink.whitelist.WhitelistManager whitelistManager;
     /** 违禁词系统。 */
-    private com.kele.serverlink.system.BanWordSystem banWordSystem;
+    private volatile com.kele.serverlink.system.BanWordSystem banWordSystem;
     /** 关键词系统。 */
-    private com.kele.serverlink.system.KeyWordSystem keyWordSystem;
+    private volatile com.kele.serverlink.system.KeyWordSystem keyWordSystem;
     /** 定时广播 / 卡顿告警（Announcer）。 */
-    private com.kele.serverlink.system.Announcer announcer;
+    private volatile com.kele.serverlink.system.Announcer announcer;
 
     /** 添加定时广播的交互向导。 */
-    private com.kele.serverlink.system.AnnounceWizard announceWizard;
+    private volatile com.kele.serverlink.system.AnnounceWizard announceWizard;
 
     /** 注入向导（#广播 添加 用）。 */
     public void setAnnounceWizard(com.kele.serverlink.system.AnnounceWizard w) {
@@ -148,6 +174,7 @@ public final class CommandSystem {
      * <p>存 {@code Kele.group_languages}（群号 → 语言代码）。
      */
     public void loadLanguagesFromConfig() {
+        groupLanguages.clear();
         try {
             Object raw = config.getRaw("Kele.group_languages", null);
             if (!(raw instanceof java.util.Map)) {
@@ -257,30 +284,30 @@ public final class CommandSystem {
     }
 
     /** 群显示名（group_names.json）。 */
-    private com.kele.serverlink.system.GroupNames groupNames;
+    private volatile com.kele.serverlink.system.GroupNames groupNames;
     /** 待办系统。 */
-    private com.kele.serverlink.system.TodoSystem todoSystem;
+    private volatile com.kele.serverlink.system.TodoSystem todoSystem;
     /** MC 命令执行（**不需要 RCON**）。 */
-    private com.kele.serverlink.mc.CommandExecutor commandExecutor;
+    private volatile com.kele.serverlink.mc.CommandExecutor commandExecutor;
     /** ws 模式虚拟号映射（可为 null —— onebot 模式不需要）。 */
-    private com.kele.serverlink.ws.IdMapper idMapper;
+    private volatile com.kele.serverlink.ws.IdMapper idMapper;
     /** 投票系统（可为 null —— 未初始化时命令给出提示）。 */
-    private com.kele.serverlink.vote.VoteSystem voteSystem;
+    private volatile com.kele.serverlink.vote.VoteSystem voteSystem;
     /** 玩家统计（排行榜数据源）。 */
-    private com.kele.serverlink.system.PlayerStats playerStats;
+    private volatile com.kele.serverlink.system.PlayerStats playerStats;
     /** 启动指令。 */
-    private com.kele.serverlink.system.StartupCommands startupCommands;
+    private volatile com.kele.serverlink.system.StartupCommands startupCommands;
     /** 配置检验。 */
-    private com.kele.serverlink.system.ConfigChecker configChecker;
+    private volatile com.kele.serverlink.system.ConfigChecker configChecker;
     /** 配置编辑（v1.0.4：群里/私聊直接改 config.yml）。 */
-    private com.kele.serverlink.system.ConfigEditor configEditor;
+    private volatile com.kele.serverlink.system.ConfigEditor configEditor;
 
     /** 注入配置编辑。 */
     public void setConfigEditor(com.kele.serverlink.system.ConfigEditor editor) {
         this.configEditor = editor;
     }
     /** 活跃白名单。 */
-    private com.kele.serverlink.system.ActiveWhiteList activeWhiteList;
+    private volatile com.kele.serverlink.system.ActiveWhiteList activeWhiteList;
 
     /** 注入活跃白名单。 */
     public void setActiveWhiteList(com.kele.serverlink.system.ActiveWhiteList w) {
@@ -307,7 +334,7 @@ public final class CommandSystem {
         this.voteSystem = voteSystem;
     }
     /** 服务器实例（供查询用）。 */
-    private net.minecraft.server.MinecraftServer server;
+    private volatile net.minecraft.server.MinecraftServer server;
 
     public CommandSystem(YamlConfig config, BoundSystem boundSystem, QQGateway gateway) {
         this(config, boundSystem, gateway, null);
@@ -333,8 +360,8 @@ public final class CommandSystem {
     }
 
     /** 出站发送统计（成功数 / 失败数），由主类注入。 */
-    private java.util.function.LongSupplier sentOkSupplier;
-    private java.util.function.LongSupplier sentFailSupplier;
+    private volatile java.util.function.LongSupplier sentOkSupplier;
+    private volatile java.util.function.LongSupplier sentFailSupplier;
 
     /** 注入出站发送统计（供 #状态 展示，排查丢消息）。 */
     public void setSendStats(java.util.function.LongSupplier ok,
@@ -608,9 +635,11 @@ public final class CommandSystem {
             case "通过": case "拒绝": case "工单回复": case "工单结单": {
                 if(community==null){reply.accept("社区服务初始化中");return true;}
                 String staffGroup=config.getString("system.community.staff_session","");
-                boolean staffHere=ctx.isGroup && staffGroup.equals(ctx.platform+":"+ctx.groupId);
+                // 未绑管理群时降级本地模式：管理员个人名单在任意已授权群可处理。
+                boolean staffHere=ctx.isGroup && (staffGroup.isBlank()
+                        || staffGroup.equals(ctx.platform+":"+ctx.groupId));
                 if(!staffHere||!ctx.isAdmin){
-                    reply.accept("工单管理命令只能在指定管理群由管理员使用。");
+                    reply.accept("工单管理命令只能由管理员使用（绑了管理群时需在管理群里发）。");
                     return true;
                 }
                 String action=switch(sub){
@@ -652,6 +681,10 @@ public final class CommandSystem {
             case "测试":
             case "test":
             case "自检":
+                if (!ctx.isAdmin) {
+                    reply.accept(Lang.t("k.0a218a2ed6"));
+                    return true;
+                }
                 return handleSelfTest(reply);
             case "设置群名":
             case "群名":
@@ -754,6 +787,10 @@ public final class CommandSystem {
                 return true;
             case "检查更新":
             case "update": {
+                if (!ctx.isAdmin) {
+                    reply.accept(Lang.t("k.0a218a2ed6"));
+                    return true;
+                }
                 // mod 自带检查（按日期/MD5，见 UpdateChecker）
                 String msg = new com.kele.serverlink.system.UpdateChecker()
                         .checkByDate(config).message();
@@ -779,7 +816,7 @@ public final class CommandSystem {
                     reply.accept(Lang.t("k.a13ab6c95d"));
                     return true;
                 }
-                reply.accept(voteSystem.handleCommand(args, ctx.isAdmin));
+                reply.accept(voteSystem.handleCommand(args, ctx.isAdmin, ctx.groupId, ctx.platform));
                 return true;
             case "绑定群":
                 return handleBindGroupAuto(ctx, reply);
@@ -858,11 +895,12 @@ public final class CommandSystem {
                     + Lang.t("k.9c00580688"));
             return true;
         }
-        // 未绑定：自动占一个空槽位
-        java.util.List<String> slots = new java.util.ArrayList<>();
-        slots.addAll(config.getIdList("connector.QQ.permissions.group_ids"));
-        slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
-        String bound = idMapper.autoBindSlot(openid, slots);
+        // 未绑定：自动占一个空槽位。**管理槽禁止自动绑**（任意群抢占
+        // 管理槽 = 全群管理员），管理槽只能管理员手动 #绑群 指定。
+        java.util.List<String> slots =
+                config.getIdList("connector.QQ.permissions.group_ids");
+        String bound = idMapper.autoBindSlot(openid, slots,
+                config.getIdList("connector.QQ.permissions.admin_group_ids"));
         if (bound == null) {
             reply.accept(Lang.t("k.1973f4fae9")
                     + Lang.t("k.ae9f13faf5"));
@@ -1241,7 +1279,7 @@ public final class CommandSystem {
     public static final String MCDR_MARKER = "[KELE_MCDR]";
 
     /** MCDR 桥接文件（mod ↔ 桥接插件，无端口）。 */
-    private java.nio.file.Path mcdrBridgeFile;
+    private volatile java.nio.file.Path mcdrBridgeFile;
 
     /** 等待二次确认的安装请求（群号）；防止别的群抢先确认。 */
     private final java.util.concurrent.atomic.AtomicReference<String> pendingInstall =
@@ -1464,7 +1502,7 @@ public final class CommandSystem {
         }
         final String out = "[MCDR]\n" + text;
         final String gid = groupId;
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
+        ASYNC_SEND.execute(() -> {
             if (gateway != null && gateway.isConnected()) {
                 try {
                     gateway.sendGroupMessage(gid,
@@ -1558,7 +1596,7 @@ public final class CommandSystem {
                             ? entry.getKey().substring(sep + 1) : entry.getKey();
                     final String joined = String.join("\n", entry.getValue());
                     // 整批一条消息、一次异步发送 → 顺序稳定、不刷屏
-                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    ASYNC_SEND.execute(() -> {
                         if (gateway != null && gateway.isConnected()) {
                             try {
                                 gateway.sendGroupMessage(gid,
@@ -1698,44 +1736,51 @@ public final class CommandSystem {
                 && (parts[1].equalsIgnoreCase(Lang.t("k.91abf18489")) || parts[1].equalsIgnoreCase("bedrock")
                 || parts[1].equalsIgnoreCase("be"));
 
-        // 玩家名格式校验（可配置正则）
+        // 玩家名格式校验：配置留空时用默认正则（旧行为留空不校验，
+        // 可绑任意字符串并拼进白名单命令）；自定义正则写坏时回退默认，
+        // 绝不 fail-open。注：无游戏内验证码机制，绑定仍无所有权证明，
+        // 靠默认正则 + 原子占用检查 + 可选审核（system.community.approval）
+        // 收紧；开启 whitelist_add_with_bound 前请评估抢绑风险。
         String pattern = config.getString("system.bound.player_name_pattern", "");
-        if (!pattern.isEmpty()) {
-            try {
-                if (!playerName.matches(pattern)) {
-                    reply.accept(Lang.t("k.f9a16f024a"));
-                    return true;
-                }
-            } catch (Exception e) {
-                // 正则本身写坏了不该阻断绑定，只记日志
-                LOGGER.warn("[绑定] player_name_pattern 正则无效: {}", e.toString());
-            }
+        String effectivePattern = pattern.isEmpty() ? "[A-Za-z0-9_]{3,16}" : pattern;
+        boolean nameOk;
+        try {
+            nameOk = playerName.matches(effectivePattern);
+        } catch (Exception e) {
+            LOGGER.warn("[绑定] player_name_pattern 正则无效，回退默认正则: {}", e.toString());
+            nameOk = playerName.matches("[A-Za-z0-9_]{3,16}");
         }
-
-        // 玩家名已被其他账号绑定 → 拒绝（旧插件 is_name_bound_by_other_user
-        // 等价检查；同一账号重复绑同名是幂等操作，放行）
-        if (boundSystem.isNameBoundByOther(playerName, ctx.bindPlatform(), targetUser)) {
-            reply.accept(Lang.t("k.bb757d94ba") + playerName + Lang.t("k.37f7518657"));
+        if (!nameOk) {
+            reply.accept(Lang.t("k.f9a16f024a"));
             return true;
         }
 
-        // 绑定上限
+        // 占用检查 + 上限检查 + 绑定同一临界区（与 approvePlayer 共用
+        // boundSystem 外层锁，BoundSystem.bindWithLimit 内部再原子校验），
+        // 并发下不能多绑同一名或超上限；占用检查跨平台。
         int maxJava = config.getInt("system.bound.max_java_bound", 1);
         int maxBedrock = config.getInt("system.bound.max_bedrock_bound", 1);
-        if (!ctx.isAdmin) {
-            BoundSystem.Player existing = boundSystem.findByAccount(ctx.bindPlatform(), targetUser);
-            int count = 0;
-            if (existing != null) {
-                count = isBedrock ? existing.bedrockName.size() : existing.javaName.size();
-            }
-            int limit = isBedrock ? maxBedrock : maxJava;
-            if (limit > 0 && count >= limit) {
-                reply.accept(Lang.t("k.877ffb636e") + limit + Lang.t("k.f679464d28"));
+        int limit = ctx.isAdmin ? -1 : (isBedrock ? maxBedrock : maxJava);
+        BoundSystem.Player player;
+        synchronized (boundSystem) {
+            if (boundSystem.isNameBoundByOther(playerName, ctx.bindPlatform(), targetUser)) {
+                reply.accept(Lang.t("k.bb757d94ba") + playerName + Lang.t("k.37f7518657"));
                 return true;
             }
+            if (limit > 0) {
+                java.util.Set<String> mine = new java.util.LinkedHashSet<>();
+                for (BoundSystem.Player pl
+                        : boundSystem.findAllByAccount(ctx.bindPlatform(), targetUser)) {
+                    mine.addAll(isBedrock ? pl.bedrockName : pl.javaName);
+                }
+                if (!mine.contains(playerName) && mine.size() >= limit) {
+                    reply.accept(Lang.t("k.877ffb636e") + limit + Lang.t("k.f679464d28"));
+                    return true;
+                }
+            }
+            player = boundSystem.bindWithLimit(
+                    ctx.bindPlatform(), targetUser, playerName, isBedrock, limit);
         }
-
-        BoundSystem.Player player = boundSystem.bind(ctx.bindPlatform(), targetUser, playerName, isBedrock);
         if (player == null) {
             reply.accept(Lang.t("k.a3cdc0e629"));
             return true;
@@ -1775,6 +1820,7 @@ public final class CommandSystem {
         String rest = args.trim();
         String targetAccount = ctx.userId;
         String playerName = null;
+        boolean adminForceByName = false;
 
         // 管理员代解绑：#解绑 @QQ号 / #解绑 123456
         if (!rest.isEmpty()) {
@@ -1787,58 +1833,81 @@ public final class CommandSystem {
             }
         }
 
-        // **先取快照再解绑**：unbind 会清掉账号索引，之后再 findByAccount
-        // 必然返回 null，白名单就永远清不掉（审查发现）。查询顺序不能反。
-        java.util.List<String> namesBefore = new java.util.ArrayList<>();
-        BoundSystem.Player beforeAcc = boundSystem.findByAccount(ctx.bindPlatform(), targetAccount);
-        if (beforeAcc != null) {
-            namesBefore.add(beforeAcc.name);
-            namesBefore.addAll(beforeAcc.javaName);
-            namesBefore.addAll(beforeAcc.bedrockName);
+        // 归属校验：普通用户只能解自己绑定的游戏 ID；解他人名字直接拒绝，
+        // 更不能顺带把他人移出白名单。管理员按游戏名解绑 = 强制解绑。
+        java.util.Set<String> ownedBefore =
+                boundSystem.playerNamesOf(ctx.bindPlatform(), targetAccount);
+        if (playerName != null
+                && ownedBefore.stream().noneMatch(playerName::equalsIgnoreCase)) {
+            if (ctx.isAdmin && boundSystem.findByName(playerName) != null) {
+                adminForceByName = true;
+            } else {
+                reply.accept(Lang.t("k.01fe6205fa"));
+                return true;
+            }
         }
-        boolean ok = boundSystem.unbind(ctx.bindPlatform(), targetAccount, playerName);
+        if (playerName == null && ownedBefore.isEmpty()) {
+            reply.accept(Lang.t("k.01fe6205fa"));
+            return true;
+        }
+
+        // 先取快照再解绑（解绑后账号索引已清）；只有实际解绑成功才移白，
+        // 且该游戏名已无任何绑定时才移（避免误伤仍绑定的同名玩家）。
+        java.util.List<String> namesBefore = new java.util.ArrayList<>();
+        if (playerName != null) {
+            BoundSystem.Player p = boundSystem.findByName(playerName);
+            namesBefore.add(p != null ? p.name : playerName);
+        } else {
+            namesBefore.addAll(ownedBefore);
+        }
+        boolean ok = adminForceByName
+                ? boundSystem.unbind(ctx.bindPlatform(), null, playerName)
+                : boundSystem.unbind(ctx.bindPlatform(), targetAccount, playerName);
         if (!ok) {
             reply.accept(Lang.t("k.01fe6205fa"));
             return true;
         }
 
-        // 移白：解绑的是哪个游戏 ID 就移哪个。按账号解绑时用解绑**前**
-        // 收集的快照 namesBefore（unbind 清掉账号索引后再查必然 null，
-        // 上一版快照收集了却没用上，白名单清不掉 —— 审查确认）。
-        if("Discord".equals(ctx.platform) && syncRole!=null) syncRole.accept(targetAccount);
+        if ("Discord".equals(ctx.platform) && syncRole != null) {
+            syncRole.accept(targetAccount);
+        }
         if (config.getBoolean("system.bound.whitelist_remove_with_leave", true)) {
-            java.util.List<String> namesToRemove = new java.util.ArrayList<>();
-            if (playerName != null) {
-                namesToRemove.add(playerName);
-            } else {
-                namesToRemove.addAll(namesBefore);
-            }
-            for (String n : namesToRemove) {
-                removeFromWhitelist(n);
+            for (String n : namesBefore) {
+                if (boundSystem.findByName(n) == null) {
+                    removeFromWhitelist(n);
+                }
             }
         }
 
-        if (!targetAccount.equals(ctx.userId)) {
-            reply.accept(Lang.t("k.8bc348b7d7") + targetAccount + Lang.t("k.06484000a9"));
+        if (!targetAccount.equals(ctx.userId) || adminForceByName) {
+            reply.accept(Lang.t("k.8bc348b7d7")
+                    + (adminForceByName ? playerName : targetAccount)
+                    + Lang.t("k.06484000a9"));
         } else {
             reply.accept(Lang.t("k.f1142a51c5"));
         }
         return true;
     }
 
-    /** 绑定列表。 */
+    /** 绑定列表（多绑全部列出）。 */
     private boolean handleList(Context ctx, java.util.function.Consumer<String> reply) {
-        BoundSystem.Player player = boundSystem.findByAccount(ctx.bindPlatform(), ctx.userId);
-        if (player == null) {
+        java.util.List<BoundSystem.Player> players =
+                boundSystem.findAllByAccount(ctx.bindPlatform(), ctx.userId);
+        if (players.isEmpty()) {
             reply.accept(Lang.t("k.fd4bc6595b"));
             return true;
         }
         StringBuilder sb = new StringBuilder(Lang.t("k.9031d5a341"));
-        for (String n : player.javaName) {
-            sb.append("· ").append(n).append("（Java）\n");
-        }
-        for (String n : player.bedrockName) {
-            sb.append("· ").append(n).append(Lang.t("k.346db5d647"));
+        for (BoundSystem.Player player : players) {
+            for (String n : player.javaName) {
+                sb.append("· ").append(n).append("（Java）\n");
+            }
+            for (String n : player.bedrockName) {
+                sb.append("· ").append(n).append(Lang.t("k.346db5d647"));
+            }
+            if (player.javaName.isEmpty() && player.bedrockName.isEmpty()) {
+                sb.append("· ").append(player.name).append('\n');
+            }
         }
         reply.accept(sb.toString().trim());
         return true;
@@ -1846,14 +1915,19 @@ public final class CommandSystem {
 
     /** 我是谁。 */
     private boolean handleWhoAmI(Context ctx, java.util.function.Consumer<String> reply) {
-        BoundSystem.Player player = boundSystem.findByAccount(ctx.bindPlatform(), ctx.userId);
+        java.util.List<BoundSystem.Player> players =
+                boundSystem.findAllByAccount(ctx.bindPlatform(), ctx.userId);
         StringBuilder sb = new StringBuilder();
         sb.append(Lang.t("k.59bd3b6ed5")).append(ctx.userId);
         if (ctx.isGroup) {
             sb.append(Lang.t("k.339eddcc05")).append(ctx.groupId);
         }
-        if (player != null) {
-            sb.append(Lang.t("k.11063068d8")).append(player.displayName());
+        if (!players.isEmpty()) {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (BoundSystem.Player pl : players) {
+                names.add(pl.displayName());
+            }
+            sb.append(Lang.t("k.11063068d8")).append(String.join("、", names));
         } else {
             sb.append(Lang.t("k.ed3ca67c09"));
         }
@@ -1916,6 +1990,15 @@ public final class CommandSystem {
             return true;
         }
         String a = args == null ? "" : args.trim();
+        // 禁改 permissions.*（改 admin_ids/admin_group_ids/friend_is_admin
+        // = 持久提权）；列出/修改都拒绝，请到配置文件手动改。
+        String probePath = a.split("\\s+", 2)[0].toLowerCase(java.util.Locale.ROOT);
+        if (probePath.contains(".permissions.") || probePath.endsWith(".permissions")
+                || probePath.contains("admin_ids") || probePath.contains("admin_group_ids")
+                || probePath.contains("friend_is_admin") || probePath.contains("group_admin")) {
+            reply.accept("权限相关配置（permissions.*）不允许在聊天里修改，请直接编辑 config.yml。");
+            return true;
+        }
         if (a.isEmpty()) {
             StringBuilder sb = new StringBuilder("可修改的配置前缀：\n");
             for (String p : com.kele.serverlink.system.ConfigEditor.allowedPrefixes()) {
@@ -2073,6 +2156,11 @@ public final class CommandSystem {
         String[] parts = args.split("\\s+", 2);
         String action = parts.length == 0 ? Lang.t("k.f0f485438c") : parts[0];
         String rest = parts.length > 1 ? parts[1].trim() : "";
+        // 写操作限管理员（任意群成员加违禁词可拦截全群、删光违禁词）
+        if (!action.equals("列表") && !action.equals("list") && !ctx.isAdmin) {
+            reply.accept(Lang.t("k.0a218a2ed6"));
+            return true;
+        }
         switch (action) {
             case "添加":
             case "add": {
@@ -2133,6 +2221,11 @@ public final class CommandSystem {
         String[] parts = args.split("\\s+", 2);
         String action = parts.length == 0 ? Lang.t("k.f0f485438c") : parts[0];
         String rest = parts.length > 1 ? parts[1].trim() : "";
+        // 写操作限管理员（任意群成员植入关键词自动回复 = 机器人替他说话）
+        if (!action.equals("列表") && !action.equals("list") && !ctx.isAdmin) {
+            reply.accept(Lang.t("k.0a218a2ed6"));
+            return true;
+        }
         switch (action) {
             case "添加":
             case "add": {
@@ -2193,6 +2286,11 @@ public final class CommandSystem {
         String[] parts = args.split("\\s+", 2);
         String action = parts.length == 0 ? Lang.t("k.f0f485438c") : parts[0];
         String rest = parts.length > 1 ? parts[1].trim() : "";
+        // 写操作限管理员（添加/完成/删除他人的待办）
+        if (!action.equals("列表") && !action.equals("list") && !ctx.isAdmin) {
+            reply.accept(Lang.t("k.0a218a2ed6"));
+            return true;
+        }
         switch (action) {
             case "添加":
             case "add": {
@@ -2314,7 +2412,7 @@ public final class CommandSystem {
     }
 
     /** 重载回调（由主类注入 —— 重载要动连接器，命令层不直接依赖它）。 */
-    private Runnable reloadRunnable;
+    private volatile Runnable reloadRunnable;
 
     /** 设置重载回调。 */
     public void setReloadRunnable(Runnable runnable) {
@@ -2322,50 +2420,30 @@ public final class CommandSystem {
     }
 
     /**
-     * 是否管理员。
+     * 是否管理员：**只认 admin_ids 个人名单**。
      *
-     * <p>管理员判定（与旧插件语义一致）：
-     * <ol>
-     *   <li>{@code admin_ids} 列表命中 → 是；</li>
-     *   <li>发起命令时所在的群在 {@code admin_group_ids} 里 → 管理群里
-     *       所有人都是管理员。</li>
-     * </ol>
+     * <p>旧语义「admin_group_ids 群里全员管理员」与「friend_is_admin
+     * 任意私聊者管理员」是权限放大链（新成员/其他机器人/任意私聊者可
+     * #执行 控制台、改配置、装插件），已收紧。管理群仍被监听
+     * （shouldAcceptGroupMessage），但群成员身份本身不授予管理权限；
+     * 要管理请把个人 id（ws 模式为虚拟号，#我是谁 可查）填进 admin_ids。
      *
+     * @param platform 平台标识
      * @param userId  用户标识
-     * @param groupId 命令来源群（私聊传 null）
+     * @param groupId 命令来源群（私聊传 null；仅保留签名兼容，不参与判定）
      */
     public boolean isAdmin(String userId, String groupId) {
         return isAdmin(PLATFORM_QQ, userId, groupId);
     }
 
-    /** 判定某平台的管理员（v1.0.4 多通道）。 */
+    /** 判定某平台的管理员（v1.0.4 多通道；只认个人名单）。 */
     public boolean isAdmin(String platform, String userId, String groupId) {
         if (userId == null || userId.isEmpty()) {
             return false;
         }
         String plat = platform == null || platform.isEmpty() ? PLATFORM_QQ : platform;
-        java.util.List<String> admins = config.getIdList(
-                "connector." + plat + ".permissions.admin_ids");
-        if (admins.contains(userId)) {
-            return true;
-        }
-        if (groupId != null && !groupId.isEmpty()) {
-            java.util.List<String> adminGroups = config.getIdList(
-                    "connector." + plat + ".permissions.admin_group_ids");
-            if (adminGroups.contains(groupId)) {
-                return true;
-            }
-        }
-        // friend_is_admin：私聊来源视为好友 = 管理员。
-        // onebot 模式下私聊就是好友；官方 ws 模式私聊即 C2C 消息，
-        // 同样按好友处理。群里仍走上面的白名单/管理群判定。
-        if (groupId == null || groupId.isEmpty()) {
-            if (config.getBoolean(
-                    "connector." + plat + ".permissions.friend_is_admin", false)) {
-                return true;
-            }
-        }
-        return false;
+        return config.getIdList("connector." + plat + ".permissions.admin_ids")
+                .contains(userId);
     }
 
     /**
@@ -2425,6 +2503,10 @@ public final class CommandSystem {
             reply.accept(com.kele.serverlink.util.Lang.t(
                     "cmd.lang.current", langOf(ctx.platform, ctx.groupId),
                     String.join(", ", com.kele.serverlink.util.Lang.available())));
+            return true;
+        }
+        if (!ctx.isAdmin) {
+            reply.accept(Lang.t("k.0a218a2ed6"));
             return true;
         }
         String code = arg.toLowerCase().replace('-', '_');

@@ -22,12 +22,27 @@ public final class Community {
     private String option(String key){return cfg.getString("system.community."+key,"").trim();}
     private static String clean(String text){return text.replaceAll("[\\p{Cntrl}§]"," ").replace("@","＠").replace("[CQ:","［CQ:");}
     private void save(Path file,Properties data) throws IOException {
-        Files.createDirectories(file.getParent());
-        Path tmp=Files.createTempFile(file.getParent(),"request-",".tmp");
+        Path dest=file.toAbsolutePath();
+        if(Files.isSymbolicLink(dest)) dest=dest.toRealPath();
+        Files.createDirectories(dest.getParent());
+        Path tmp=Files.createTempFile(dest.getParent(),"request-",".tmp");
         try {
             try(var out=Files.newOutputStream(tmp)){ data.store(out,null); }
-            Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING);
+            try(var ch=java.nio.channels.FileChannel.open(tmp,StandardOpenOption.WRITE)){
+                ch.force(true);
+            }
+            try {
+                Files.move(tmp,dest,StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch(java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp,dest,StandardCopyOption.REPLACE_EXISTING);
+            }
         } finally {Files.deleteIfExists(tmp);}
+    }
+    private void notifyQuietly(String target,String text){
+        try { notify.accept(target,text); } catch(Exception ignored) {
+            // 记录已落盘，通知失败不能让用户以为提交/处理失败而重复操作。
+        }
     }
     private Properties load(Path f) throws IOException {
         Properties p=new Properties();try(var in=Files.newInputStream(f)){p.load(in);}return p;
@@ -86,9 +101,15 @@ public final class Community {
         String query="Game".equals(ctx.platform)?"/keleticket ":prefix+"工单 ";
         String sid=ctx.platform+":"+ctx.groupId;
         String staff=option("staff_session");
+        // 未设置管理群时降级为本地模式：工单照常登记到本地，管理员
+        // （admin_ids 个人名单或游戏内 OP）在任意已授权群/游戏内即可处理，
+        // 不再因为没绑管理群而拦截反馈与举报。
+        boolean localMode = staff.isBlank();
         boolean gameAdmin = ctx.isAdmin && !ctx.isGroup && "Game".equals(ctx.platform)
-                && (sub.equals("回复") || sub.equals("结单"));
-        boolean admin = gameAdmin || (ctx.isAdmin && ctx.isGroup && sid.equals(staff));
+                && (sub.equals("回复") || sub.equals("结单") || sub.equals("通过")
+                    || sub.equals("拒绝") || sub.equals("工单"));
+        boolean admin = gameAdmin || (ctx.isAdmin && ctx.isGroup
+                && (localMode || sid.equals(staff)));
         String owner=ctx.platform+":"+ctx.userId;
         try {
             if(sub.equals("全服状态")) return status();
@@ -96,13 +117,12 @@ public final class Community {
             args=args.trim();
             if(sub.equals("工单") && !args.matches("[a-f0-9]{11}")) {
                 if(admin) return inbox(args,prefix);
-                return "请使用 "+query+"编号 查询本人提交的记录。列表仅限指定管理群管理员。";
+                return "请使用 "+query+"编号 查询本人提交的记录。列表仅限管理员查看。";
             }
             if(sub.equals("申请") || sub.equals("反馈") || sub.equals("举报")) {
                 boolean apply=sub.equals("申请");
-                if(staff.isBlank()) return "尚未设置管理群 system.community.staff_session";
                 if(apply && !cfg.getBoolean("system.community.approval",false)) return "未启用审批，请使用 "+prefix+"绑定 Steve";
-                if(apply && !staff.startsWith(ctx.platform+":")) return "请在与审核群相同的平台申请。";
+                if(apply && !localMode && !staff.startsWith(ctx.platform+":")) return "请在与审核群相同的平台申请。";
                 if(args.isBlank() || args.length()>300) return apply?prefix+"申请 Steve 申请理由":"请填写 1–300 字内容，不要包含密码等隐私信息。";
                 String name=args.split("\\s+",2)[0];
                 if(apply && !name.matches("[a-zA-Z0-9_]{3,16}")) return "请输入有效 Java 玩家名，例如："+prefix+"申请 Steve 建筑生存";
@@ -121,13 +141,15 @@ public final class Community {
                         }
                     }
                 }
-                String id=UUID.randomUUID().toString().substring(0,12).replace("-","");
+                String id;
+                do { id=UUID.randomUUID().toString().substring(0,12).replace("-","");
+                } while(Files.exists(dir.resolve(id+".properties")));
                 Properties q=new Properties();q.setProperty("id",id);q.setProperty("kind",sub);q.setProperty("owner",owner);
                 q.setProperty("created",Long.toString(System.currentTimeMillis()));
                 q.setProperty("sender",clean(ctx.displayName==null?"":ctx.displayName));
                 q.setProperty("source",sid);q.setProperty("body",clean(args));q.setProperty("name",name);q.setProperty("state","待处理");
                 save(dir.resolve(id+".properties"),q);
-                notify.accept(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"工单回复 "+id+" 内容 或 "+prefix+"工单结单 "+id)+"\n待处理："+prefix+"工单 列表");
+                if(!localMode) notifyQuietly(staff,sub+" "+id+" · "+owner+" · "+clean(ctx.displayName==null?"":ctx.displayName)+"\n"+clean(args)+"\n"+prefix+(apply?"通过 "+id+" 或 "+prefix+"拒绝 "+id:"工单回复 "+id+" 内容 或 "+prefix+"工单结单 "+id)+"\n待处理："+prefix+"工单 列表");
                 return "已登记 "+id+"，查询："+query+id;
             }
             String[] parts=args.split("\\s+",2);String id=parts[0];
@@ -146,7 +168,8 @@ public final class Community {
                 }
                 return details;
             }
-            if(!admin) return "请由指定管理群的管理员处理。";
+            if(!admin) return "请由管理员处理（游戏内可用管理菜单查看工单）。";
+            if("处理中".equals(q.getProperty("state"))) return "该申请已落盘为处理中，审批结果未知；为防重复审批不会再次执行，请核对绑定与白名单后手工处理记录 "+id+"。";
             if(!"待处理".equals(q.getProperty("state")) && !(sub.equals("结单") && "已回复".equals(q.getProperty("state")))) return "该记录已处理。";
             boolean apply="申请".equals(q.getProperty("kind"));
             if(apply && !sub.equals("通过") && !sub.equals("拒绝")) return "申请请使用通过或拒绝。";
@@ -155,12 +178,31 @@ public final class Community {
             if(parts.length>1 && parts[1].length()>300) return "处理说明过长，请控制在 300 字以内。";
             if(sub.equals("通过")) {
                 if(!cfg.getBoolean("system.community.approval",false) || !q.getProperty("owner").startsWith(ctx.platform+":")) return "审核已关闭或平台不一致。";
-                if(!approval.approve(q.getProperty("owner").split(":",2)[1],q.getProperty("name"))) return "操作未完成，请检查绑定冲突、名额及白名单配置。";
+                // 先落盘认领再执行绑定/加白副作用：之后无论保存失败还是
+                // 进程崩溃，重试都不会重复审批（状态停在处理中待人工核对）。
+                q.setProperty("state","处理中");
+                q.setProperty("decision","通过");
+                q.setProperty("claimed_at",Long.toString(System.currentTimeMillis()));
+                save(file,q);
+                boolean approved;
+                try {
+                    approved=approval.approve(q.getProperty("owner").split(":",2)[1],q.getProperty("name"));
+                } catch(Exception e) {
+                    // 结果未知：保持处理中，不自动重试副作用。
+                    return "审批执行异常，结果未知；记录已停在处理中，请核对绑定与白名单后手工处理 "+id+"。";
+                }
+                if(!approved) {
+                    q.setProperty("state","待处理");
+                    q.remove("decision");q.remove("claimed_at");
+                    save(file,q);
+                    return "操作未完成，请检查绑定冲突、名额及白名单配置。";
+                }
+                q.remove("decision");q.remove("claimed_at");
             }
             q.setProperty("state",sub.equals("回复")?"已回复":"已"+sub);
             if(parts.length>1) q.setProperty(sub.equals("结单")?"closing":"answer",clean(parts[1]));
             save(file,q);
-            notify.accept(q.getProperty("source"),id+" · "+q.getProperty("state")+"，查询："+(q.getProperty("source").startsWith("Game:")?"/keleticket ":prefix+"工单 ")+id);
+            notifyQuietly(q.getProperty("source"),id+" · "+q.getProperty("state")+"，查询："+(q.getProperty("source").startsWith("Game:")?"/keleticket ":prefix+"工单 ")+id);
             return "已处理："+id;
         } catch(Exception e) { return "操作失败，请检查目录权限与配置。"; }
     }
@@ -203,7 +245,7 @@ public final class Community {
         }
     }
     private String status() throws IOException {
-        Path folder=shared();if(folder==null || !Files.isDirectory(folder)) return "请先配置 shared_dir 和独立的 server_id。";
+        Path folder=shared();if(folder==null || !Files.isDirectory(folder)) return "多服互联还没开启：需要在配置文件里填好多服共享目录，并给本服起一个不重复的英文代号。";
         StringBuilder b=new StringBuilder("全服状态");
         try(var files=Files.newDirectoryStream(folder,"*.status")) {
             for(Path file:files) {

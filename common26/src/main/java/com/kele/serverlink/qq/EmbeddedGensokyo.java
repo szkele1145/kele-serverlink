@@ -118,7 +118,8 @@ public final class EmbeddedGensokyo implements OneBotTransport {
         }
         // 官方只接受 URL（腾讯服务器去拉），而 GitHub 下载地址是 302，
         // 且国内访问不稳定 —— 依次尝试「直链 → 原地址 → 加速镜像」。
-        String mirrors = config.getString("update.download_mirror",
+        String mirrors = config.getString("system.update.download_mirror", "");
+        if (mirrors.isBlank()) mirrors = config.getString("update.download_mirror",
                 "https://ghproxy.net/,https://gh-proxy.com/");
         java.util.List<String> candidates =
                 com.kele.serverlink.util.DirectUrl.candidates(fileUrl, mirrors);
@@ -346,10 +347,10 @@ public final class EmbeddedGensokyo implements OneBotTransport {
             if (slot != null) {
                 groupId = slot;
             } else {
-                List<String> slots = new java.util.ArrayList<>();
-                slots.addAll(config.getIdList("connector.QQ.permissions.group_ids"));
-                slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
-                String bound = idMapper.autoBindSlot(groupOpenid, slots);
+                // 管理槽禁止自动绑（任意群抢占 = 全群管理员）；只能管理员手动 #绑群
+                List<String> slots = config.getIdList("connector.QQ.permissions.group_ids");
+                String bound = idMapper.autoBindSlot(groupOpenid, slots,
+                        config.getIdList("connector.QQ.permissions.admin_group_ids"));
                 groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
             }
         }

@@ -35,13 +35,23 @@ public final class Vote {
     public final int index;
     /** 创建时间（毫秒）。 */
     public final long startTime;
+    /** 发起投票的群/频道 id（隔离作用域；旧调用为空串）。 */
+    public final String groupId;
+    /** 发起投票的平台（QQ / Telegram / Discord）。 */
+    public final String platform;
+    /** 隔离键：platform + ":" + groupId。 */
+    public final String scopeKey;
+    /** 截止时间（毫秒）。 */
+    public final long deadline;
 
     /** 有资格投票者（快照：创建时在线且已绑定的人）。 */
     private final Set<String> eligibleVoters;
     private final Set<String> yesVotes = new LinkedHashSet<>();
     private final Set<String> noVotes = new LinkedHashSet<>();
 
-    private VoteStatus status = VoteStatus.PENDING;
+    private volatile VoteStatus status = VoteStatus.PENDING;
+    /** 结算播报是否已被认领（tick 与投票即时结算防重复播报/重复回调）。 */
+    private boolean settlementReported;
     /** 通过后的动作（可为 null）。 */
     private final Runnable onPassed;
     /** 回调是否已执行（防重复关服）。 */
@@ -51,17 +61,88 @@ public final class Vote {
                 String initiator, String initiatorId,
                 Set<String> eligibleVoters, double requiredPercentage,
                 long timeoutSeconds, int index, Runnable onPassed) {
+        this(voteType, displayName, description, initiator, initiatorId,
+                eligibleVoters, requiredPercentage, timeoutSeconds, index, onPassed,
+                "", "");
+    }
+
+    public Vote(String voteType, String displayName, String description,
+                String initiator, String initiatorId,
+                Set<String> eligibleVoters, double requiredPercentage,
+                long timeoutSeconds, int index, Runnable onPassed,
+                String platform, String groupId) {
         this.voteType = voteType;
         this.displayName = displayName;
         this.description = description;
         this.initiator = initiator;
         this.initiatorId = initiatorId;
         this.eligibleVoters = new LinkedHashSet<>(eligibleVoters == null ? Set.of() : eligibleVoters);
-        this.requiredPercentage = requiredPercentage;
-        this.timeoutSeconds = timeoutSeconds;
+        double pct = requiredPercentage;
+        if (Double.isNaN(pct) || pct <= 0) {
+            pct = 1.0;
+        }
+        this.requiredPercentage = Math.min(pct, 1.0);
+        this.timeoutSeconds = Math.max(0, timeoutSeconds);
         this.index = index;
         this.onPassed = onPassed;
+        this.platform = platform == null ? "" : platform;
+        this.groupId = groupId == null ? "" : groupId;
+        this.scopeKey = this.platform + ":" + this.groupId;
         this.startTime = System.currentTimeMillis();
+        long span = this.timeoutSeconds > (Long.MAX_VALUE - this.startTime) / 1000L
+                ? Long.MAX_VALUE - this.startTime
+                : this.timeoutSeconds * 1000L;
+        this.deadline = this.startTime + span;
+    }
+
+    /** 是否已到截止时间。 */
+    public boolean isExpired() {
+        return System.currentTimeMillis() >= deadline;
+    }
+
+    /** 在锁内检查超时：到点即终结为 TIMEOUT，决定票也不能再投。 */
+    private boolean expireLocked() {
+        if (status == VoteStatus.PENDING && isExpired()) {
+            status = VoteStatus.TIMEOUT;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 锁内即时结算（通过/否决）：决定票投下的瞬间就终结，
+     * 避免「已达通过线但 tick 晚到、跨过截止时间被误判超时」。
+     */
+    private void evaluateLocked() {
+        if (status != VoteStatus.PENDING) {
+            return;
+        }
+        int total = eligibleVoters.size();
+        if (total == 0) {
+            return;
+        }
+        int yes = yesVotes.size();
+        int voted = yes + noVotes.size();
+        if ((double) yes / total >= requiredPercentage) {
+            status = VoteStatus.PASSED;
+            return;
+        }
+        int remaining = total - voted;
+        if ((double) (yes + remaining) / total < requiredPercentage) {
+            status = VoteStatus.REJECTED;
+        }
+    }
+
+    /**
+     * 认领结算播报权：终态且从未播报过才返回 true（只认领一次）。
+     * tick 与投票即时结算都走这里，防重复播报。
+     */
+    public synchronized boolean claimSettlementReport() {
+        if (status == VoteStatus.PENDING || settlementReported) {
+            return false;
+        }
+        settlementReported = true;
+        return true;
     }
 
     /** 投票结果（新投票 / 改票 / 重复相同票）。 */
@@ -75,6 +156,9 @@ public final class Vote {
      * @param voteYes true 赞成 / false 反对
      */
     public synchronized CastResult castVote(String voterId, boolean voteYes) {
+        // 超时先终结：截止后的决定票一律不计（旧实现只在 tick 结算时
+        // 才看超时，超时后、tick 前投的决定票仍能让关服投票通过）。
+        expireLocked();
         if (status != VoteStatus.PENDING) {
             return new CastResult(false, false, false);
         }
@@ -94,6 +178,7 @@ public final class Vote {
         } else {
             noVotes.add(voterId);
         }
+        evaluateLocked();
         return new CastResult(true, isNew, false);
     }
 
@@ -103,6 +188,7 @@ public final class Vote {
      * @return 是否撤回了票（没投过 / 已终结 → false）
      */
     public synchronized boolean withdraw(String voterId) {
+        expireLocked();
         if (status != VoteStatus.PENDING) {
             return false;
         }
@@ -131,42 +217,24 @@ public final class Vote {
         if (status != VoteStatus.PENDING) {
             return status;
         }
-        int total = eligibleVoters.size();
-        long elapsedMs = System.currentTimeMillis() - startTime;
-        if (total == 0) {
-            if (elapsedMs > timeoutSeconds * 1000L) {
-                status = VoteStatus.TIMEOUT;
-                return status;
-            }
-            return null;
-        }
-        int yes = yesVotes.size();
-        int no = noVotes.size();
-        int voted = yes + no;
-        double current = (double) yes / total;
-        if (current >= requiredPercentage) {
-            status = VoteStatus.PASSED;
+        // 先看超时：通过/否决已在投票瞬间即时结算（evaluateLocked），
+        // 还停在 PENDING 的只可能是未达线，跨过截止即超时。
+        if (expireLocked()) {
             return status;
         }
-        int remaining = total - voted;
-        double maxPossible = (double) (yes + remaining) / total;
-        if (maxPossible < requiredPercentage) {
-            status = VoteStatus.REJECTED;
-            return status;
-        }
-        if (elapsedMs > timeoutSeconds * 1000L) {
-            status = VoteStatus.TIMEOUT;
-            return status;
-        }
-        return null;
+        evaluateLocked();
+        return status == VoteStatus.PENDING ? null : status;
     }
 
     /** 管理员取消。 */
     public synchronized boolean cancel() {
+        expireLocked();
         if (status != VoteStatus.PENDING) {
             return false;
         }
         status = VoteStatus.CANCELLED;
+        // 取消由操作者当场播报，不再让 tick 重复播报。
+        settlementReported = true;
         return true;
     }
 
@@ -188,7 +256,11 @@ public final class Vote {
             return false;
         }
         if (onPassed != null) {
-            onPassed.run();
+            try {
+                onPassed.run();
+            } catch (RuntimeException e) {
+                markError();
+            }
         }
         return true;
     }
@@ -219,10 +291,10 @@ public final class Vote {
         int total = eligibleVoters.size();
         int yes = yesVotes.size();
         int no = noVotes.size();
-        long elapsed = System.currentTimeMillis() - startTime;
-        long remain = Math.max(0, timeoutSeconds - elapsed / 1000L);
+        long now = System.currentTimeMillis();
+        long remain = Math.max(0, (deadline - now + 999) / 1000L);
         return new Progress(total, yes, no, Math.max(0, total - yes - no),
                 total == 0 ? 0.0 : (double) yes / total, remain,
-                elapsed > timeoutSeconds * 1000L);
+                now >= deadline);
     }
 }

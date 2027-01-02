@@ -96,8 +96,9 @@ public final class BoundSystem {
     private final Path dataPath;
     /** 主名称 → 玩家数据。 */
     private final Map<String, Player> players = new LinkedHashMap<>();
-    /** 平台+账号 → 主名称（反查索引）。 */
-    private final Map<String, String> accountIndex = new LinkedHashMap<>();
+    /** 平台+账号 → 主名称集合（反查索引；一个账号可绑多个游戏 ID，
+     *  如 Java + 基岩双绑，绑第二个不得删第一个）。 */
+    private final Map<String, Set<String>> accountIndex = new LinkedHashMap<>();
     /** 锁：绑定/解绑/查询并发安全。 */
     private final Object lock = new Object();
 
@@ -113,30 +114,40 @@ public final class BoundSystem {
     // 持久化
     // ------------------------------------------------------------------ //
 
-    /** 从磁盘加载。 */
+    /** 从磁盘加载（单条坏数据只跳过该条；整体解析失败保留内存现状）。 */
     public void load() {
         synchronized (lock) {
-            players.clear();
-            accountIndex.clear();
             if (dataPath == null || !Files.exists(dataPath)) {
+                players.clear();
+                accountIndex.clear();
                 return;
             }
             try {
                 String text = Files.readString(dataPath, StandardCharsets.UTF_8);
                 JsonObject root = JsonParser.parseString(text).getAsJsonObject();
+                Map<String, Player> loaded = new LinkedHashMap<>();
                 for (String key : root.keySet()) {
                     JsonElement elem = root.get(key);
                     if (!elem.isJsonObject()) {
                         continue;
                     }
-                    Player p = fromJson(elem.getAsJsonObject());
-                    p.name = p.name.isEmpty() ? key : p.name;
-                    players.put(key, p);
-                    indexPlayer(p);
+                    try {
+                        Player pl = fromJson(elem.getAsJsonObject());
+                        pl.name = pl.name.isEmpty() ? key : pl.name;
+                        loaded.put(key, pl);
+                    } catch (Exception e) {
+                        LOGGER.warn("[绑定] 跳过损坏的绑定条目 {}: {}", key, e.toString());
+                    }
+                }
+                players.clear();
+                players.putAll(loaded);
+                accountIndex.clear();
+                for (Player pl : players.values()) {
+                    indexPlayer(pl);
                 }
                 LOGGER.info("[绑定] 已加载 {} 个玩家绑定", players.size());
             } catch (Exception e) {
-                LOGGER.error("[绑定] 加载绑定数据失败: {}", e.toString());
+                LOGGER.error("[绑定] 加载绑定数据失败（保留内存现状）: {}", e.toString());
             }
         }
     }
@@ -248,9 +259,53 @@ public final class BoundSystem {
     private void indexPlayer(Player p) {
         for (Map.Entry<String, List<String>> e : p.accounts.entrySet()) {
             for (String acc : e.getValue()) {
-                accountIndex.put(indexKey(e.getKey(), acc), p.name);
+                accountIndex.computeIfAbsent(indexKey(e.getKey(), acc),
+                        k -> new LinkedHashSet<>()).add(p.name);
             }
         }
+    }
+
+    /** 从索引里摘掉「账号 → 某玩家」一条（不动该账号的其它绑定）。 */
+    private void deindex(String platform, String accountId, String playerName) {
+        String key = indexKey(platform, accountId);
+        Set<String> set = accountIndex.get(key);
+        if (set != null) {
+            set.remove(playerName);
+            if (set.isEmpty()) {
+                accountIndex.remove(key);
+            }
+        }
+    }
+
+    /** 按主名称精确或忽略大小写查找（MC 玩家名大小写不敏感）。 */
+    private Player playerByNameLocked(String playerName) {
+        if (playerName == null) {
+            return null;
+        }
+        Player exact = players.get(playerName);
+        if (exact != null) {
+            return exact;
+        }
+        for (Player pl : players.values()) {
+            if (pl.name.equalsIgnoreCase(playerName)
+                    || pl.javaName.stream().anyMatch(playerName::equalsIgnoreCase)
+                    || pl.bedrockName.stream().anyMatch(playerName::equalsIgnoreCase)) {
+                return pl;
+            }
+        }
+        return null;
+    }
+
+    /** 该玩家是否已被「除 (platform,accountId) 外的任意账号」占用（跨平台）。 */
+    private boolean occupiedByOtherLocked(Player pl, String platform, String accountId) {
+        for (Map.Entry<String, List<String>> e : pl.accounts.entrySet()) {
+            for (String acc : e.getValue()) {
+                if (!(e.getKey().equals(platform) && acc.equals(accountId))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String indexKey(String platform, String accountId) {
@@ -262,81 +317,117 @@ public final class BoundSystem {
     // ------------------------------------------------------------------ //
 
     /**
-     * 绑定账号到游戏 ID。
+     * 绑定账号到游戏 ID（不删该账号已有的其它绑定：Java+基岩双绑保留）。
      *
-     * @param platform 平台标识（如 {@code QQ}）
-     * @param accountId 账号 id（QQ 号）
-     * @param playerName 游戏 ID
-     * @param isBedrock 是否基岩版
-     * @return 绑定的玩家数据；失败返回 {@code null}
+     * <p>占用检查与绑定在同一临界区：游戏名已被**任意平台**的其它账号
+     * 绑定（或大小写变体被占用）时返回 {@code null}，不抢绑。
+     *
+     * @return 绑定的玩家数据；被占用/参数非法返回 {@code null}
      */
     public Player bind(String platform, String accountId, String playerName, boolean isBedrock) {
+        return bindWithLimit(platform, accountId, playerName, isBedrock, -1);
+    }
+
+    /**
+     * 带上限的原子绑定：占用检查、上限检查与绑定同一临界区，
+     * 并发下不能多绑同一名或超上限。
+     *
+     * @param limit 该账号此类（Java/基岩）最多绑几个；{@code <=0} 不限。
+     *              已绑同名重复绑是幂等操作，不受上限影响。
+     * @return 绑定的玩家数据；被占用/超上限/参数非法返回 {@code null}
+     */
+    public Player bindWithLimit(String platform, String accountId, String playerName,
+                                boolean isBedrock, int limit) {
+        if (platform == null || platform.isEmpty() || accountId == null || accountId.isEmpty()
+                || playerName == null || playerName.isEmpty()) {
+            return null;
+        }
         synchronized (lock) {
-            // 该账号已绑到别的玩家 → 先解绑（换绑语义）
-            String existing = accountIndex.get(indexKey(platform, accountId));
-            if (existing != null && !existing.equals(playerName)) {
-                Player old = players.get(existing);
-                if (old != null) {
-                    old.removeAccount(platform, accountId);
-                    accountIndex.remove(indexKey(platform, accountId));
-                    // 旧玩家没有其它账号了 → 整个删除
-                    if (old.accounts.isEmpty()) {
-                        players.remove(existing);
-                    }
+            Player existing = playerByNameLocked(playerName);
+            if (existing != null && occupiedByOtherLocked(existing, platform, accountId)) {
+                return null;
+            }
+            boolean alreadyMine = existing != null
+                    && existing.accounts.getOrDefault(platform, List.of()).contains(accountId);
+            if (limit > 0 && !alreadyMine) {
+                Set<String> names = new LinkedHashSet<>();
+                for (Player pl : playersOfAccountLocked(platform, accountId)) {
+                    names.addAll(isBedrock ? pl.bedrockName : pl.javaName);
+                }
+                // 同名已在自己名下（另一类型）不新增计数
+                if (!names.contains(playerName) && names.size() >= limit) {
+                    return null;
                 }
             }
-
-            Player player = players.computeIfAbsent(playerName, k -> {
-                Player np = new Player();
-                np.name = k;
-                return np;
-            });
-            player.addName(playerName, isBedrock);
+            Player player = existing;
+            if (player == null) {
+                player = new Player();
+                player.name = playerName;
+                players.put(playerName, player);
+            }
+            player.addName(player.name, isBedrock);
             player.addAccount(platform, accountId);
-            accountIndex.put(indexKey(platform, accountId), playerName);
+            accountIndex.computeIfAbsent(indexKey(platform, accountId),
+                    k -> new LinkedHashSet<>()).add(player.name);
             save();
             return player;
         }
     }
 
     /**
-     * 解绑。
+     * 解绑（归属校验：账号只能解自己的绑定）。
      *
      * @param platform 平台标识
-     * @param accountId 账号 id；传 {@code null} 表示按游戏 ID 解绑
-     * @param playerName 游戏 ID；传 {@code null} 表示按账号解绑
-     * @return 是否解绑成功
+     * @param accountId 账号 id；传 {@code null} 表示按游戏 ID 强制解绑
+     *                  （**仅限管理员调用方**，会清掉该玩家全部平台账号）
+     * @param playerName 游戏 ID；传 {@code null} 表示解绑该账号的全部绑定
+     * @return 是否实际解绑了至少一条
      */
     public boolean unbind(String platform, String accountId, String playerName) {
         synchronized (lock) {
-            String target = playerName;
-            if (target == null && accountId != null) {
-                target = accountIndex.get(indexKey(platform, accountId));
-            }
-            if (target == null) {
-                return false;
-            }
-            Player player = players.get(target);
-            if (player == null) {
-                return false;
-            }
-            if (accountId != null) {
-                player.removeAccount(platform, accountId);
-                accountIndex.remove(indexKey(platform, accountId));
-            } else {
-                // 按游戏 ID 解绑：清掉该玩家所有账号
-                for (List<String> list : player.accounts.values()) {
-                    for (String acc : list) {
-                        accountIndex.remove(indexKey(platform, acc));
+            if (accountId == null) {
+                // 管理员强制按游戏 ID 解绑
+                Player player = playerByNameLocked(playerName);
+                if (player == null) {
+                    return false;
+                }
+                for (Map.Entry<String, List<String>> e : player.accounts.entrySet()) {
+                    for (String acc : e.getValue()) {
+                        deindex(e.getKey(), acc, player.name);
                     }
                 }
-                player.accounts.remove(platform);
+                players.values().removeIf(pl -> pl == player);
+                save();
+                return true;
             }
-            if (player.accounts.isEmpty()) {
-                players.remove(target);
+            List<Player> targets = new ArrayList<>();
+            if (playerName != null) {
+                Player player = playerByNameLocked(playerName);
+                // 归属校验：不是自己的绑定一律拒绝，绝不删他人索引/移白
+                if (player == null || !player.accounts
+                        .getOrDefault(platform, List.of()).contains(accountId)) {
+                    return false;
+                }
+                targets.add(player);
+            } else {
+                targets.addAll(playersOfAccountLocked(platform, accountId));
+                if (targets.isEmpty()) {
+                    return false;
+                }
             }
-            save();
-            return true;
+            boolean changed = false;
+            for (Player player : targets) {
+                player.removeAccount(platform, accountId);
+                deindex(platform, accountId, player.name);
+                if (player.accounts.isEmpty()) {
+                    players.values().removeIf(pl -> pl == player);
+                }
+                changed = true;
+            }
+            if (changed) {
+                save();
+            }
+            return changed;
         }
     }
 
@@ -344,49 +435,63 @@ public final class BoundSystem {
     // 查询
     // ------------------------------------------------------------------ //
 
-    /** 按账号 id 查玩家。 */
+    private List<Player> playersOfAccountLocked(String platform, String accountId) {
+        List<Player> out = new ArrayList<>();
+        Set<String> names = accountIndex.get(indexKey(platform, accountId));
+        if (names != null) {
+            for (String name : names) {
+                Player pl = players.get(name);
+                if (pl == null) {
+                    // 索引存主名称、map key 可能不同（旧数据）→ 按主名称扫
+                    for (Player cand : players.values()) {
+                        if (cand.name.equals(name)) {
+                            pl = cand;
+                            break;
+                        }
+                    }
+                }
+                if (pl != null && !out.contains(pl)) {
+                    out.add(pl);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 按账号 id 查玩家（多绑时返回第一个；全部见 {@link #findAllByAccount}）。 */
     public Player findByAccount(String platform, String accountId) {
         synchronized (lock) {
-            String name = accountIndex.get(indexKey(platform, accountId));
-            return name == null ? null : players.get(name);
+            List<Player> all = playersOfAccountLocked(platform, accountId);
+            return all.isEmpty() ? null : all.get(0);
         }
     }
 
-    /** 按游戏 ID 查玩家。 */
+    /** 按账号 id 查全部绑定玩家（Java+基岩双绑等）。 */
+    public List<Player> findAllByAccount(String platform, String accountId) {
+        synchronized (lock) {
+            return playersOfAccountLocked(platform, accountId);
+        }
+    }
+
+    /** 按游戏 ID 查玩家（忽略大小写）。 */
     public Player findByName(String playerName) {
         synchronized (lock) {
-            return players.get(playerName);
+            return playerByNameLocked(playerName);
         }
     }
 
     /**
-     * 游戏名是否已被**其他**账号绑定（旧插件 is_name_bound_by_other_user
-     * 等价实现）。
-     *
-     * <p>为什么必须查：不查的话两个 QQ 可以绑同一个游戏 ID —— 白名单
-     * 加白/显示名解析会出现歧义（谁的绑定算数？），且解绑一个时无法判断
-     * 另一个的绑定关系是否还成立。同一账号重复绑同名是允许的（幂等）。
-     *
-     * @param playerName 游戏 ID
-     * @param platform   平台
-     * @param accountId  发起绑定的账号
-     * @return 被其他账号占用返回 {@code true}
+     * 游戏名是否已被**其他**账号绑定（跨平台检查：QQ 绑了的名字，
+     * Telegram/Discord 的别的账号也不能再绑；大小写变体同样算占用）。
+     * 同一账号重复绑同名允许（幂等）。
      */
     public boolean isNameBoundByOther(String playerName, String platform, String accountId) {
         if (playerName == null || playerName.isEmpty()) {
             return false;
         }
         synchronized (lock) {
-            Player existing = players.get(playerName);
-            if (existing == null) {
-                return false;
-            }
-            List<String> accounts = existing.accounts.get(platform);
-            if (accounts == null || accounts.isEmpty()) {
-                return false;
-            }
-            // 同一账号重复绑 → 允许（幂等）；其他账号 → 占用
-            return !accounts.contains(accountId);
+            Player existing = playerByNameLocked(playerName);
+            return existing != null && occupiedByOtherLocked(existing, platform, accountId);
         }
     }
 
@@ -404,22 +509,16 @@ public final class BoundSystem {
         }
     }
 
-    /** 某账号已绑定的游戏 ID 集合（用于白名单批量加白）。 */
+    /** 某账号已绑定的游戏 ID 集合（多绑取并集，用于白名单批量加白/移白）。 */
     public Set<String> playerNamesOf(String platform, String accountId) {
         synchronized (lock) {
             Set<String> out = new LinkedHashSet<>();
-            String name = accountIndex.get(indexKey(platform, accountId));
-            if (name == null) {
-                return out;
-            }
-            Player p = players.get(name);
-            if (p == null) {
-                return out;
-            }
-            out.addAll(p.javaName);
-            out.addAll(p.bedrockName);
-            if (out.isEmpty()) {
-                out.add(p.name);
+            for (Player pl : playersOfAccountLocked(platform, accountId)) {
+                out.addAll(pl.javaName);
+                out.addAll(pl.bedrockName);
+                if (pl.javaName.isEmpty() && pl.bedrockName.isEmpty()) {
+                    out.add(pl.name);
+                }
             }
             return out;
         }

@@ -49,13 +49,30 @@ public final class TodoSystem extends JsonStore {
         }
 
         static Todo fromJson(JsonObject o) {
-            Todo t = new Todo(
-                    o.has("creator") && !o.get("creator").isJsonNull() ? o.get("creator").getAsString() : "",
-                    o.has("text") && !o.get("text").isJsonNull() ? o.get("text").getAsString() : "");
-            t.done = o.has("done") && !o.get("done").isJsonNull() && o.get("done").getAsBoolean();
-            t.created = o.has("created") && !o.get("created").isJsonNull()
-                    ? o.get("created").getAsLong() : 0L;
+            // 字段级容错：某字段类型写坏只丢该字段，不毁整条/全部待办。
+            Todo t = new Todo(stringOf(o, "creator"), stringOf(o, "text"));
+            JsonElement done = o.get("done");
+            if (done != null && done.isJsonPrimitive()) {
+                try {
+                    t.done = done.getAsBoolean();
+                } catch (Exception e) {
+                    t.done = Boolean.parseBoolean(done.getAsString());
+                }
+            }
+            JsonElement created = o.get("created");
+            if (created != null && created.isJsonPrimitive()) {
+                try {
+                    t.created = created.getAsLong();
+                } catch (Exception e) {
+                    t.created = 0L;
+                }
+            }
             return t;
+        }
+
+        private static String stringOf(JsonObject o, String key) {
+            JsonElement e = o.get(key);
+            return e != null && e.isJsonPrimitive() ? e.getAsString() : "";
         }
 
         JsonObject toJson() {
@@ -80,45 +97,65 @@ public final class TodoSystem extends JsonStore {
     @Override
     public void load() {
         super.load();
+        if (!lastLoadSucceeded()) {
+            LOGGER.warn("[待办] 加载失败，保留内存中的 {} 条", todos.size());
+            return;
+        }
         synchronized (lock) {
-            todos.clear();
-            JsonElement nextEl = (JsonElement) data.get("next_id");
+            // 先建临时表，单条坏数据只跳过该条，不毁全部。
+            Map<String, Todo> loaded = new LinkedHashMap<>();
             int loadedNext = 1;
-            if (nextEl != null && !nextEl.isJsonNull()) {
+            Object nextRaw = data.get("next_id");
+            if (nextRaw instanceof JsonElement nextEl && !nextEl.isJsonNull()) {
                 try {
-                    // next_id 来自用户编辑的文件：可能填成字符串或非数字，
-                    // 裸 int() 会抛异常 → 整个系统初始化失败。失败回退 1。
-                    // fromJsonString 同时兼容早期包装格式 {"num":N}。
-                    loadedNext = Integer.parseInt(fromJsonString(nextEl).trim());
+                    String text = fromJsonString(nextEl);
+                    loadedNext = text == null ? 1 : Integer.parseInt(text.trim());
                 } catch (Exception e) {
-                    LOGGER.warn("[待办] next_id 非法（{}），回退到 1", nextEl);
+                    LOGGER.warn("[待办] next_id 非法（{}），按已有 id 推导", nextEl);
                     loadedNext = 1;
                 }
             }
-            JsonElement todosEl = (JsonElement) data.get("todos");
             int maxId = 0;
-            if (todosEl != null && todosEl.isJsonObject()) {
+            int skipped = 0;
+            Object todosRaw = data.get("todos");
+            if (todosRaw instanceof JsonElement todosEl && todosEl.isJsonObject()) {
                 JsonObject obj = todosEl.getAsJsonObject();
                 for (String key : obj.keySet()) {
                     JsonElement v = obj.get(key);
-                    if (!v.isJsonObject()) {
+                    if (key == null || key.isEmpty() || !v.isJsonObject()) {
+                        skipped++;
                         continue;
                     }
-                    todos.put(key, Todo.fromJson(v.getAsJsonObject()));
+                    try {
+                        loaded.put(key, Todo.fromJson(v.getAsJsonObject()));
+                    } catch (Exception e) {
+                        skipped++;
+                        continue;
+                    }
                     try {
                         maxId = Math.max(maxId, Integer.parseInt(key));
                     } catch (NumberFormatException ignored) {
-                        // 非数字 key：跳过，不影响其它条目
+                        // 非数字 key：保留条目，不影响 next_id 推导
                     }
                 }
+            } else if (todosRaw != null) {
+                skipped++;
             }
-            nextId = Math.max(loadedNext, maxId + 1);
-            LOGGER.info("[待办] 已加载 {} 条待办，下一个 id={}", todos.size(), nextId);
+            todos.clear();
+            todos.putAll(loaded);
+            long derived = (long) maxId + 1;
+            long wanted = Math.max(loadedNext, derived);
+            nextId = (int) Math.min(wanted, Integer.MAX_VALUE);
+            if (nextId < 1) {
+                nextId = 1;
+            }
+            LOGGER.info("[待办] 已加载 {} 条待办，下一个 id={}{}", todos.size(), nextId,
+                    skipped > 0 ? "（跳过 " + skipped + " 条坏数据）" : "");
         }
     }
 
     @Override
-    public void save() {
+    public boolean save() {
         synchronized (lock) {
             data.clear();
             JsonObject obj = new JsonObject();
@@ -127,8 +164,8 @@ public final class TodoSystem extends JsonStore {
             }
             data.put("next_id", nextId);
             data.put("todos", obj);
+            return super.save();
         }
-        super.save();
     }
 
     /**
@@ -139,13 +176,22 @@ public final class TodoSystem extends JsonStore {
      * @return 新待办的 id
      */
     public String add(String creator, String text) {
-        String id;
         synchronized (lock) {
-            id = String.valueOf(nextId++);
+            if (nextId >= Integer.MAX_VALUE && todos.containsKey(String.valueOf(nextId))) {
+                return null;
+            }
+            String id = String.valueOf(nextId);
+            int beforeNext = nextId;
+            nextId = nextId >= Integer.MAX_VALUE ? nextId : nextId + 1;
             todos.put(id, new Todo(creator, text));
+            if (!save()) {
+                // 保存失败回滚，不报假成功（调用方拿到 null 应提示失败）。
+                todos.remove(id);
+                nextId = beforeNext;
+                return null;
+            }
+            return id;
         }
-        save();
-        return id;
     }
 
     /**
@@ -155,14 +201,19 @@ public final class TodoSystem extends JsonStore {
      * @return 是否删除成功
      */
     public boolean remove(String id) {
-        boolean removed;
         synchronized (lock) {
-            removed = todos.remove(id) != null;
+            if (!todos.containsKey(id)) {
+                return false;
+            }
+            Map<String, Todo> before = new LinkedHashMap<>(todos);
+            todos.remove(id);
+            if (!save()) {
+                todos.clear();
+                todos.putAll(before);
+                return false;
+            }
+            return true;
         }
-        if (removed) {
-            save();
-        }
-        return removed;
     }
 
     /**
@@ -173,20 +224,19 @@ public final class TodoSystem extends JsonStore {
      * @return 是否修改成功
      */
     public boolean setDone(String id, boolean done) {
-        boolean ok;
         synchronized (lock) {
             Todo t = todos.get(id);
             if (t == null) {
-                ok = false;
-            } else {
-                t.done = done;
-                ok = true;
+                return false;
             }
+            boolean before = t.done;
+            t.done = done;
+            if (!save()) {
+                t.done = before;
+                return false;
+            }
+            return true;
         }
-        if (ok) {
-            save();
-        }
-        return ok;
     }
 
     /** 按 id 取待办。 */

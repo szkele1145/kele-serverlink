@@ -67,7 +67,11 @@ public final class UpdateChecker {
     private static final int RETRY_TIMES = 3;
 
     /** 从重定向后的 URL 里取 tag：{@code /releases/tag/v1.0.0}。 */
-    private static final Pattern TAG_IN_URL = Pattern.compile("/tag/([^/?#]+)");
+    private static final Pattern TAG_IN_URL =
+            Pattern.compile("/releases/tag/([A-Za-z0-9][A-Za-z0-9._+-]*)");
+    /** 合法 tag（拼进下载 URL 前必须校验，防路径注入）。 */
+    private static final Pattern SAFE_TAG =
+            Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]*");
     /** 从 API JSON 里取 tag_name。 */
     private static final Pattern TAG_IN_JSON =
             Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
@@ -241,6 +245,11 @@ public final class UpdateChecker {
                     .method("HEAD", HttpRequest.BodyPublishers.noBody())
                     .build();
             HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
+            if (resp.statusCode() != 200) {
+                // 404/403 的响应头是错误页的，不能当资产信息用。
+                LOGGER.debug("[更新] 远端资产 HEAD 返回 {}", resp.statusCode());
+                return new RemoteInfo(0, 0, null);
+            }
             long time = parseHttpDate(resp.headers().firstValue("last-modified").orElse(""));
             long size = resp.headers().firstValueAsLong("content-length").orElse(0L);
             // Azure Blob（GitHub Release 后端）会带文件内容的 MD5（Base64）
@@ -412,8 +421,8 @@ public final class UpdateChecker {
     /**
      * 同步检查。
      *
-     * @param config 用于读取 {@code update.github_token} /
-     *               {@code update.api_mirror}（可为 {@code null}）
+     * @param config 用于读取 {@code system.update.github_token} /
+     *               {@code system.update.api_mirror}（可为 {@code null}）
      */
     public Result check(YamlConfig config) {
         HttpClient http;
@@ -473,24 +482,22 @@ public final class UpdateChecker {
                             .GET()
                             .build();
                     HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
-                    String location = resp.headers().firstValue("location").orElse("");
-                    Matcher m = TAG_IN_URL.matcher(location);
-                    if (m.find()) {
-                        String tag = m.group(1).trim();
-                        if (!tag.isEmpty()) {
-                            LOGGER.debug(Lang.t("k.de1a5364ae"), tag);
-                            return tag;
+                    int code = resp.statusCode();
+                    // 只认重定向：404/403/200 页面里就算有 /releases/tag/
+                    // 字样也不能当最新版本（旧实现不验状态码）。
+                    if (code == 301 || code == 302 || code == 303
+                            || code == 307 || code == 308) {
+                        String location = resp.headers().firstValue("location").orElse("");
+                        Matcher m = TAG_IN_URL.matcher(location);
+                        if (m.find()) {
+                            String tag = m.group(1).trim();
+                            if (SAFE_TAG.matcher(tag).matches()) {
+                                LOGGER.debug(Lang.t("k.de1a5364ae"), tag);
+                                return tag;
+                            }
                         }
                     }
-                    // 有些服务端会把 Location 也带上最终地址。
-                    m = TAG_IN_URL.matcher(resp.uri().toString());
-                    if (m.find()) {
-                        String tag = m.group(1).trim();
-                        if (!tag.isEmpty()) {
-                            return tag;
-                        }
-                    }
-                    LOGGER.debug(Lang.t("k.cd0c536ed2"), resp.statusCode(), candidate);
+                    LOGGER.debug(Lang.t("k.cd0c536ed2"), code, candidate);
                     break; // 源本身能连上，只是没拿到 tag —— 换下一个源
                 } catch (Exception e) {
                     LOGGER.debug(Lang.t("k.7f3658635e"), candidate + ": " + e.toString());
@@ -520,9 +527,38 @@ public final class UpdateChecker {
 
     /** 回退：GitHub API（支持 token 与镜像）。 */
     private String tagViaApi(HttpClient http, YamlConfig config) {
-        String token = config == null ? "" : config.getString("update.github_token", "");
-        String mirror = config == null ? "" : config.getString("update.api_mirror", "");
-        String base = (mirror == null || mirror.isEmpty()) ? API_LATEST : mirror;
+        // 模板里是 system.update.*；旧的 update.* 作为兼容回退。
+        String token = config == null ? "" : config.getString("system.update.github_token", "");
+        if (token == null || token.isBlank()) {
+            token = config == null ? "" : config.getString("update.github_token", "");
+        }
+        String mirror = config == null ? "" : config.getString("system.update.api_mirror", "");
+        if (mirror == null || mirror.isBlank()) {
+            mirror = config == null ? "" : config.getString("update.api_mirror", "");
+        }
+        String base = API_LATEST;
+        if (mirror != null && !mirror.isBlank()) {
+            String candidate = mirror.trim();
+            if (isHttpsUri(candidate)) {
+                base = candidate;
+            } else {
+                // 非 HTTPS 镜像可被中间人伪造 tag，一律不用，退回官方源。
+                LOGGER.warn("[更新] api_mirror 不是 HTTPS 地址，已忽略");
+            }
+        }
+        String cleanToken = token == null ? "" : token.trim();
+        if (!cleanToken.isEmpty()
+                && cleanToken.chars().anyMatch(c -> Character.isWhitespace(c)
+                        || Character.isISOControl(c))) {
+            LOGGER.warn("[更新] github_token 含空白/控制字符，已忽略");
+            cleanToken = "";
+        }
+        // token 只发给可信 HTTPS 官方 API 域名；自定义镜像即使是 HTTPS
+        // 也不发，避免把 GitHub token 交给第三方镜像运营者。
+        boolean sendToken = !cleanToken.isEmpty() && isTrustedApiUri(base);
+        if (!cleanToken.isEmpty() && !sendToken) {
+            LOGGER.debug("[更新] 当前 API 地址非官方域名，不发送 github_token");
+        }
         for (int attempt = 1; attempt <= RETRY_TIMES; attempt++) {
             try {
                 HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base))
@@ -530,24 +566,25 @@ public final class UpdateChecker {
                         .header("Accept", "application/vnd.github+json")
                         .header("User-Agent", "keleserverlink/" + CURRENT_VERSION)
                         .GET();
-                if (token != null && !token.isEmpty()) {
-                    b.header("Authorization", "token " + token.trim());
+                if (sendToken) {
+                    b.header("Authorization", "Bearer " + cleanToken);
                 }
                 HttpResponse<String> resp = http.send(b.build(),
                         HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 403 || resp.statusCode() == 429) {
-                    LOGGER.debug(Lang.t("k.8909182a09"), resp.statusCode());
-                    return null;
-                }
                 if (resp.statusCode() != 200) {
                     LOGGER.debug(Lang.t("k.f690c31929"), resp.statusCode());
                     return null;
                 }
-                Matcher m = TAG_IN_JSON.matcher(resp.body());
+                String body = resp.body() == null ? "" : resp.body();
+                Matcher m = TAG_IN_JSON.matcher(body);
                 if (!m.find()) {
                     return null;
                 }
                 String tag = m.group(1).trim();
+                if (!SAFE_TAG.matcher(tag).matches()) {
+                    LOGGER.debug("[更新] API 返回的 tag 不合法，已忽略");
+                    return null;
+                }
                 LOGGER.debug(Lang.t("k.76f8fb2193"), tag);
                 return tag;
             } catch (Exception e) {
@@ -563,6 +600,27 @@ public final class UpdateChecker {
             }
         }
         return null;
+    }
+
+    private static boolean isHttpsUri(String url) {
+        try {
+            URI uri = URI.create(url);
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && uri.getHost() != null && !uri.getHost().isEmpty()
+                    && uri.getUserInfo() == null
+                    && (uri.getPort() == -1 || uri.getPort() == 443);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** token 只发往 GitHub 官方 API 域名。 */
+    private static boolean isTrustedApiUri(String url) {
+        if (!isHttpsUri(url)) {
+            return false;
+        }
+        String host = URI.create(url).getHost();
+        return "api.github.com".equalsIgnoreCase(host);
     }
 
     /** 版本比较与文案。 */

@@ -69,37 +69,37 @@ public class ServerLinkCore {
     public static final KeleFileLog LOGGER = KeleFileLog.get("KeleServerLink");
 
     /** 配置。 */
-    private YamlConfig config;
+    private volatile YamlConfig config;
     /** 绑定系统。 */
-    private BoundSystem boundSystem;
+    private volatile BoundSystem boundSystem;
     /** 命令系统。 */
-    private CommandSystem commandSystem;
+    private volatile CommandSystem commandSystem;
     /** 白名单管理。 */
-    private WhitelistManager whitelistManager;
+    private volatile WhitelistManager whitelistManager;
     /** 游戏内服务端管理菜单。 */
-    private com.kele.serverlink.system.MenuSystem menuSystem;
+    private volatile com.kele.serverlink.system.MenuSystem menuSystem;
     /** 违禁词系统。 */
-    private BanWordSystem banWordSystem;
+    private volatile BanWordSystem banWordSystem;
     /** 关键词系统。 */
-    private KeyWordSystem keyWordSystem;
+    private volatile KeyWordSystem keyWordSystem;
     /** 待办系统。 */
-    private TodoSystem todoSystem;
+    private volatile TodoSystem todoSystem;
     /** MC 命令执行器（不需要 RCON）。 */
-    private CommandExecutor commandExecutor;
+    private volatile CommandExecutor commandExecutor;
     /** MC 游戏事件播报（成就/死亡 → QQ）。 */
-    private GameEventBroadcaster gameEventBroadcaster;
+    private volatile GameEventBroadcaster gameEventBroadcaster;
     /** 服务器实例（ServerStarted 后有效）。 */
-    private MinecraftServer serverInstance;
+    private volatile MinecraftServer serverInstance;
 
     /** onebot 模式客户端。 */
-    private OneBotClient oneBotClient;
+    private volatile OneBotClient oneBotClient;
     /** ws 模式客户端。 */
-    private QQOfficialWSClient wsClient;
-    private QQOfficialClient wsApi;
-    private QQReplyPool wsReplyPool;
-    private QQTokenManager wsTokenManager;
+    private volatile QQOfficialWSClient wsClient;
+    private volatile QQOfficialClient wsApi;
+    private volatile QQReplyPool wsReplyPool;
+    private volatile QQTokenManager wsTokenManager;
     /** ws 模式虚拟号映射（openid ↔ 虚拟号/配置槽位）。 */
-    private IdMapper idMapper;
+    private volatile IdMapper idMapper;
 
     /**
      * QQ 网关门面 —— <b>上层逻辑只依赖它，不依赖具体实现</b>。
@@ -109,7 +109,7 @@ public class ServerLinkCore {
      * 如果上层直接依赖具体实现，就会出现「onebot 能绑、ws 不能绑」这类
      * 模式间的不一致 —— 历史上就因为「修了一边没修对称的另一边」反复出问题。
      */
-    private QQGateway gateway;
+    private volatile QQGateway gateway;
 
     /**
      * 多通道网关管理器（v1.0.4）。
@@ -120,10 +120,42 @@ public class ServerLinkCore {
     private final com.kele.serverlink.gateway.ChatGatewayManager gatewayManager =
             new com.kele.serverlink.gateway.ChatGatewayManager();
 
+    /** 热重载/停服互斥：并发 reload 或 reload 与停服交错会双建连接器、丢状态。 */
+    private final Object reloadLock = new Object();
+
+    /** 入站消息去重（QQ onebot/ws 带消息 id；重放/重投不重复执行命令）。 */
+    private final java.util.Map<String, Long> seenMessages =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 消息 id 是否已处理过（10 分钟窗口；无 id 不去重）。 */
+    private boolean isDuplicateMessage(String key) {
+        if (key == null || key.isEmpty()) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (seenMessages.size() > 4096) {
+            seenMessages.entrySet().removeIf(e -> now - e.getValue() > 600_000L);
+            if (seenMessages.size() > 8192) {
+                seenMessages.clear();
+            }
+        }
+        return seenMessages.putIfAbsent(key, now) != null;
+    }
+
+    /** 注入游戏前剥 § 颜色码/换行/控制字符，防伪造管理员消息。 */
+    private static String sanitizeForGame(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replaceAll("§.", "").replace("§", "")
+                .replaceAll("[\\r\\n]+", " ")
+                .replaceAll("[\\x00-\\x1F\\x7F]", "");
+    }
+
     /** Telegram 网关实例（启用时非空）。 */
-    private com.kele.serverlink.telegram.TelegramGateway telegramGateway;
+    private volatile com.kele.serverlink.telegram.TelegramGateway telegramGateway;
     /** Discord 网关实例（启用时非空）。 */
-    private com.kele.serverlink.discord.DiscordGateway discordGateway;
+    private volatile com.kele.serverlink.discord.DiscordGateway discordGateway;
     /** 上次生效的 TG token。 */
     private String lastTelegramToken = "";
     /** 上次生效的 TG 代理。 */
@@ -136,7 +168,7 @@ public class ServerLinkCore {
     private volatile String lastActiveSessionId = "";
 
     /** 当前模式（onebot / ws）。 */
-    private String mode = "onebot";
+    private volatile String mode = "onebot";
     /**
      * 是否使用**内置官方转接器**（type=onebot + onebot.mode=embedded）。
      *
@@ -144,9 +176,9 @@ public class ServerLinkCore {
      * {@link #onOneBotEvent} —— 这样绑定/投票/关键词/命令等 onebot 逻辑
      * 零改动复用，与「连外部 OneBot 服务端」的行为天然一致。
      */
-    private boolean embeddedOneBot;
+    private volatile boolean embeddedOneBot;
     /** 内置官方转接器实例（embeddedOneBot 时非空）。 */
-    private EmbeddedGensokyo embeddedGensokyo;
+    private volatile EmbeddedGensokyo embeddedGensokyo;
     /** 上次实际生效的官方凭证（热重载时判断是否要重建连接器）。 */
     private String lastOfficialAppid = "";
     private String lastOfficialSecret = "";
@@ -172,21 +204,40 @@ public class ServerLinkCore {
      *   <li>每个执行器内部串行，也顺带避免了打爆官方频率限制。</li>
      * </ul>
      */
-    private final java.util.concurrent.ExecutorService[] ioExecutors =
+    private volatile java.util.concurrent.ExecutorService[] ioExecutors =
             createIoExecutors(4);
+
+    /** 有界单线程执行器：洪泛时丢弃新任务而非无界排队 OOM。 */
+    private static java.util.concurrent.ExecutorService boundedSingle(String name, int capacity) {
+        return new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(capacity),
+                r -> {
+                    Thread t = new Thread(r, name);
+                    t.setDaemon(true);
+                    return t;
+                },
+                new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+    }
 
     private static java.util.concurrent.ExecutorService[] createIoExecutors(int n) {
         java.util.concurrent.ExecutorService[] arr =
                 new java.util.concurrent.ExecutorService[n];
         for (int i = 0; i < n; i++) {
-            final int idx = i;
-            arr[i] = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "KeleServerLink-IO-" + idx);
-                t.setDaemon(true);
-                return t;
-            });
+            arr[i] = boundedSingle("KeleServerLink-IO-" + i, 512);
         }
         return arr;
+    }
+
+    /** 停服后重启（单人世界重开等）时重建已关闭的 IO 执行器。 */
+    private void ensureIoExecutors() {
+        java.util.concurrent.ExecutorService[] arr = ioExecutors;
+        for (java.util.concurrent.ExecutorService e : arr) {
+            if (e.isShutdown()) {
+                ioExecutors = createIoExecutors(arr.length);
+                return;
+            }
+        }
     }
 
     /** 按群号选择执行器（同群必然同区）。 */
@@ -203,14 +254,14 @@ public class ServerLinkCore {
             new java.util.concurrent.atomic.AtomicLong();
 
     /** 添加定时广播的交互向导（群内多步问答，会话期间输入不转发游戏）。 */
-    private com.kele.serverlink.system.AnnounceWizard announceWizard;
+    private volatile com.kele.serverlink.system.AnnounceWizard announceWizard;
 
     /**
      * 群显示名（{@code group_names.json}，由 {@code #设置群名} 维护）。
      *
      * <p>独立文件而非写进 config.yml：写 config.yml 会抹掉用户手写的注释。
      */
-    private com.kele.serverlink.system.GroupNames groupNames;
+    private volatile com.kele.serverlink.system.GroupNames groupNames;
 
     /**
      * 最近一次收到群消息的群号（配置形态）。
@@ -222,11 +273,11 @@ public class ServerLinkCore {
     private volatile String lastActiveGroupId = "";
 
     /** 投票系统（关键词驱动 + 命令查看；结算由调度任务每秒推进）。 */
-    private VoteSystem voteSystem;
+    private volatile VoteSystem voteSystem;
     /** 定时广播 + 卡顿告警（共用同一秒级调度）。 */
-    private Announcer announcer;
+    private volatile Announcer announcer;
     /** 启动指令（开服执行 / 手动执行）。 */
-    private StartupCommands startupCommands;
+    private volatile StartupCommands startupCommands;
     /**
      * 绑定提醒的限频记录（userId → 上次提示时间）。
      *
@@ -236,19 +287,19 @@ public class ServerLinkCore {
     private final java.util.Map<String, Long> boundNoticeAt =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** 活跃白名单。 */
-    private ActiveWhiteList activeWhiteList;
+    private volatile ActiveWhiteList activeWhiteList;
     /** 离开时间记录（用于延迟离开播报与防重连刷屏）。 */
     private final java.util.Map<String, Long> leaveAt =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** 玩家统计（在线时长 / 发言 / 死亡）。 */
-    private PlayerStats playerStats;
+    private volatile PlayerStats playerStats;
     /** 在线开始时间（登出时结算时长）。 */
     /** 上次结算在线时长的时间（毫秒），用于定期落盘。 */
     private long lastOnlineFlushAt;
 
     private final java.util.Map<String, Long> loginTimes = new java.util.concurrent.ConcurrentHashMap<>();
     /** 投票结算调度（1 秒一次）。 */
-    private java.util.concurrent.ScheduledExecutorService voteScheduler;
+    private volatile java.util.concurrent.ScheduledExecutorService voteScheduler;
 
     public ServerLinkCore() {
     }
@@ -264,8 +315,14 @@ public class ServerLinkCore {
     // ------------------------------------------------------------------ //
 
     private void initCommands() {
-
-        commandSystem = new CommandSystem(config, boundSystem, gateway, gatewayManager);
+        // 热重载复用同一 CommandSystem：群语言、MCDR 桥接文件、控制台
+        // 捕获窗、待确认安装等状态不丢；只更新网关与各子系统引用。
+        if (commandSystem == null || !commandSystem.uses(config, boundSystem)) {
+            commandSystem = new CommandSystem(config, boundSystem, gateway, gatewayManager);
+        } else {
+            commandSystem.setGateway(gateway);
+            commandSystem.loadLanguagesFromConfig();
+        }
         commandSystem.setGroupNames(groupNames);
         commandSystem.setCommunity(community,this::syncMemberRole);
         commandSystem.setChart((ctx,range) -> {
@@ -324,6 +381,7 @@ public class ServerLinkCore {
     }
 
     public void onServerStarted(MinecraftServer server) {
+        ensureIoExecutors();
         serverInstance = server;
         ChatInjector.setServer(server);
         try {
@@ -382,9 +440,9 @@ public class ServerLinkCore {
     }
 
     private volatile java.util.concurrent.ExecutorService reportIO;
-    private com.kele.serverlink.system.OnlineReport report;
+    private volatile com.kele.serverlink.system.OnlineReport report;
     private final java.util.concurrent.atomic.AtomicBoolean chartBusy = new java.util.concurrent.atomic.AtomicBoolean();
-    private com.kele.serverlink.system.ServerCards cards;
+    private volatile com.kele.serverlink.system.ServerCards cards;
     private volatile java.util.List<String> latestNames=java.util.List.of();
     private volatile int latestLimit;
     private volatile String latestTicks="—";
@@ -397,7 +455,7 @@ public class ServerLinkCore {
         long at=System.currentTimeMillis();
         pool.execute(() -> {try { cards.visit(name,at); } catch(java.io.IOException e){LOGGER.warn("[档案] 记录失败：{}",e.toString());}});
     }
-    private com.kele.serverlink.system.Community community;
+    private volatile com.kele.serverlink.system.Community community;
     private String weeklySent="";
     private void syncMemberRole(String user) {
         String guild=config.getString("system.community.discord_guild","");
@@ -511,14 +569,20 @@ public class ServerLinkCore {
     }
 
     public void onServerStopping() {
+        synchronized (reloadLock) {
+            onServerStoppingLocked();
+        }
+    }
+
+    private void onServerStoppingLocked() {
         menuSystem = null;
         var pool = reportIO;
         reportIO = null;
         if (pool != null) {
             pool.shutdown();
-            if (config.getBoolean(REPORT+"enable",true)) {
-                try { report.lifecycle(false,System.currentTimeMillis()); }
-                catch (java.io.IOException e) { LOGGER.warn("[在线统计] 无法保存停服标记：{}",e.toString()); }
+            if (config != null && config.getBoolean(REPORT + "enable", true)) {
+                try { report.lifecycle(false, System.currentTimeMillis()); }
+                catch (java.io.IOException e) { LOGGER.warn("[在线统计] 无法保存停服标记：{}", e.toString()); }
             }
         }
         // 关机通知（先发再停连接器 —— 停了就发不出去了）
@@ -530,8 +594,6 @@ public class ServerLinkCore {
                 LOGGER.warn("[Kele] 关机通知发送失败: {}", e.toString());
             }
         }
-        // 关服兜底：把还在线的玩家时长结算掉（正常 /stop 会先踢人，
-        // 但崩溃边缘或某些 mod 场景可能没触发 logout）
         try {
             flushOnlineTime();
         } catch (Exception e) {
@@ -539,6 +601,21 @@ public class ServerLinkCore {
         }
         stopVoteScheduler();
         stopConnector();
+        // 停 TG/DC（旧实现停服不停，轮询/WS 线程残留且重启双连接）
+        if (telegramGateway != null) {
+            try { telegramGateway.stop(); } catch (Exception ignored) { }
+            telegramGateway = null;
+            gatewayManager.unregister(com.kele.serverlink.telegram.TelegramGateway.PLATFORM);
+        }
+        if (discordGateway != null) {
+            try { discordGateway.stop(); } catch (Exception ignored) { }
+            discordGateway = null;
+            gatewayManager.unregister(com.kele.serverlink.discord.DiscordGateway.PLATFORM);
+        }
+        // 停出站 IO 执行器（重启时 ensureIoExecutors 重建）
+        for (java.util.concurrent.ExecutorService e : ioExecutors) {
+            e.shutdown();
+        }
         ChatInjector.setServer(null);
     }
 
@@ -736,9 +813,7 @@ public class ServerLinkCore {
         playerStats.load();
         report = new com.kele.serverlink.system.OnlineReport(dataDir.resolve("online"),java.time.Clock.systemDefaultZone());
         cards=new com.kele.serverlink.system.ServerCards(dataDir.resolve("online"),report);
-        reportIO = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r,"Kele-Online"); t.setDaemon(true); return t;
-        });
+        reportIO = boundedSingle("Kele-Online", 256);
         community=new com.kele.serverlink.system.Community(config,dataDir.resolve("requests"),
                 (sid,text)->{
                     if(sid.startsWith("Game:")) serverInstance.execute(()->{
@@ -1048,7 +1123,15 @@ public class ServerLinkCore {
                                    String userId, String senderName, String text) {
         try {
             if (isGroup && !gatewayManager.shouldAccept(platform, groupId)) {
-                return;
+                // 监听列表为空/未含该群 = 默认拒绝；仅个人管理员的命令
+                // 放行（未配群时靠它自举，普通聊天不注入）
+                String probe = stripLeadingMention(text);
+                boolean adminCommand = probe != null
+                        && probe.startsWith(config.getCommandPrefix())
+                        && gatewayManager.isAdmin(platform, groupId, userId, true);
+                if (!adminCommand) {
+                    return;
+                }
             }
             com.kele.serverlink.util.Lang.setContextLanguage(
                     commandSystem != null
@@ -1222,6 +1305,10 @@ public class ServerLinkCore {
     /** 把非 QQ 平台的消息注入游戏。 */
     private void injectToGame(String platform, boolean isGroup, String groupId,
                               String displayName, String plain) {
+        // 私聊不注入全服（与 QQ 路径一致；TG/DC 私聊曾直达游戏聊天框）
+        if (!isGroup) {
+            return;
+        }
         if (config.getBoolean("connector.minecraft.enable_receive", true)) {
             String sourceName = config.getString("connector." + platform + ".source_name",
                     platform);
@@ -1234,7 +1321,9 @@ public class ServerLinkCore {
             try {
                 com.kele.serverlink.mc.ChatInjector.inject(
                         com.kele.serverlink.mc.ChatInjector.buildComponent(
-                                gname, showPrefix, displayName, plain, prefixColor));
+                                sanitizeForGame(gname), showPrefix,
+                                sanitizeForGame(displayName),
+                                sanitizeForGame(plain), prefixColor));
             } catch (Exception e) {
                 LOGGER.warn("[{}] 注入游戏失败: {}", platform, e.toString());
             }
@@ -1260,8 +1349,7 @@ public class ServerLinkCore {
             LOGGER.info("[Kele] connector.QQ.enable=false，跳过 QQ 连接");
             stopConnector();
             gateway = null;
-            commandSystem = null;
-            if (commandSystem == null) initCommands();
+            initCommands();
             return;
         }
         boolean modeChanged = previousMode == null || !previousMode.equals(mode);
@@ -1305,8 +1393,14 @@ public class ServerLinkCore {
         initCommands();
     }
 
-    /** 热重载全部：配置 → 连接器 → 投票系统。 */
+    /** 热重载全部：配置 → 连接器 → 投票系统（互斥，防并发重载双建连接器）。 */
     private void reloadAll() {
+        synchronized (reloadLock) {
+            reloadAllLocked();
+        }
+    }
+
+    private void reloadAllLocked() {
         try {
             config.reload();
         } catch (Exception e) {
@@ -1532,7 +1626,8 @@ public class ServerLinkCore {
         String userId = str(raw, "user_id", "");
         String who = userId.isEmpty() ? Lang.t("k.d725bb2edb") : ("QQ " + userId);
         ChatInjector.inject(ChatInjector.buildComponent(
-                groupId, false, Lang.t("k.ea12d8f880"), who + Lang.t("k.66b739ca65"), ""));
+                sanitizeForGame(groupId), false, Lang.t("k.ea12d8f880"),
+                sanitizeForGame(who) + Lang.t("k.66b739ca65"), ""));
     }
 
     /** onebot 模式事件。 */
@@ -1558,6 +1653,13 @@ public class ServerLinkCore {
         }
         boolean isGroup = "group".equals(eventType);
 
+        // 消息去重：重投/重放同一 message_id 不重复执行命令/绑定
+        String dedupId = str(raw, "message_id", "");
+        if (!dedupId.isEmpty() && isDuplicateMessage("onebot:"
+                + str(raw, "group_id", "") + ":" + str(raw, "user_id", "")
+                + ":" + dedupId)) {
+            return;
+        }
         String groupId = str(raw, "group_id", "");
         String userId = str(raw, "user_id", "");
         String senderName = str(raw, "sender", "");
@@ -1598,8 +1700,9 @@ public class ServerLinkCore {
         if (plain.isEmpty()) {
             return;
         }
-        // 群消息按监听列表过滤（group_ids / admin_group_ids）
-        if (isGroup && !shouldAcceptGroupMessage(groupId)) {
+        // 群消息按监听列表过滤（空=默认拒绝；个人管理员命令自举例外）
+        if (isGroup && !shouldAcceptGroupMessage(groupId)
+                && !isAdminCommandMessage(userId, plain)) {
             return;
         }
 
@@ -1648,8 +1751,10 @@ public class ServerLinkCore {
     /**
      * 群消息是否应当处理：检查监听群列表。
      *
-     * <p>语义与旧插件一致：{@code group_ids} 是监听列表，{@code admin_group_ids}
-     * 里的群同样监听（管理群也是群）。列表为空 = 不过滤（收到的群消息都处理）。
+     * <p>{@code group_ids} 是监听列表，{@code admin_group_ids} 里的群同样
+     * 监听（管理群也是群，但群成员不再因此是管理员）。两者都为空 =
+     * **默认拒绝所有群**（旧语义空=接受所有群）；未配群时仅个人
+     * 管理员的命令可自举，见调用方。
      *
      * <p>调用前提：两种模式传入的 groupId 都已是<b>配置形态</b> ——
      * onebot 是真实群号；ws 经 IdMapper 归一化（槽位号 → 虚拟号）。
@@ -1661,9 +1766,23 @@ public class ServerLinkCore {
         List<String> listen = config.getIdList("connector.QQ.permissions.group_ids");
         List<String> admin = config.getIdList("connector.QQ.permissions.admin_group_ids");
         if (listen.isEmpty() && admin.isEmpty()) {
-            return true; // 未配置 → 不做过滤
+            return false; // 未配置 → 默认拒绝
         }
         return listen.contains(groupId) || admin.contains(groupId);
+    }
+
+    /**
+     * 未监听群里的自举例外：仅个人管理员（admin_ids）的命令放行，
+     * 普通聊天仍默认拒绝。未配 group_ids 时管理员靠它 #绑定群/查状态，
+     * 不必先改配置文件重启；管理员本身已是可信身份，不构成放大。
+     */
+    private boolean isAdminCommandMessage(String userId, String plain) {
+        if (commandSystem == null || plain == null) {
+            return false;
+        }
+        String probe = stripLeadingMention(plain);
+        return probe != null && probe.startsWith(config.getCommandPrefix())
+                && commandSystem.isAdmin(userId, null);
     }
 
     /** 是否为纯数字串。 */
@@ -1695,6 +1814,12 @@ public class ServerLinkCore {
             userOpenid = str(payload.getAsJsonObject("author"), "id", "");
         }
         String msgId = str(payload, "id", "");
+        // 消息去重（含 embedded 转接路径：它也经这里）：重投不重复执行
+        String dedupKey = !msgId.isEmpty() ? "ws:" + msgId
+                : (eventId != null && !eventId.isEmpty() ? "ws-event:" + eventId : "");
+        if (isDuplicateMessage(dedupKey)) {
+            return;
+        }
 
         // 入池：用于被动回复（绕开主动消息限额）
         if (!msgId.isEmpty()) {
@@ -1744,10 +1869,11 @@ public class ServerLinkCore {
             if (slot != null) {
                 groupId = slot;
             } else {
-                List<String> slots = new ArrayList<>();
-                slots.addAll(config.getIdList("connector.QQ.permissions.group_ids"));
-                slots.addAll(config.getIdList("connector.QQ.permissions.admin_group_ids"));
-                String bound = idMapper.autoBindSlot(groupOpenid, slots);
+                // 管理槽禁止自动绑（任意群抢占 = 全群管理员）
+                List<String> slots =
+                        config.getIdList("connector.QQ.permissions.group_ids");
+                String bound = idMapper.autoBindSlot(groupOpenid, slots,
+                        config.getIdList("connector.QQ.permissions.admin_group_ids"));
                 groupId = bound != null ? bound : idMapper.toVirtualGroup(groupOpenid);
             }
         }
@@ -1773,8 +1899,9 @@ public class ServerLinkCore {
             return;
         }
 
-        // 群消息按监听列表过滤（groupId 已是配置形态：槽位号或虚拟号）
-        if (isGroup && !shouldAcceptGroupMessage(groupId)) {
+        // 群消息按监听列表过滤（空=默认拒绝；个人管理员命令自举例外）
+        if (isGroup && !shouldAcceptGroupMessage(groupId)
+                && !isAdminCommandMessage(userId, plain)) {
             return;
         }
 
@@ -2007,7 +2134,8 @@ public class ServerLinkCore {
         String prefixColor = config.getString("connector.minecraft.native_chat.prefix_color", "");
 
         Component component = ChatInjector.buildComponent(
-                groupName, showGroupPrefix, displayName, plain, prefixColor);
+                sanitizeForGame(groupName), showGroupPrefix,
+                sanitizeForGame(displayName), sanitizeForGame(plain), prefixColor);
         ChatInjector.inject(component);
     }
 

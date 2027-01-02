@@ -42,10 +42,54 @@ final class MenuConfig {
             "connector.QQ.connection.onebot.mode", List.of("embedded", "external"),
             "system.online_report.theme", List.of("light", "dark"));
 
+
+    // 菜单里给用户看的大白话名称，不暴露内部配置键名。
+    private static final Map<String, String> LABELS = Map.ofEntries(
+            Map.entry("connector", "聊天平台连接"), Map.entry("system", "系统功能"),
+            Map.entry("mcdr", "MCDR 命令转发"), Map.entry("QQ", "QQ"), Map.entry("Telegram", "Telegram"),
+            Map.entry("Discord", "Discord"), Map.entry("minecraft", "游戏内设置"),
+            Map.entry("connection", "连接设置"), Map.entry("onebot", "OneBot 设置"),
+            Map.entry("official", "QQ 官方机器人"), Map.entry("permissions", "权限设置"),
+            Map.entry("community", "工单与反馈"), Map.entry("staff_session", "管理群（不填也能用工单）"),
+            Map.entry("approval", "入服申请审核"), Map.entry("shared_dir", "多服共享目录"),
+            Map.entry("server_id", "本服代号"), Map.entry("discord_guild", "Discord 服务器"),
+            Map.entry("discord_role", "Discord 身份组"), Map.entry("weekly_time", "周报发送时间"),
+            Map.entry("online_report", "在线统计图"), Map.entry("bound", "账号绑定"),
+            Map.entry("bound_notice", "未绑定提醒"), Map.entry("config_check", "配置检验"),
+            Map.entry("update", "更新检查"), Map.entry("startup_command", "启动指令"),
+            Map.entry("self_test", "启动自检"), Map.entry("lag_alert", "卡顿告警"),
+            Map.entry("vote", "投票"), Map.entry("enable", "开启"), Map.entry("type", "接入方式"),
+            Map.entry("mode", "运行模式"), Map.entry("host", "服务器地址"), Map.entry("port", "端口"),
+            Map.entry("path", "路径"), Map.entry("token", "密钥（保密）"), Map.entry("secret", "密钥（保密）"),
+            Map.entry("appid", "应用编号（保密）"), Map.entry("proxy", "代理（保密）"),
+            Map.entry("admin_ids", "管理员名单"), Map.entry("admin_group_ids", "管理群名单"),
+            Map.entry("config_chat_ids", "可改配置的群"), Map.entry("friend_is_admin", "私聊算管理员"),
+            Map.entry("group_ids", "监听的群"), Map.entry("command_prefix", "命令前缀"),
+            Map.entry("player_name_pattern", "玩家名格式"), Map.entry("reconnect", "断线重连间隔（秒）"),
+            Map.entry("poll_timeout", "消息等待时间（秒）"), Map.entry("theme", "图片主题"),
+            Map.entry("name", "显示名称"), Map.entry("daily_time", "日报发送时间"),
+            Map.entry("daily_groups", "日报发到哪些群"), Map.entry("filter_bots", "过滤机器人消息"),
+            Map.entry("max_java_bound", "每人最多绑几个 Java 版账号"),
+            Map.entry("max_bedrock_bound", "每人最多绑几个基岩版账号"),
+            Map.entry("tps_threshold", "卡顿判定 TPS"), Map.entry("tick_ms_threshold", "卡顿判定毫秒"),
+            Map.entry("sustain_seconds", "持续多久才告警（秒）"), Map.entry("cooldown_seconds", "告警冷却（秒）"),
+            Map.entry("timeout", "超时时间（秒）"), Map.entry("player_notice_cooldown", "玩家提醒冷却（秒）"));
+
     enum Kind { FOLDER, SWITCH, CHOICE, INPUT, LIST, LOCKED }
     record Node(String path, Kind kind, Object value, Object next, String color) {
         String help() { return HELP.getOrDefault(path, ""); }
         String key() { return path.substring(path.lastIndexOf('.') + 1); }
+        /** 给用户看的大白话名称：优先中文名，其次配置注释首句，最后才用键名。 */
+        String label() {
+            String named = LABELS.get(key());
+            if (named != null) return named;
+            String h = help();
+            if (!h.isBlank()) {
+                String first = h.split("[，。；;]")[0].trim();
+                if (!first.isBlank() && first.length() <= 24) return first;
+            }
+            return key();
+        }
     }
     private final YamlConfig config;
 
@@ -98,8 +142,10 @@ final class MenuConfig {
         return list.stream().allMatch(v -> v instanceof String || v instanceof Number || v instanceof Boolean);
     }
 
-    static boolean validText(String text) {
-        return text != null && text.length() <= LIMIT && text.chars().noneMatch(c -> c == '§' || Character.isISOControl(c));
+    static boolean validText(String text) { return validText(text, LIMIT); }
+
+    static boolean validText(String text, int limit) {
+        return text != null && text.length() <= limit && text.chars().noneMatch(c -> c == '§' || Character.isISOControl(c));
     }
 
     /** index -1 edits a scalar or appends a list entry. Empty input removes a selected list entry. */
@@ -114,14 +160,47 @@ final class MenuConfig {
                 String text = input.trim();
                 if (index == -1) {
                     if (text.isBlank()) throw new IllegalArgumentException("新增内容不能为空");
-                    list.add(text);
+                    list.add(parseElement(shown.path(), list, text));
                 } else if (text.isBlank()) list.remove(index);
-                else list.set(index, text);
+                else list.set(index, parseElement(list.get(index), text));
                 yield list;
             }
             default -> throw new IllegalArgumentException("该项仅可在配置文件中修改");
         };
         return config.editExisting(shown.path(), shown.value(), next);
+    }
+
+    /** Keep the element type: editing a numeric/boolean list must not turn entries into strings. */
+    private Object parseElement(String path, List<Object> current, String text) {
+        Object sample = !current.isEmpty() ? current.get(0) : null;
+        if (sample == null && DEFAULTS.getRaw(path, null) instanceof List<?> schema && !schema.isEmpty())
+            sample = schema.get(0);
+        return parseElement(sample, text);
+    }
+
+    private Object parseElement(Object sample, String text) {
+        try {
+            if (sample instanceof Boolean) {
+                if (!text.equalsIgnoreCase("true") && !text.equalsIgnoreCase("false"))
+                    throw new IllegalArgumentException("该项是布尔值，请输入 true 或 false");
+                return Boolean.parseBoolean(text);
+            }
+            if (sample instanceof Double || sample instanceof Float) {
+                double d = Double.parseDouble(text);
+                if (!Double.isFinite(d)) throw new NumberFormatException();
+                if (sample instanceof Float) return (float) d;
+                return d;
+            }
+            if (sample instanceof Number) {
+                long n = Long.parseLong(text);
+                if (sample instanceof Integer && n >= Integer.MIN_VALUE && n <= Integer.MAX_VALUE)
+                    return (int) n;
+                return n;
+            }
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("该项是数字，请输入有效数字");
+        }
+        return text;
     }
 
     private Object parse(String path, String text) {
@@ -144,13 +223,21 @@ final class MenuConfig {
             long n;
             try { n = Integer.parseInt(s); }
             catch (NumberFormatException ex) { throw new IllegalArgumentException("请输入有效整数"); }
-            int min = path.endsWith("_cooldown") || path.endsWith(".cooldown_seconds") ? 0 : 1;
-            int max = switch (path) {
-                case "connector.QQ.connection.port" -> 65535;
-                case "connector.Telegram.poll_timeout" -> 50;
-                case "system.lag_alert.tps_threshold" -> 20;
-                default -> Integer.MAX_VALUE;
+            // Per-path ranges; 0 is meaningful for several items (off / unlimited / consumer default).
+            int[] range = switch (path) {
+                case "connector.QQ.connection.port" -> new int[]{1, 65535};
+                case "connector.QQ.connection.reconnect" -> new int[]{0, 3600};
+                case "connector.Telegram.poll_timeout" -> new int[]{0, 50};
+                case "connector.minecraft.player_notice_cooldown" -> new int[]{0, 86400};
+                case "system.bound.max_java_bound", "system.bound.max_bedrock_bound" -> new int[]{0, 100};
+                case "system.lag_alert.tps_threshold" -> new int[]{0, 20};
+                case "system.lag_alert.tick_ms_threshold" -> new int[]{1, 10000};
+                case "system.lag_alert.sustain_seconds" -> new int[]{0, 3600};
+                case "system.lag_alert.cooldown_seconds" -> new int[]{0, 86400};
+                case "system.vote.shutdown.timeout" -> new int[]{10, 86400};
+                default -> new int[]{0, 1000000};
             };
+            int min = range[0], max = range[1];
             if (n < min || n > max) throw new IllegalArgumentException("请输入 " + min + " 至 " + max + " 之间的整数");
             return n;
         }
@@ -159,6 +246,6 @@ final class MenuConfig {
         if (path.equals("Kele.command_prefix") && s.isEmpty()) throw new IllegalArgumentException("命令前缀不能为空");
         if (path.equals("system.community.server_id") && !s.isEmpty() && !s.matches("[a-zA-Z0-9_-]{1,32}"))
             throw new IllegalArgumentException("服务器 ID 只允许 1–32 位字母、数字、下划线或短横线");
-        return text;
+        return s;
     }
 }

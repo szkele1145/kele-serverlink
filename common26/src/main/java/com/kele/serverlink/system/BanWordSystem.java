@@ -50,22 +50,38 @@ public final class BanWordSystem extends JsonStore {
     @Override
     public void load() {
         super.load();
+        if (!lastLoadSucceeded()) {
+            // 文件损坏：保留内存里已有数据，不被空表冲掉。
+            LOGGER.warn("[违禁词] 加载失败，保留内存中的 {} 个", banWords.size());
+            return;
+        }
         synchronized (lock) {
-            banWords.clear();
+            // 先建临时表：单条坏数据只跳过该条，不毁全部。
+            Map<String, String> loaded = new LinkedHashMap<>();
+            int skipped = 0;
             for (Map.Entry<String, Object> e : data.entrySet()) {
-                banWords.put(e.getKey(), fromJsonString((JsonElement) e.getValue()));
+                String value = e.getValue() instanceof JsonElement
+                        ? fromJsonString((JsonElement) e.getValue()) : null;
+                if (e.getKey() == null || e.getKey().isEmpty() || value == null) {
+                    skipped++;
+                    continue;
+                }
+                loaded.put(e.getKey(), value);
             }
-            LOGGER.info("[违禁词] 已加载 {} 个", banWords.size());
+            banWords.clear();
+            banWords.putAll(loaded);
+            LOGGER.info("[违禁词] 已加载 {} 个{}", banWords.size(),
+                    skipped > 0 ? "（跳过 " + skipped + " 条坏数据）" : "");
         }
     }
 
     @Override
-    public void save() {
+    public boolean save() {
         synchronized (lock) {
             data.clear();
             data.putAll(banWords);
+            return super.save();
         }
-        super.save();
     }
 
     /**
@@ -111,24 +127,38 @@ public final class BanWordSystem extends JsonStore {
         return sb.toString();
     }
 
-    /** 添加违禁词。 */
-    public void add(String word, String reason) {
-        synchronized (lock) {
-            banWords.put(word, reason == null ? "" : reason);
+    /** 添加违禁词。保存失败时回滚并返回 false（不报假成功）。 */
+    public boolean add(String word, String reason) {
+        if (word == null || word.isEmpty()) {
+            return false;
         }
-        save();
+        synchronized (lock) {
+            Map<String, String> before = new LinkedHashMap<>(banWords);
+            banWords.put(word, reason == null ? "" : reason);
+            if (!save()) {
+                banWords.clear();
+                banWords.putAll(before);
+                return false;
+            }
+            return true;
+        }
     }
 
-    /** 删除违禁词。 */
+    /** 删除违禁词。保存失败时回滚并返回 false。 */
     public boolean remove(String word) {
-        boolean removed;
         synchronized (lock) {
-            removed = banWords.remove(word) != null;
+            if (!banWords.containsKey(word)) {
+                return false;
+            }
+            Map<String, String> before = new LinkedHashMap<>(banWords);
+            banWords.remove(word);
+            if (!save()) {
+                banWords.clear();
+                banWords.putAll(before);
+                return false;
+            }
+            return true;
         }
-        if (removed) {
-            save();
-        }
-        return removed;
     }
 
     /** 全部违禁词（词 → 理由）。 */

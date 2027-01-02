@@ -45,6 +45,13 @@ public final class QQTokenManager {
 
     private String token;
     private long expiresAtMillis;
+    /** 当前 token 的获取时刻（invalidate 节流判断 token 新旧）。 */
+    private long tokenFetchedAtMillis;
+    /** 负缓存：上次刷新失败时刻与错误（冷却期内直接抛，不锤 token 接口）。 */
+    private long lastFailureAtMillis;
+    private RuntimeException lastFailure;
+    /** 连续失败次数（负缓存冷却指数增长，成功清零）。 */
+    private int consecutiveFailures;
 
     public QQTokenManager(String appid, String secret) {
         this.appid = appid == null ? "" : appid.trim();
@@ -75,6 +82,16 @@ public final class QQTokenManager {
             if (usedToken != null && token != null && !usedToken.equals(token)) {
                 return;
             }
+            // 节流：刚刷出来的新 token 立刻又 403，几乎必然是权限问题
+            // （能力未开通/接口无权）而非 token 过期。此时作废重刷只会
+            // 形成「403→刷 token→403」循环锤 token 接口。30s 内忽略
+            // invalidate，让请求带着现有 token 正常失败报错。
+            if (token != null
+                    && System.currentTimeMillis() - tokenFetchedAtMillis < 30_000) {
+                LOGGER.debug("[QQ官方] token 刚刷新不久仍被拒（疑似权限问题），"
+                        + "忽略 invalidate 避免循环刷 token");
+                return;
+            }
             token = null;
             expiresAtMillis = 0L;
         }
@@ -100,6 +117,19 @@ public final class QQTokenManager {
                 if (token != null && System.currentTimeMillis() < expiresAtMillis) {
                     return token;
                 }
+                // 负缓存：上次刷新刚失败且在冷却期内 → 直接抛缓存错误。
+                // 凭证错误冷却 60s（改配置后最多等 1 分钟自动恢复），
+                // 网络类失败 5s 起指数增长封顶 60s。没有负缓存时，每条
+                // 待发消息/每次重连都会真打一次 token 接口。
+                if (lastFailure != null) {
+                    long cooldownMs = isCredentialError(lastFailure)
+                            ? 60_000
+                            : Math.min(5_000L << Math.min(consecutiveFailures - 1, 4), 60_000);
+                    if (System.currentTimeMillis() - lastFailureAtMillis < cooldownMs) {
+                        throw new RuntimeException(
+                                Lang.t("k.b50180da26") + lastFailure, lastFailure);
+                    }
+                }
             }
 
             RuntimeException lastErr = null;
@@ -109,8 +139,11 @@ public final class QQTokenManager {
                     synchronized (lock) {
                         token = result[0];
                         long expireIn = Long.parseLong(result[1]);
-                        expiresAtMillis = System.currentTimeMillis()
+                        tokenFetchedAtMillis = System.currentTimeMillis();
+                        expiresAtMillis = tokenFetchedAtMillis
                                 + Math.max(expireIn - EXPIRE_MARGIN_SECONDS, 60) * 1000L;
+                        lastFailure = null;
+                        consecutiveFailures = 0;
                     }
                     LOGGER.debug("[QQ官方] access_token 已刷新");
                     return result[0];
@@ -127,6 +160,11 @@ public final class QQTokenManager {
                         break;
                     }
                 }
+            }
+            synchronized (lock) {
+                lastFailure = lastErr;
+                lastFailureAtMillis = System.currentTimeMillis();
+                consecutiveFailures++;
             }
             throw new RuntimeException(Lang.t("k.b50180da26") + lastErr, lastErr);
         }

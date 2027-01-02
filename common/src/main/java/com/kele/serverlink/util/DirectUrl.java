@@ -35,7 +35,8 @@ public final class DirectUrl {
      * @return 直链；解析不出来就原样返回
      */
     public static String resolve(String url) {
-        if (url == null || url.isEmpty()) {
+        if (url == null || url.isEmpty() || !isHttps(url)) {
+            // 只解析 HTTPS 直链，避免被诱导请求内网/明文地址。
             return url;
         }
         try {
@@ -51,12 +52,18 @@ public final class DirectUrl {
                     .build();
             HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
             int code = resp.statusCode();
-            if (code >= 300 && code < 400) {
+            if (code == 301 || code == 302 || code == 303
+                    || code == 307 || code == 308) {
                 String loc = resp.headers().firstValue("location").orElse("");
                 if (!loc.isEmpty()) {
-                    LOGGER.info("[直链] 已解析 302 跳转（{} -> {}）",
-                            code, loc.length() > 80 ? loc.substring(0, 80) + "…" : loc);
-                    return loc;
+                    // Location 可能是相对地址，必须相对原 URL 解析；
+                    // 解析后仍须是 HTTPS。日志只记主机，签名直链不落盘。
+                    String resolved = URI.create(url).resolve(loc).toString();
+                    if (isHttps(resolved)) {
+                        LOGGER.info("[直链] 已解析跳转（{} -> {}）",
+                                code, URI.create(resolved).getHost());
+                        return resolved;
+                    }
                 }
             }
             // 200 说明本来就是直链（或对方不跳转）
@@ -94,7 +101,7 @@ public final class DirectUrl {
         }
         if (mirrorCsv != null && !mirrorCsv.isEmpty()) {
             for (String prefix : mirrorCsv.split("[,;\\s]+")) {
-                if (prefix == null || prefix.isEmpty()) {
+                if (prefix == null || prefix.isEmpty() || !isHttps(prefix)) {
                     continue;
                 }
                 String fixed = prefix.endsWith("/") ? prefix : prefix + "/";
@@ -105,5 +112,16 @@ public final class DirectUrl {
             }
         }
         return out;
+    }
+
+    private static boolean isHttps(String url) {
+        try {
+            URI uri = URI.create(url.trim());
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && uri.getHost() != null && !uri.getHost().isEmpty()
+                    && uri.getUserInfo() == null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

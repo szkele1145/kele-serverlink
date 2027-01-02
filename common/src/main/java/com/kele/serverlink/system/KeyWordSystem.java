@@ -37,22 +37,38 @@ public final class KeyWordSystem extends JsonStore {
     @Override
     public void load() {
         super.load();
+        if (!lastLoadSucceeded()) {
+            // 文件损坏：保留内存里已有数据，不被空表冲掉。
+            LOGGER.warn("[关键词] 加载失败，保留内存中的 {} 个", keyWords.size());
+            return;
+        }
         synchronized (lock) {
-            keyWords.clear();
+            // 先建临时表：单条坏数据只跳过该条，不毁全部。
+            Map<String, String> loaded = new LinkedHashMap<>();
+            int skipped = 0;
             for (Map.Entry<String, Object> e : data.entrySet()) {
-                keyWords.put(e.getKey(), fromJsonString((JsonElement) e.getValue()));
+                String value = e.getValue() instanceof JsonElement
+                        ? fromJsonString((JsonElement) e.getValue()) : null;
+                if (e.getKey() == null || e.getKey().isEmpty() || value == null) {
+                    skipped++;
+                    continue;
+                }
+                loaded.put(e.getKey(), value);
             }
-            LOGGER.info("[关键词] 已加载 {} 个", keyWords.size());
+            keyWords.clear();
+            keyWords.putAll(loaded);
+            LOGGER.info("[关键词] 已加载 {} 个{}", keyWords.size(),
+                    skipped > 0 ? "（跳过 " + skipped + " 条坏数据）" : "");
         }
     }
 
     @Override
-    public void save() {
+    public boolean save() {
         synchronized (lock) {
             data.clear();
             data.putAll(keyWords);
+            return super.save();
         }
-        super.save();
     }
 
     /**
@@ -76,24 +92,38 @@ public final class KeyWordSystem extends JsonStore {
         return null;
     }
 
-    /** 添加关键词。 */
-    public void add(String word, String reply) {
-        synchronized (lock) {
-            keyWords.put(word, reply == null ? "" : reply);
+    /** 添加关键词。保存失败时回滚并返回 false（不报假成功）。 */
+    public boolean add(String word, String reply) {
+        if (word == null || word.isEmpty()) {
+            return false;
         }
-        save();
+        synchronized (lock) {
+            Map<String, String> before = new LinkedHashMap<>(keyWords);
+            keyWords.put(word, reply == null ? "" : reply);
+            if (!save()) {
+                keyWords.clear();
+                keyWords.putAll(before);
+                return false;
+            }
+            return true;
+        }
     }
 
-    /** 删除关键词。 */
+    /** 删除关键词。保存失败时回滚并返回 false。 */
     public boolean remove(String word) {
-        boolean removed;
         synchronized (lock) {
-            removed = keyWords.remove(word) != null;
+            if (!keyWords.containsKey(word)) {
+                return false;
+            }
+            Map<String, String> before = new LinkedHashMap<>(keyWords);
+            keyWords.remove(word);
+            if (!save()) {
+                keyWords.clear();
+                keyWords.putAll(before);
+                return false;
+            }
+            return true;
         }
-        if (removed) {
-            save();
-        }
-        return removed;
     }
 
     /** 全部关键词。 */

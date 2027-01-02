@@ -46,7 +46,8 @@ public final class ColorCodes {
         char lower = Character.toLowerCase(c);
         return (lower >= '0' && lower <= '9')
                 || (lower >= 'a' && lower <= 'f')
-                || lower == 'k' || lower == 'o' || lower == 'r';
+                || (lower >= 'k' && lower <= 'o')
+                || lower == 'r';
     }
 
     /**

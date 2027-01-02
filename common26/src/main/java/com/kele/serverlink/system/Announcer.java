@@ -306,7 +306,11 @@ public final class Announcer {
         }
         synchronized (items) {
             items.add(it);
-            saveDynamic();
+            if (!saveDynamic()) {
+                // 保存失败回滚，返回 -1 让调用方提示失败而不是报假成功。
+                items.remove(it);
+                return -1;
+            }
             return items.size();
         }
     }
@@ -326,8 +330,11 @@ public final class Announcer {
                 return Lang.t("k.0527cd5e2f") + index + Lang.t("k.18b8aefdbb")
                         + Lang.t("k.1d9b97adf1");
             }
-            items.remove(index - 1);
-            saveDynamic();
+            Item removed = items.remove(index - 1);
+            if (!saveDynamic()) {
+                items.add(index - 1, removed);
+                return "删除失败：保存广播条目时出错，请检查磁盘与日志。";
+            }
             return Lang.t("k.c65245db98") + index + Lang.t("k.955a56a16d");
         }
     }
@@ -343,47 +350,88 @@ public final class Announcer {
         }
     }
 
-    /** 把群内添加的条目写到 announce_items.json。 */
-    private void saveDynamic() {
+    /**
+     * 把群内添加的条目写到 announce_items.json。
+     *
+     * <p>唯一临时文件 + fsync + 原子移动：旧实现直接 writeString 截断
+     * 原文件，写到一半掉电/崩溃就把全部动态条目写坏。
+     *
+     * @return 是否保存成功
+     */
+    private boolean saveDynamic() {
         java.nio.file.Path f = itemsFile;
         if (f == null) {
-            return;
+            return true;
         }
         try {
             com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
-            for (Item it : items) {
-                if (it.fromConfig) {
-                    continue;
+            synchronized (items) {
+                for (Item it : items) {
+                    if (it.fromConfig) {
+                        continue;
+                    }
+                    com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+                    o.addProperty("message", it.message);
+                    o.addProperty("interval", it.intervalSeconds);
+                    if (it.at != null) {
+                        o.addProperty("at", it.at.toString());
+                    }
+                    if (!it.weekdays.isEmpty()) {
+                        com.google.gson.JsonArray w = new com.google.gson.JsonArray();
+                        it.weekdays.forEach(w::add);
+                        o.add("weekdays", w);
+                    }
+                    if (it.timeFrom != null) {
+                        o.addProperty("time_from", it.timeFrom.toString());
+                    }
+                    if (it.timeTo != null) {
+                        o.addProperty("time_to", it.timeTo.toString());
+                    }
+                    if (it.monthDay > 0) {
+                        o.addProperty("month_day", it.monthDay);
+                    }
+                    o.addProperty("sent", it.sent);
+                    arr.add(o);
                 }
-                com.google.gson.JsonObject o = new com.google.gson.JsonObject();
-                o.addProperty("message", it.message);
-                o.addProperty("interval", it.intervalSeconds);
-                if (it.at != null) {
-                    o.addProperty("at", it.at.toString());
-                }
-                if (!it.weekdays.isEmpty()) {
-                    com.google.gson.JsonArray w = new com.google.gson.JsonArray();
-                    it.weekdays.forEach(w::add);
-                    o.add("weekdays", w);
-                }
-                if (it.timeFrom != null) {
-                    o.addProperty("time_from", it.timeFrom.toString());
-                }
-                if (it.timeTo != null) {
-                    o.addProperty("time_to", it.timeTo.toString());
-                }
-                if (it.monthDay > 0) {
-                    o.addProperty("month_day", it.monthDay);
-                }
-                o.addProperty("sent", it.sent);
-                arr.add(o);
             }
-            java.nio.file.Files.createDirectories(f.getParent());
-            java.nio.file.Files.writeString(f,
-                    new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(arr),
-                    java.nio.charset.StandardCharsets.UTF_8);
+            String text = new com.google.gson.GsonBuilder().setPrettyPrinting()
+                    .create().toJson(arr);
+            java.nio.file.Path dest = f.toAbsolutePath();
+            if (java.nio.file.Files.isSymbolicLink(dest)) {
+                dest = dest.toRealPath();
+            }
+            java.nio.file.Path parent = dest.getParent();
+            if (parent != null) {
+                java.nio.file.Files.createDirectories(parent);
+            }
+            java.nio.file.Path tmp = java.nio.file.Files.createTempFile(
+                    parent, "announce-", ".tmp");
+            try {
+                try (java.nio.channels.FileChannel ch =
+                             java.nio.channels.FileChannel.open(tmp,
+                                     java.nio.file.StandardOpenOption.WRITE)) {
+                    java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(
+                            text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    while (buf.hasRemaining()) {
+                        ch.write(buf);
+                    }
+                    ch.force(true);
+                }
+                try {
+                    java.nio.file.Files.move(tmp, dest,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    java.nio.file.Files.move(tmp, dest,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+            return true;
         } catch (Exception e) {
             LOGGER.warn("[广播] 保存群内条目失败：{}", e.toString());
+            return false;
         }
     }
 
@@ -398,28 +446,44 @@ public final class Announcer {
                     java.nio.charset.StandardCharsets.UTF_8);
             com.google.gson.JsonArray arr = com.google.gson.JsonParser
                     .parseString(text).getAsJsonArray();
-            int loaded = 0;
-            synchronized (items) {
-                for (com.google.gson.JsonElement el : arr) {
+            // 先建临时表：单条坏数据只跳过该条；整体解析失败保留内存现状。
+            java.util.List<Item> loadedItems = new ArrayList<>();
+            int skipped = 0;
+            for (com.google.gson.JsonElement el : arr) {
+                try {
                     if (!el.isJsonObject()) {
+                        skipped++;
                         continue;
                     }
                     com.google.gson.JsonObject o = el.getAsJsonObject();
-                    String msg = o.has("message") ? o.get("message").getAsString() : "";
+                    String msg = o.has("message") && o.get("message").isJsonPrimitive()
+                            ? o.get("message").getAsString() : "";
                     if (msg.isEmpty()) {
+                        skipped++;
                         continue;
                     }
-                    long interval = o.has("interval") ? o.get("interval").getAsLong() : 600;
-                    Item it = new Item(msg, Math.max(10, interval),
-                            System.currentTimeMillis() + Math.max(10, interval) * 1000L);
+                    long interval = 600;
+                    if (o.has("interval") && o.get("interval").isJsonPrimitive()) {
+                        try {
+                            interval = o.get("interval").getAsLong();
+                        } catch (Exception ignored) {
+                            interval = 600;
+                        }
+                    }
+                    interval = Math.max(10, interval);
+                    Item it = new Item(msg, interval,
+                            System.currentTimeMillis() + interval * 1000L);
                     it.fromConfig = false;
-                    if (o.has("at")) {
+                    if (o.has("at") && o.get("at").isJsonPrimitive()) {
                         it.at = parseDateTime(o.get("at").getAsString());
                         it.nextDueAt = 0L;
                     }
-                    if (o.has("weekdays")) {
+                    if (o.has("weekdays") && o.get("weekdays").isJsonArray()) {
                         java.util.Set<Integer> wd = new java.util.HashSet<>();
                         for (com.google.gson.JsonElement w : o.getAsJsonArray("weekdays")) {
+                            if (!w.isJsonPrimitive()) {
+                                continue;
+                            }
                             int d = weekdayOf(w.getAsString().trim().toLowerCase());
                             if (d > 0) {
                                 wd.add(d);
@@ -427,27 +491,42 @@ public final class Announcer {
                         }
                         it.weekdays = wd;
                     }
-                    if (o.has("time_from")) {
+                    if (o.has("time_from") && o.get("time_from").isJsonPrimitive()) {
                         it.timeFrom = parseTime(o.get("time_from").getAsString());
                     }
-                    if (o.has("time_to")) {
+                    if (o.has("time_to") && o.get("time_to").isJsonPrimitive()) {
                         it.timeTo = parseTime(o.get("time_to").getAsString());
                     }
-                    if (o.has("month_day")) {
-                        it.monthDay = o.get("month_day").getAsInt();
+                    if (o.has("month_day") && o.get("month_day").isJsonPrimitive()) {
+                        try {
+                            it.monthDay = o.get("month_day").getAsInt();
+                        } catch (Exception ignored) {
+                            it.monthDay = 0;
+                        }
                     }
-                    if (o.has("sent") && o.get("sent").getAsBoolean()) {
-                        it.sent = true;
+                    if (o.has("sent") && o.get("sent").isJsonPrimitive()) {
+                        try {
+                            it.sent = o.get("sent").getAsBoolean();
+                        } catch (Exception ignored) {
+                            it.sent = false;
+                        }
                     }
-                    items.add(it);
-                    loaded++;
+                    loadedItems.add(it);
+                } catch (Exception e) {
+                    skipped++;
                 }
             }
-            if (loaded > 0) {
-                LOGGER.info("[广播] 已加载 {} 条群内添加的定时消息", loaded);
+            synchronized (items) {
+                items.removeIf(it -> !it.fromConfig);
+                items.addAll(loadedItems);
+            }
+            if (!loadedItems.isEmpty() || skipped > 0) {
+                LOGGER.info("[广播] 已加载 {} 条群内添加的定时消息{}",
+                        loadedItems.size(),
+                        skipped > 0 ? "（跳过 " + skipped + " 条坏数据）" : "");
             }
         } catch (Exception e) {
-            LOGGER.warn("[广播] 加载群内条目失败：{}", e.toString());
+            LOGGER.warn("[广播] 加载群内条目失败，保留内存现状：{}", e.toString());
         }
     }
 

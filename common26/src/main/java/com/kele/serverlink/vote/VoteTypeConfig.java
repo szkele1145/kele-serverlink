@@ -66,9 +66,18 @@ public final class VoteTypeConfig {
         return all;
     }
 
-    /** 是否精确触发（整条消息等于关键词）。 */
+    /** 是否精确触发（整条消息等于关键词，忽略首尾空白与英文大小写）。 */
     public boolean matchesStart(String text) {
-        return startKeywords.contains(text);
+        if (text == null) {
+            return false;
+        }
+        String t = text.strip();
+        for (String kw : startKeywords) {
+            if (kw != null && !kw.isBlank() && kw.strip().equalsIgnoreCase(t)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 是否模糊触发（消息包含征求意见关键词，且不完全相等）。 */

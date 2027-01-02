@@ -106,6 +106,9 @@ public final class DiscordApi {
                 return null;
             }
             return JsonParser.parseString(resp.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
         } catch (Exception e) {
             LOGGER.warn("[DC] REST {} {} 异常: {}", method, path, e.toString());
             return null;
@@ -126,10 +129,73 @@ public final class DiscordApi {
      * @return 是否成功
      */
     public boolean sendMessage(String channelId, String content) {
+        return sendMessage(channelId, content, java.util.List.of());
+    }
+
+    /**
+     * 发消息（带 allowed_mentions 白名单）。
+     *
+     * <p>转发内容里可能混着用户打的 {@code @everyone}/{@code @here}/
+     * {@code <@&角色id>} —— 不设 allowed_mentions 时 Discord 默认会真的
+     * ping 全服/全角色。这里 {@code parse: []} 关掉一切文本触发的提及，
+     * 只放行调用方**显式**构造的 at 段对应的用户 id（{@code mentionUserIds}），
+     * 转发文本里伪造的 {@code <@id>} 同样不会 ping。
+     */
+    public boolean sendMessage(String channelId, String content,
+                               java.util.Collection<String> mentionUserIds) {
         JsonObject body = new JsonObject();
         body.addProperty("content", content);
+        JsonObject allowed = new JsonObject();
+        allowed.add("parse", new JsonArray());
+        JsonArray users = new JsonArray();
+        if (mentionUserIds != null) {
+            for (String id : mentionUserIds) {
+                if (id != null && id.matches("[0-9]{15,20}") && users.size() < 100) {
+                    users.add(id);
+                }
+            }
+        }
+        if (users.size() > 0) {
+            allowed.add("users", users);
+        }
+        body.add("allowed_mentions", allowed);
         JsonElement e = request("POST", "/channels/" + channelId + "/messages", body);
         return e != null;
+    }
+
+    /**
+     * 为私聊用户创建（或取回已有的）DM 频道，返回 channel id。
+     *
+     * <p>Discord 发私聊**不能**把 userId 当 channelId 用
+     * （{@code POST /channels/{userId}/messages} 必 404）—— 必须先
+     * {@code POST /users/@me/channels {recipient_id}} 拿到 DM channel。
+     * 该接口幂等：同一用户重复调用返回同一频道。
+     */
+    public String createDmChannel(String userId) {
+        if (userId == null || !userId.matches("[0-9]{15,20}")) {
+            return null;
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("recipient_id", userId);
+        JsonElement e = request("POST", "/users/@me/channels", body);
+        if (e != null && e.isJsonObject() && e.getAsJsonObject().has("id")
+                && !e.getAsJsonObject().get("id").isJsonNull()) {
+            return e.getAsJsonObject().get("id").getAsString();
+        }
+        return null;
+    }
+
+    /** 查频道所属 guild id（DM 频道没有 guild_id，返回 null）。 */
+    public String getChannelGuildId(String channelId) {
+        if (channelId == null || !channelId.matches("[0-9]{15,20}")) {
+            return null;
+        }
+        JsonElement e = request("GET", "/channels/" + channelId, null);
+        if (e != null && e.isJsonObject() && e.getAsJsonObject().has("guild_id")
+                && !e.getAsJsonObject().get("guild_id").isJsonNull()) {
+            return e.getAsJsonObject().get("guild_id").getAsString();
+        }
+        return null;
     }
 
     /**
@@ -140,11 +206,24 @@ public final class DiscordApi {
      * after 游标分页）。另外该端点要求 Developer Portal 里开了
      * Server Members 特权 intent，没开时返回 403 → 上层按空列表降级。
      */
-    public java.util.List<String> listChannelMembers(String channelId) {
+    /**
+     * @deprecated 参数其实是 guild id 不是 channel id（历史命名误导，
+     *             把 channel id 传进来必 404）。请用 {@link #listGuildMembers}。
+     */
+    @Deprecated
+    public java.util.List<String> listChannelMembers(String guildId) {
+        return listGuildMembers(guildId);
+    }
+
+    /** 取 guild 成员列表（参数是 **guild id**，不是 channel id）。 */
+    public java.util.List<String> listGuildMembers(String guildId) {
         java.util.List<String> out = new java.util.ArrayList<>();
+        if (guildId == null || !guildId.matches("[0-9]{15,20}")) {
+            return out;
+        }
         String after = "";
         for (int page = 0; page < 10; page++) {
-            String path = "/guilds/" + channelId + "/members?limit=1000"
+            String path = "/guilds/" + guildId + "/members?limit=1000"
                     + (after.isEmpty() ? "" : "&after=" + after);
             JsonElement e = request("GET", path, null);
             if (e == null || !e.isJsonArray()) {

@@ -36,6 +36,12 @@ public final class YamlConfig {
     private final Path file;
     private volatile Map<String, Object> root = new LinkedHashMap<>();
     private long lastModified;
+    /**
+     * 上次读盘/写盘时磁盘上的原文。保存前与当前磁盘内容比对：
+     * 不一致说明有人在外部编辑过，拒绝覆盖（而不是用旧内存值抹掉外部编辑）。
+     * null = 尚未加载过。
+     */
+    private volatile String baselineText;
 
     public YamlConfig(Path file) {
         this.file = file;
@@ -50,22 +56,25 @@ public final class YamlConfig {
     // ------------------------------------------------------------------ //
 
     /** 读盘。文件不存在时创建一份默认配置。 */
-    public void load() throws IOException {
+    public synchronized void load() throws IOException {
         if (file == null) {
             return;
         }
         if (!Files.exists(file)) {
-            Path parent = file.getParent();
+            Path parent = file.toAbsolutePath().getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.writeString(file, defaultConfigYaml(), StandardCharsets.UTF_8);
-            root = MiniYaml.parse(defaultConfigYaml());
+            String def = defaultConfigYaml();
+            writeAtomic(file, def);
+            root = MiniYaml.parse(def);
+            baselineText = def;
             lastModified = Files.getLastModifiedTime(file).toMillis();
             return;
         }
         String text = Files.readString(file, StandardCharsets.UTF_8);
         root = MiniYaml.parse(text);
+        baselineText = text;
         // 配置迁移：模组更新后把用户配置值迁到新模板（MD5 缓存防重复）。
         // 完全隔离：任何异常都只记日志，不影响 mod 启动。
         try {
@@ -112,34 +121,46 @@ public final class YamlConfig {
             try {
                 oldRoot = MiniYaml.parse(userText);
             } catch (Exception e) {
+                // 不更新 MD5 缓存：用户修好格式后下次启动还能重试迁移，
+                // 否则这次模板升级会被永久跳过。
                 LOGGER.warn("[配置] 现有配置格式无法解析，跳过配置迁移（原文件未改动）");
-                // 仍要更新缓存，避免每次启动都报一遍
-                Files.writeString(md5File, newMd5, StandardCharsets.UTF_8);
                 return;
             }
 
+            // 别名归一化后再合并与校验：旧路径的值落在新路径，
+            // 拿原树校验会误判丢失、每次启动重复拒绝迁移。
+            Map<String, Object> normalized = ConfigDiff.normalizeAliases(oldRoot);
+
             // 3) 生成合并文本（骨架=新模板，值=旧配置）
-            String merged = ConfigDiff.mergeText(defYaml, oldRoot);
+            String merged = ConfigDiff.mergeText(defYaml, normalized);
             if (merged == null || merged.trim().isEmpty()) {
                 return;
             }
 
             // 先做语义校验，避免模板合并吞掉未知字段、动态群名或整个列表。
             Map<String,Object> checked = MiniYaml.parse(merged);
-            if (!preserves(oldRoot,checked)) {
+            if (!preserves(normalized,checked)) {
                 LOGGER.warn("[配置] 新模板未能完整保留原设置，保留原文件。请对照 config.yml.example 手工合并。");
-                Files.writeString(file.resolveSibling(file.getFileName()+".example"),defYaml,StandardCharsets.UTF_8);
+                Path example = file.resolveSibling(file.getFileName() + ".example");
+                if (!Files.exists(example)
+                        || !Files.readString(example, StandardCharsets.UTF_8).equals(defYaml)) {
+                    writeAtomic(example, defYaml);
+                }
+                // 内存里先用归一化后的值，旧别名配置本次运行也能生效。
+                root = normalized;
                 return;
             }
             if (!userText.equals(merged)) {
                 if (!Files.readString(file).equals(userText)) throw new IOException("迁移期间配置被编辑，请重试");
-                Path backup=file.resolveSibling(file.getFileName()+".migration-"+System.currentTimeMillis()+".bak");
-                Files.copy(file,backup);
+                Path backup=file.resolveSibling(file.getFileName()+".migration-"
+                        +System.currentTimeMillis()+"-"+java.util.UUID.randomUUID()+".bak");
+                writeAtomic(backup, userText);
                 replaceConfig(merged);
                 LOGGER.info("[配置] 迁移备份：{}",backup);
             }
             root = checked;
-            Files.writeString(md5File,newMd5,StandardCharsets.UTF_8);
+            baselineText = merged;
+            writeAtomic(md5File, newMd5);
             lastModified = Files.getLastModifiedTime(file).toMillis();
             LOGGER.info("[配置] 模组配置模板已更新，用户的配置值已迁移到新格式（原设置已校验）");
         } catch (Exception e) {
@@ -176,6 +197,7 @@ public final class YamlConfig {
         }
         String text = Files.readString(file, StandardCharsets.UTF_8);
         root = MiniYaml.parse(text);
+        baselineText = text;
         lastModified = Files.getLastModifiedTime(file).toMillis();
     }
 
@@ -186,53 +208,125 @@ public final class YamlConfig {
             }
             return true;
         }
-        return java.util.Objects.equals(old,next);
+        return ConfigDiff.valuesEqual(old, next);
     }
 
     private void replaceConfig(String text) throws IOException {
-        Path tmp=Files.createTempFile(file.toAbsolutePath().getParent(),"kele-config-",".tmp");
-        try {
-            Files.writeString(tmp,text,StandardCharsets.UTF_8);
-            try { Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE); }
-            catch (java.nio.file.AtomicMoveNotSupportedException e) { Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING); }
-        } finally { Files.deleteIfExists(tmp); }
+        writeAtomic(file, text);
     }
 
-    /** 优先沿用现有注释与布局，校验后才替换。 */
+    /**
+     * 原子写：唯一临时文件（防并发互截与固定 .tmp 符号链接跟随）+ fsync +
+     * 原子移动。目标是符号链接时写其指向的真实文件，保留链接本身。
+     */
+    static void writeAtomic(Path target, String text) throws IOException {
+        Path dest = target.toAbsolutePath();
+        if (Files.isSymbolicLink(dest)) {
+            dest = dest.toRealPath();
+        }
+        Path parent = dest.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Path tmp = Files.createTempFile(parent, "kele-", ".tmp");
+        try {
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(
+                    tmp, java.nio.file.StandardOpenOption.WRITE)) {
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(
+                        text.getBytes(StandardCharsets.UTF_8));
+                while (buf.hasRemaining()) {
+                    ch.write(buf);
+                }
+                ch.force(true);
+            }
+            try {
+                Files.move(tmp, dest,
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    /**
+     * 保存：优先沿用现有注释与布局（mergeText 回填），校验后才替换。
+     *
+     * <p>磁盘内容与上次读盘基线不一致时拒绝保存 —— 说明配置被外部编辑过，
+     * 用内存里的旧值覆盖会抹掉外部修改；调用方应先 reload 再改。
+     */
     public synchronized void save() throws IOException {
-        if(file==null) return;
-        Files.createDirectories(file.toAbsolutePath().getParent());
-        boolean exists=Files.exists(file);
-        String original=exists ? Files.readString(file) : defaultConfigYaml();
-        String text=ConfigDiff.mergeText(original,root);
-        if (!root.equals(MiniYaml.parse(text))) {
-            text=MiniYaml.dump(root);
-            if (!root.equals(MiniYaml.parse(text))) throw new IOException("配置回读不一致，未覆盖原文件");
-            LOGGER.warn("[配置] 新增动态字段，旧注释可在 .bak 中查看");
+        if (file == null) return;
+        Path parent = file.toAbsolutePath().getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        boolean exists = Files.exists(file);
+        if (exists && baselineText == null) {
+            throw new IOException("配置尚未加载，拒绝覆盖已有文件: " + file);
+        }
+        if (!exists && baselineText != null) {
+            throw new IOException("配置文件已被外部删除，拒绝用内存值重建: " + file);
+        }
+        String original = exists ? Files.readString(file, StandardCharsets.UTF_8)
+                : defaultConfigYaml();
+        if (exists && !original.equals(baselineText)) {
+            throw new IOException("配置已被外部修改，请先重载配置再保存: " + file);
+        }
+        String text = ConfigDiff.mergeText(original, root);
+        if (!roundTrips(text)) {
+            text = MiniYaml.dump(root);
+            if (!roundTrips(text)) {
+                throw new IOException("配置回读不一致，未覆盖原文件");
+            }
+            LOGGER.warn("[配置] 注释保留合并失败，已回退为无注释写出（原文件见 .bak）");
         }
         if (exists) {
-            if (original.equals(text)) return;
-            Files.copy(file,file.resolveSibling(file.getFileName()+".bak"),StandardCopyOption.REPLACE_EXISTING);
+            if (original.equals(text)) {
+                baselineText = text;
+                return;
+            }
+            writeAtomic(file.resolveSibling(file.getFileName() + ".bak"), original);
+            // 落盘前再确认一次，缩小外部编辑被覆盖的窗口。
+            if (!Files.readString(file, StandardCharsets.UTF_8).equals(original)) {
+                throw new IOException("配置已被外部修改，请先重载配置再保存: " + file);
+            }
         }
         replaceConfig(text);
-        lastModified=Files.getLastModifiedTime(file).toMillis();
+        baselineText = text;
+        lastModified = Files.getLastModifiedTime(file).toMillis();
+    }
+
+    private boolean roundTrips(String text) {
+        try {
+            return ConfigDiff.valuesEqual(root, MiniYaml.parse(text));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** 菜单只允许改动已加载的单个叶子。外部编辑或回读不一致时保留原文件。 */
     public synchronized boolean editExisting(String path, Object expected, Object value) throws IOException {
-        if (!contains(path) || !java.util.Objects.equals(getRaw(path, null), expected)) return false;
-        String before = Files.readString(file);
+        if (file == null || !contains(path)
+                || !ConfigDiff.valuesEqual(getRaw(path, null), expected)) return false;
+        if (getRaw(path, null) instanceof Map) return false;
+        String before = Files.readString(file, StandardCharsets.UTF_8);
+        if (baselineText == null || !before.equals(baselineText)) return false;
         Map<String,Object> copy = MiniYaml.parse(before);
-        if (!copy.equals(root)) return false;
+        if (!ConfigDiff.valuesEqual(copy, root)) return false;
         YamlConfig updated = new YamlConfig(null);
         updated.replaceRoot(copy);
         updated.set(path, value);
         String after = ConfigDiff.editLeaf(before, path, value);
-        if (!copy.equals(MiniYaml.parse(after))) throw new IOException("修改后配置无法回读");
-        if (!Files.readString(file).equals(before)) return false;
-        Files.copy(file, file.resolveSibling(file.getFileName()+".bak"), StandardCopyOption.REPLACE_EXISTING);
+        if (!ConfigDiff.valuesEqual(copy, MiniYaml.parse(after))) {
+            throw new IOException("修改后配置无法回读");
+        }
+        if (!Files.readString(file, StandardCharsets.UTF_8).equals(before)) return false;
+        writeAtomic(file.resolveSibling(file.getFileName() + ".bak"), before);
         replaceConfig(after);
         root = copy;
+        baselineText = after;
         lastModified = Files.getLastModifiedTime(file).toMillis();
         return true;
     }
@@ -255,7 +349,10 @@ public final class YamlConfig {
 
     /** 按点路径取原始对象（可能是 Map / List / 标量），不存在返回 defaultValue。 */
     public Object getRaw(String path, Object defaultValue) {
-        String[] parts = path.split("\\.");
+        if (path == null || path.isEmpty()) {
+            return defaultValue;
+        }
+        String[] parts = path.split("\\.", -1);
         Object cur = root;
         for (String part : parts) {
             if (cur instanceof Map) {
@@ -272,7 +369,10 @@ public final class YamlConfig {
     }
 
     public boolean contains(String path) {
-        String[] parts = path.split("\\.");
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        String[] parts = path.split("\\.", -1);
         Object cur = root;
         for (String part : parts) {
             if (cur instanceof Map) {
@@ -493,7 +593,16 @@ public final class YamlConfig {
     /** 按点路径写值（自动建中间层）。 */
     @SuppressWarnings("unchecked")
     public void set(String path, Object value) {
-        String[] parts = path.split("\\.");
+        if (path == null || path.isEmpty() || path.startsWith(".")
+                || path.endsWith(".") || path.contains("..")) {
+            throw new IllegalArgumentException("非法配置路径: " + path);
+        }
+        String[] parts = path.split("\\.", -1);
+        for (String part : parts) {
+            if (part.isBlank()) {
+                throw new IllegalArgumentException("非法配置路径: " + path);
+            }
+        }
         Map<String, Object> cur = root;
         for (int i = 0; i < parts.length - 1; i++) {
             Object next = cur.get(parts[i]);
@@ -728,9 +837,9 @@ public final class YamlConfig {
                 "  # ---- 启动自检 ----",
                 "  self_test:",
                 "    auto: false                    # 启动后自动跑一次 /kele test 并写入 selftest-latest.txt",
-                "  # ── 社区管理 ｜ 不填即关闭。管理群必须已获机器人授权。",
+                "  # ── 社区管理 ｜ 工单/反馈不填管理群也能用（本地登记，游戏内菜单处理）。",
                 "  community:",
-                "    staff_session: ''              # 例如 'QQ:123456' 或 'Discord:频道ID'，用于接收反馈和申请",
+                "    staff_session: ''              # 例如 'QQ:123456' 或 'Discord:频道ID'，可选：填了反馈/申请会同步通知到该群，不填则只在游戏内菜单里看",
                 "    approval: false                # 开启后普通玩家用 #申请 Steve 理由，需同时开启绑定和自动加白",
                 "    shared_dir: ''                 # 多服共用的可信绝对目录，所有实例需有读写权限",
                 "    server_id: ''                  # 本服唯一英文代号，如 survival，不同服不可重复",
