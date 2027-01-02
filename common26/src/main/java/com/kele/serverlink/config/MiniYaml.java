@@ -468,6 +468,10 @@ public final class MiniYaml {
         if (s.isEmpty()) {
             return "\"\"";
         }
+        // 群号、投票关键词等字符串不能在保存再读取后变成数字或布尔值。
+        if (s.matches("(?i:true|false|yes|no|on|off|null|~|[-+]?\\d+|[-+]?\\d*\\.\\d+([eE][-+]?\\d+)?)")) {
+            return "\"" + s + "\"";
+        }
         boolean needQuote = s.contains(":") || s.contains("#") || s.contains(" ")
                 || s.contains("\n") || s.contains("\"") || s.contains("'")
                 || s.startsWith("-") || s.startsWith("[") || s.startsWith("{")

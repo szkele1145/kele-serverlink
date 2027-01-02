@@ -131,11 +131,18 @@ connector:
 
 | 命令 | 作用 |
 |---|---|
+| `/kele menu` | OP 在游戏内打开配置、反馈工单和白名单管理菜单 |
 | `/kele test` | 一键自检，等同群里 `#测试`（不限管理员） |
 | `/kele setconfig <路径> <值>` | 游戏内改配置并热重载，等同 `#改配置` |
 | `/kele language <zh_cn\|en_us>` | 切换语言，**写回 config.yml**，重启后保持 |
 | `/kele status` | 服务器状态面板 |
 | `/kele reload` | 热重载配置 |
+
+在原版客户端执行 `/kele menu` 即可操作，沿用 `/kele` 的管理权限。打开菜单期间背包也会锁定。
+
+- 配置按 `config.yml` 层级展开。进入 `system → bound → whitelist_add_with_bound`，左键点击混凝土可切换绑定时自动加白名单。亮绿色为 true，红色为 false。黄色和蓝色表示不同选项，悬浮可看下一项。切换后立即保存并重载。
+- 文字和数字用铁砧输入，左键点右侧绿宝石提交，Esc 取消。单次最多 50 个字符，简单列表逐条编辑，清空已有条目并确认可删除。凭据、敏感权限和复杂结构需在文件中修改。
+- 反馈与举报按状态分页，可查看内容、回复及结单。白名单页可添加 Java 玩家，点击已有玩家后需再次确认移除。
 
 > Telegram / Discord 的配置结构与 QQ 完全同名
 >（`connector.Telegram.*` / `connector.Discord.*`），把 `enable` 改 `true`、

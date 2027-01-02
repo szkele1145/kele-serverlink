@@ -34,7 +34,7 @@ public final class YamlConfig {
 
 
     private final Path file;
-    private Map<String, Object> root = new LinkedHashMap<>();
+    private volatile Map<String, Object> root = new LinkedHashMap<>();
     private long lastModified;
 
     public YamlConfig(Path file) {
@@ -216,6 +216,25 @@ public final class YamlConfig {
         }
         replaceConfig(text);
         lastModified=Files.getLastModifiedTime(file).toMillis();
+    }
+
+    /** 菜单只允许改动已加载的单个叶子。外部编辑或回读不一致时保留原文件。 */
+    public synchronized boolean editExisting(String path, Object expected, Object value) throws IOException {
+        if (!contains(path) || !java.util.Objects.equals(getRaw(path, null), expected)) return false;
+        String before = Files.readString(file);
+        Map<String,Object> copy = MiniYaml.parse(before);
+        if (!copy.equals(root)) return false;
+        YamlConfig updated = new YamlConfig(null);
+        updated.replaceRoot(copy);
+        updated.set(path, value);
+        String after = ConfigDiff.editLeaf(before, path, value);
+        if (!copy.equals(MiniYaml.parse(after))) throw new IOException("修改后配置无法回读");
+        if (!Files.readString(file).equals(before)) return false;
+        Files.copy(file, file.resolveSibling(file.getFileName()+".bak"), StandardCopyOption.REPLACE_EXISTING);
+        replaceConfig(after);
+        root = copy;
+        lastModified = Files.getLastModifiedTime(file).toMillis();
+        return true;
     }
 
     /** 配置是否在磁盘上被改动过（用于自动热重载轮询）。 */

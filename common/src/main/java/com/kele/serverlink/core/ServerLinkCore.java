@@ -76,6 +76,8 @@ public class ServerLinkCore {
     private CommandSystem commandSystem;
     /** 白名单管理。 */
     private WhitelistManager whitelistManager;
+    /** 游戏内服务端管理菜单。 */
+    private com.kele.serverlink.system.MenuSystem menuSystem;
     /** 违禁词系统。 */
     private BanWordSystem banWordSystem;
     /** 关键词系统。 */
@@ -327,6 +329,8 @@ public class ServerLinkCore {
         try {
             initConfig(server);
             initBound(server);
+            menuSystem = new com.kele.serverlink.system.MenuSystem(
+                    config, this::reloadAll, community, whitelistManager, server, reportIO);
             startConnector();
             if (commandSystem == null) initCommands();
             // 多通道：Telegram / Discord（与 QQ 互不影响）
@@ -507,6 +511,7 @@ public class ServerLinkCore {
     }
 
     public void onServerStopping() {
+        menuSystem = null;
         var pool = reportIO;
         reportIO = null;
         if (pool != null) {
@@ -2568,6 +2573,18 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                     return 1;
                 });
 
+        // /kele menu —— OP 管理菜单。文字输入在铁砧名称栏完成。
+        root.then(net.minecraft.commands.Commands.literal("menu")
+                .executes(ctx -> {
+                    var player = ctx.getSource().getPlayerOrException();
+                    if (menuSystem == null) {
+                        player.sendSystemMessage(Component.literal("管理菜单尚未初始化"));
+                        return 0;
+                    }
+                    menuSystem.openMain(player);
+                    return 1;
+                }));
+
         root.then(com.mojang.brigadier.builder.LiteralArgumentBuilder
                 .<net.minecraft.commands.CommandSourceStack>literal("help").executes(ctx -> {
                     String v = com.kele.serverlink.command.CommandSystem.VERSION;
@@ -2577,6 +2594,7 @@ String msg = "[" + name + Lang.t("k.7a4c34368a");
                             "",
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.ver"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.help"),
+                            "en_us".equals(L) ? "/kele menu · Server management" : "/kele menu · 配置、工单与白名单",
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.reload"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.status"),
                             com.kele.serverlink.util.Lang.tl(L, "kele.help.lang"),

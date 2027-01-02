@@ -63,7 +63,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 // v1.0.5 起：共享业务源码切到 common26（与 fabric-26.x 同构）——
 // TG / Discord / 多通道 / #状态版本行等全部功能对 1.21.1 生效。
 // 本模块只剩 NeoForge 入口 + McBridge 实现（版本差异隔离层）。
-sourceSets.main.java.srcDirs += ['../common26/src/main/java']
+sourceSets.main.java.srcDirs += ['../common26/src/main/java', '../menu/src/main/java', '../menu/legacy', '../menu/components']
 sourceSets.main.resources.srcDirs += ['../common26/src/main/resources']
 
 repositories {

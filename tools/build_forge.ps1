@@ -44,6 +44,9 @@ $cpArg = ($cp -join ';')
 # 源码：common + forge 入口
 $src = @()
 Get-ChildItem "$ROOT\common\src\main\java" -Recurse -Filter '*.java' | ForEach-Object { $src += $_.FullName }
+Get-ChildItem "$ROOT\menu\src\main\java" -Recurse -Filter '*.java' | ForEach-Object { $src += $_.FullName }
+Get-ChildItem "$ROOT\menu\legacy" -Recurse -Filter '*.java' | ForEach-Object { $src += $_.FullName }
+Get-ChildItem "$ROOT\menu\classic" -Recurse -Filter '*.java' | ForEach-Object { $src += $_.FullName }
 Get-ChildItem "$FORGE\src\main\java" -Recurse -Filter '*.java' | ForEach-Object { $src += $_.FullName }
 Write-Output "source files: $($src.Count)"
 

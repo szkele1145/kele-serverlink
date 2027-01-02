@@ -28,7 +28,7 @@ java {
 }
 
 // 共享业务源码（26.x 适配版）
-sourceSets.main.java.srcDirs += ['../common26/src/main/java']
+sourceSets.main.java.srcDirs += ['../common26/src/main/java', '../menu/src/main/java', '../menu/current', '../menu/components']
 sourceSets.main.resources.srcDirs += ['../common26/src/main/resources']
 
 // 离线自测（协议解析等，不进发布 jar）

@@ -32,14 +32,15 @@ public final class Community {
     private Properties load(Path f) throws IOException {
         Properties p=new Properties();try(var in=Files.newInputStream(f)){p.load(in);}return p;
     }
-    private String inbox(String args,String prefix) throws IOException {
-        String[] parts=args.split("\\s+");
-        String filter=parts[0].isEmpty() || parts[0].equals("列表") ? "待处理" : parts[0];
-        String help=prefix+"工单 列表 [页码] · "+prefix+"工单 已回复 · "+prefix+"工单 已结单 · "+prefix+"工单 全部";
-        if(!Set.of("待处理","已回复","已结单","全部").contains(filter) || parts.length>2 ||
-                (parts.length==2 && !parts[1].matches("[1-9][0-9]{0,6}"))) return help;
-        int page=parts.length==2?Integer.parseInt(parts[1]):1;
-        record Entry(String id,String kind,String state,long created) {}
+    record Entry(String id,String kind,String state,long created,String sender,String body,String answer,String closing) {}
+    private record Inbox(List<Entry> rows,int skipped) {}
+
+    // 原有群聊列表包含入服申请。游戏内工单页只列反馈与举报。
+    synchronized List<Entry> tickets(String filter) throws IOException {
+        return scan(filter,true).rows();
+    }
+
+    private Inbox scan(String filter,boolean ticketsOnly) throws IOException {
         List<Entry> rows=new ArrayList<>();int skipped=0;
         if(Files.isDirectory(dir)) try(var files=Files.newDirectoryStream(dir,"*.properties")) {
             for(Path file:files) try {
@@ -47,11 +48,26 @@ public final class Community {
                 String id=q.getProperty("id",""),state=q.getProperty("state",""),kind=q.getProperty("kind","");
                 if(!id.matches("[a-f0-9]{11}") || !file.getFileName().toString().equals(id+".properties") || state.isBlank() || kind.isBlank()){skipped++;continue;}
                 if(!filter.equals("全部") && !filter.equals(state)) continue;
+                if(ticketsOnly && !kind.equals("反馈") && !kind.equals("举报")) continue;
                 long created=q.containsKey("created")?Long.parseLong(q.getProperty("created")):Files.getLastModifiedTime(file).toMillis();
-                rows.add(new Entry(id,kind,state,created));
+                rows.add(new Entry(id,kind,state,created,q.getProperty("sender",""),q.getProperty("body",""),
+                        q.getProperty("answer",""),q.getProperty("closing","")));
             } catch(IOException|IllegalArgumentException badRecord){skipped++;}
         }
         rows.sort(Comparator.comparingLong(Entry::created).reversed().thenComparing(Entry::id));
+        return new Inbox(rows,skipped);
+    }
+
+    private String inbox(String args,String prefix) throws IOException {
+        String[] parts=args.split("\\s+");
+        String filter=parts[0].isEmpty() || parts[0].equals("列表") ? "待处理" : parts[0];
+        String help=prefix+"工单 列表 [页码] · "+prefix+"工单 已回复 · "+prefix+"工单 已结单 · "+prefix+"工单 全部";
+        if(!Set.of("待处理","已回复","已结单","全部").contains(filter) || parts.length>2 ||
+                (parts.length==2 && !parts[1].matches("[1-9][0-9]{0,6}"))) return help;
+        int page=parts.length==2?Integer.parseInt(parts[1]):1;
+        var result=scan(filter,false);
+        var rows=result.rows();
+        int skipped=result.skipped();
         int pages=Math.max(1,(rows.size()+4)/5);
         if(page>pages) return "页码超出范围，共 "+pages+" 页。";
         var format=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
@@ -70,11 +86,13 @@ public final class Community {
         String query="Game".equals(ctx.platform)?"/keleticket ":prefix+"工单 ";
         String sid=ctx.platform+":"+ctx.groupId;
         String staff=option("staff_session");
-        boolean admin=ctx.isAdmin && ctx.isGroup && sid.equals(staff);
+        boolean gameAdmin = ctx.isAdmin && !ctx.isGroup && "Game".equals(ctx.platform)
+                && (sub.equals("回复") || sub.equals("结单"));
+        boolean admin = gameAdmin || (ctx.isAdmin && ctx.isGroup && sid.equals(staff));
         String owner=ctx.platform+":"+ctx.userId;
         try {
             if(sub.equals("全服状态")) return status();
-            if(!ctx.isGroup) return "请在已授权群或频道内使用。";
+            if(!ctx.isGroup && !gameAdmin) return "请在已授权群或频道内使用。";
             args=args.trim();
             if(sub.equals("工单") && !args.matches("[a-f0-9]{11}")) {
                 if(admin) return inbox(args,prefix);

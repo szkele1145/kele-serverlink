@@ -408,6 +408,54 @@ public final class ConfigDiff {
         return new String[]{value.strip(), null};
     }
 
+    /** 仅替换菜单选中的标量或简单列表，保留其余行、行内注释及换行风格。 */
+    static String editLeaf(String yaml, String path, Object next) {
+        String newline = yaml.contains("\r\n") ? "\r\n" : "\n";
+        List<String> lines = new ArrayList<>(List.of(yaml.split("\\r?\\n", -1)));
+        List<String> keys = new ArrayList<>();
+        List<Integer> levels = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            String raw = lines.get(i), body = raw.strip();
+            int colon = raw.indexOf(':');
+            if (body.startsWith("#") || body.startsWith("-") || colon < 0) continue;
+            int indent = indentOf(raw);
+            while (!levels.isEmpty() && levels.get(levels.size()-1) >= indent) {
+                levels.remove(levels.size()-1);
+                keys.remove(keys.size()-1);
+            }
+            String key = raw.substring(0, colon).strip();
+            if (key.length() >= 2 && ((key.startsWith("\"") && key.endsWith("\""))
+                    || (key.startsWith("'") && key.endsWith("'")))) key = key.substring(1, key.length()-1);
+            keys.add(key);
+            levels.add(indent);
+            if (!path.equals(String.join(".", keys))) continue;
+            String comment = splitComment(raw.substring(colon+1))[1];
+            String value;
+            if (next instanceof List<?> list) {
+                value = list.stream().map(ConfigDiff::menuScalar)
+                        .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
+                for (int j=i+1; j<lines.size();) {
+                    String row = lines.get(j);
+                    if (row.isBlank() || row.strip().startsWith("#")) { j++; continue; }
+                    if (indentOf(row) <= indent || !isListItem(row)) break;
+                    String note = splitComment(row)[1];
+                    if (note == null) lines.remove(j);
+                    else lines.set(j++, " ".repeat(indentOf(row)) + note);
+                }
+            } else value = menuScalar(next);
+            lines.set(i, raw.substring(0, colon+1) + " " + value + (comment == null ? "" : "  " + comment));
+            return String.join(newline, lines);
+        }
+        throw new IllegalArgumentException("未找到可独立编辑的配置行");
+    }
+
+    private static String menuScalar(Object value) {
+        if (!(value instanceof String s)) return formatScalar(value);
+        if (!s.contains("'")) return "'" + s + "'";
+        if (!s.contains("\"") && !s.contains("\\")) return "\"" + s + "\"";
+        throw new IllegalArgumentException("请在配置文件中编辑复杂引号");
+    }
+
     /** 标量转回 YAML 文本。 */
     public static String formatScalar(Object o) {
         if (o == null) {
@@ -422,6 +470,10 @@ public final class ConfigDiff {
         String s = String.valueOf(o);
         if (s.isEmpty()) {
             return "\"\"";
+        }
+        // 群号、投票关键词等字符串不能在保存再读取后变成数字或布尔值。
+        if (s.matches("(?i:true|false|yes|no|on|off|null|~|[-+]?\\d+|[-+]?\\d*\\.\\d+([eE][-+]?\\d+)?)")) {
+            return "\"" + s + "\"";
         }
         if (s.contains(":") || s.contains("#") || s.contains("\n")
                 || s.startsWith(" ") || s.endsWith(" ")

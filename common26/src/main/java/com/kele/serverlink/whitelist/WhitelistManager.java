@@ -46,7 +46,7 @@ public final class WhitelistManager {
         if (playerName == null || playerName.isEmpty()) {
             return false;
         }
-        return runCommand("whitelist add " + playerName);
+        return setMembership(playerName, true);
     }
 
     /**
@@ -59,7 +59,7 @@ public final class WhitelistManager {
         if (playerName == null || playerName.isEmpty()) {
             return false;
         }
-        return runCommand("whitelist remove " + playerName);
+        return setMembership(playerName, false);
     }
 
     /**
@@ -104,7 +104,8 @@ public final class WhitelistManager {
      * 在服务器主线程（与 CommandExecutor 同款约束）—— 否则与 tick 循环
      * 并发读写白名单文件，轻则输出错乱、重则 whitelist.json 写坏。
      */
-    private boolean runCommand(String command) {
+    private boolean setMembership(String playerName, boolean add) {
+        String command = (add ? "whitelist add " : "whitelist remove ") + playerName;
         if (server == null) {
             return false;
         }
@@ -115,7 +116,9 @@ public final class WhitelistManager {
                 Commands commands = server.getCommands();
                 CommandSourceStack source = server.createCommandSourceStack();
                 commands.performPrefixedCommand(source, command);
-                ok.set(true);
+                // 新版命令不返回执行结果，直接核对原版名单。查询失败走异常分支。
+                String[] names = server.getPlayerList().getWhiteList().getUserList();
+                ok.set(java.util.Arrays.stream(names).anyMatch(playerName::equalsIgnoreCase) == add);
             } catch (Exception e) {
                 LOGGER.warn("[白名单] 执行 '{}' 失败: {}", command, e.toString());
             }
